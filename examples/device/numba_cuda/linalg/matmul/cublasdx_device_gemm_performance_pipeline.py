@@ -73,16 +73,17 @@ def main():
 
         tile_pipeline = device_pipeline.get_tile(smem, blockIdx.x, blockIdx.y)
 
-        accumulator = MM.suggest_accumulator()
+        accumulator = tile_pipeline.get_accumulator()
         tile_pipeline.execute(accumulator)
-
-        tile_pipeline._del()
+        accumulator.finish_accumulation()
 
         # External epilogue
         if accumulator.is_thread_active():
             d_frag = accumulator.make_partition_and_copy(gmem_c)
             axpby(alpha, accumulator.get_results(), beta, d_frag)
             accumulator.partition_and_copy(d_frag, gmem_c)
+
+        tile_pipeline._del()
 
     a = random((m, k), MM.a_value_type, arrangement=MM.arrangement.a)
     b = random((k, n), MM.b_value_type, arrangement=MM.arrangement.b)

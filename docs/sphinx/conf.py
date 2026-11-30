@@ -90,6 +90,10 @@ rst_replacements.update({f"{k}_version": v for k, v in mathdx_versions.items()})
 # To use a replacement in a code block, add :substitutions: at the top of the block.
 rst_prolog = "\n".join(f".. |{k}| replace:: {v}" for k, v in rst_replacements.items()) + "\n"
 
+# Single source of the MathDx Tile (nvmath.tile) documentation link; reference it as
+# `MathDx Tile`_ from any page, including release notes.
+rst_prolog += "\n.. _MathDx Tile: https://docs.nvidia.com/cuda/mathdx_tile/getting_started.html#installation\n"
+
 # -- General configuration ---------------------------------------------------
 
 # Add any Sphinx extension module names here, as strings. They can be

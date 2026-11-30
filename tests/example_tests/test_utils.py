@@ -50,6 +50,16 @@ def parse_python_script(filepath):
     return script
 
 
+def sample_ids(samples_path):
+    """Test IDs for example files: the file path relative to ``samples_path``.
+
+    pytest >= 9.2 replaces auto-generated IDs longer than 100 characters (absolute
+    paths on CI) with ``argname+index``, which breaks the ``-k`` filters on example
+    paths used by the CI scripts. Explicit IDs are kept as they are.
+    """
+    return lambda path: os.path.relpath(path, samples_path)
+
+
 def run_sample(samples_path, filename, env=None, use_subprocess=False, use_mpi=False):
     requires_mgpu = filename.endswith("_mgpu.py")
     if DEVICE_COUNT == 0 and "cpu_execution" not in filename:

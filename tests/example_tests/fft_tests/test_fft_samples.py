@@ -11,7 +11,7 @@ import pytest
 from nvmath import bindings
 from nvmath.fft._exec_utils import _check_init_cufft, _check_init_fftw
 
-from ..test_utils import run_sample
+from ..test_utils import run_sample, sample_ids
 
 HAS_CUFFT = True
 HAS_FFTW = True
@@ -70,7 +70,7 @@ _allowed_to_file_3d_cases = re.compile(
 )
 
 
-@pytest.mark.parametrize("sample", sample_files)
+@pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestFFTSamples:
     def test_sample(self, sample):
         if "cpu_execution" in sample:

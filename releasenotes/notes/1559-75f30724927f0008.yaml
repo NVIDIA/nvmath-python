@@ -1,0 +1,8 @@
+---
+dependencies:
+  - >
+    The ``numba`` extra, and the ``cu12-dx``, ``cu13-dx``, ``sysctk12-dx`` and
+    ``sysctk13-dx`` extras that include it, now require ``numpy <2.5``.
+    ``numba-cuda`` releases up to and including 0.30.4 register an overload for
+    ``numpy.row_stack`` at import time, and numpy 2.5 removed that alias, which
+    made ``nvmath.device`` fail to import.

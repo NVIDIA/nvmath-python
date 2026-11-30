@@ -2,7 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import ctypes
 import os
+import re
 from importlib.metadata import PackageNotFoundError, files
 
 from cuda import pathfinder
@@ -21,6 +23,14 @@ _CUTLASS_HOME = None
 def run_and_time(kernel, grid_dim, block_dim, shared_memory_size, ncycles, *args):
     # Prepare void** args
     args = make_args(*args)
+
+    # Dynamic shared memory above 48 KB requires an explicit opt-in.
+    (err,) = cudadrv.cuFuncSetAttribute(
+        kernel,
+        cudadrv.CUfunction_attribute.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+        shared_memory_size,
+    )
+    CHECK_CUDA(err)
 
     err, stream = cudadrv.cuStreamCreate(0)
     CHECK_CUDA(err)
@@ -205,3 +215,51 @@ def check_cutlass_home():
 
 check_mathdx_home()
 check_cutlass_home()
+
+
+def _read_version_defines(path, names):
+    with open(path) as f:
+        text = f.read()
+    values = []
+    for name in names:
+        m = re.search(rf"^\s*#\s*define\s+{name}\s+(\d+)\b", text, re.MULTILINE)
+        if m is None:
+            raise RuntimeError(f"{name} not found in {path}")
+        values.append(int(m.group(1)))
+    return values
+
+
+def get_cccl_version():
+    """Version of the CCCL headers that compile_cpp_kernel puts on the include path.
+
+    Read from thrust/version.h: it is present in every CCCL version, so it is the most
+    reliable source of the version.
+    """
+    cccl_include = pathfinder.find_nvidia_header_directory("cccl")
+    (version,) = _read_version_defines(os.path.join(cccl_include, "thrust", "version.h"), ["THRUST_VERSION"])
+    return (version // 100000, (version // 100) % 1000, version % 100)
+
+
+def get_cufftdx_headers_version():
+    """Version of the cuFFTDx headers that compile_cpp_kernel compiles against."""
+    path = os.path.join(_MATHDX_HOME, "include", "cufftdx", "cufftdx_version.hpp")
+    return tuple(_read_version_defines(path, [f"CUFFTDX_VERSION_{p}" for p in ("MAJOR", "MINOR", "PATCH")]))
+
+
+def get_libmathdx_cufftdx_version():
+    """Version of cuFFTDx bundled in libmathdx (used for the suggested traits), or None if
+    libmathdx is not found or does not report it."""
+    # TODO: use nvmath.bindings.mathdx once it exposes cufftdxGetVersion instead of
+    # calling libmathdx through ctypes.
+    try:
+        lib = ctypes.CDLL(pathfinder.load_nvidia_dynamic_lib("mathdx").abs_path)
+    except (pathfinder.DynamicLibNotFoundError, OSError):
+        return None
+    try:
+        get_version = lib.cufftdxGetVersion
+    except AttributeError:
+        return None
+    major, minor, patch = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    if get_version(ctypes.byref(major), ctypes.byref(minor), ctypes.byref(patch)) != 0:
+        return None
+    return (major.value, minor.value, patch.value)

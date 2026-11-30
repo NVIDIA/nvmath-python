@@ -27,6 +27,7 @@ html: Makefile
 	cp ${SOURCEDIR}/_templates/main.html $(BUILDDIR)/index.html
 	cd $(BUILDDIR) && cp -a ${SPHINX_NVMATH_PYTHON_VER}/* latest/
 	cp $(BUILDDIR)/latest/objects.inv $(BUILDDIR)
+	find $(BUILDDIR) -name '*.map' -delete
 
 
 linkcheck: Makefile

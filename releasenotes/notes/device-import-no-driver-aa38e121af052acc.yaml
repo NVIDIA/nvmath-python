@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed :mod:`nvmath.device` failing to import on a machine without a CUDA driver when
+    ``numba-cuda-mlir`` is installed. The ``numba-cuda-mlir`` integration is now enabled
+    only if ``numba_cuda_mlir.cuda`` imports successfully.

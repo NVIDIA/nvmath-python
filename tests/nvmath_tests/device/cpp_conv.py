@@ -55,9 +55,11 @@ class FFTConvCpp:
 
         __device__ const unsigned int shared_memory_size = Fwd::shared_memory_size;
 
-        __global__ void kernel(void* input_void,
-                               void* output_void,
-                               void* filter_void) {{
+        // Without launch bounds the compiler may use more registers than the
+        // suggested block size allows (e.g. fp64 on sm90/sm100).
+        __global__ void __launch_bounds__(Fwd::max_threads_per_block) kernel(void* input_void,
+                                                                             void* output_void,
+                                                                             void* filter_void) {{
             typename Fwd::value_type* input =  (typename Fwd::value_type*)input_void;
             typename Fwd::value_type* output = (typename Fwd::value_type*)output_void;
             typename Fwd::value_type* filter = (typename Fwd::value_type*)filter_void;

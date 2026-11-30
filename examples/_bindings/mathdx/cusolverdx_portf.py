@@ -38,6 +38,10 @@ mathdx.cusolverdx_get_universal_fatbin(h, fatbin_size, fatbin)
 
 print(f"Successfully generated LTOIR, {lto_size} Bytes for POTRF of size {size}, with {fatbin_size} bytes of universal fatbin")
 
-shared_memory_size = mathdx.cusolverdx_get_trait_int64(h, mathdx.CusolverdxTraitType.SHARED_MEMORY_SIZE)
-print(f"Function requires {shared_memory_size} B of shared memory")
+# CUSOLVERDX_TRAIT_SHARED_MEMORY_SIZE was removed in libmathdx 0.4.0 (CUDA 13). The shared
+# memory holds the caller's own matrix (leading dimension x N x batches per block x element
+# size), so it is known without a trait query. libmathdx 0.3.1 (CUDA 12) still provides it.
+if mathdx.get_version_ex() < (0, 4, 0):
+    shared_memory_size = mathdx.cusolverdx_get_trait_int64(h, mathdx.CusolverdxTraitType.SHARED_MEMORY_SIZE)
+    print(f"Function requires {shared_memory_size} B of shared memory")
 mathdx.cusolverdx_destroy_descriptor(h)

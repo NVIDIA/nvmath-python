@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Reduced the host memory used by the ``cufftdx_convolution_performance.py`` device
+    examples (``numba_cuda`` and ``numba_cuda_mlir``) from about 11 GB to about 2 GB. The
+    examples now generate the input and compute the reference result on the GPU with CuPy
+    instead of with NumPy on the host.

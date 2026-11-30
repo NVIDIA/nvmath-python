@@ -131,7 +131,8 @@ themselves. The following assumes that **system CTK is installed**.
        1. Set ``LD_LIBRARY_PATH`` to include the CUDA libraries.
        2. To use :mod:`nvmath.device` APIs, set ``CUDA_HOME`` (or ``CUDA_PATH``)
           to point to the system CTK.
-       3. Set ``MATHDX_HOME`` to point to the MathDx headers.
+       3. libmathdx is installed from the ``nvidia-libmathdx-cu12`` wheel;
+          a system-installed libmathdx is not supported.
        4. The installed numba toolchain includes both the ``numba-cuda`` and the
           ``numba-cuda-mlir`` compilers. ``numba-cuda-mlir`` requires Python 3.11+
           and is not yet fully supported by all device APIs
@@ -147,6 +148,10 @@ themselves. The following assumes that **system CTK is installed**.
 
 .. hint::
     To install extras for CUDA 13, use ``13`` in the extra names instead of ``12``.
+
+.. note::
+    The ``nvmath.tile`` modules are provided by libmathdx, not by nvmath-python. See
+    `MathDx Tile`_.
 
 Install from conda
 ------------------
@@ -383,7 +388,12 @@ dependency is *required* unless stated otherwise.
    * - libmathdx (cuBLASDx, cuFFTDx, ...)
      -
      -
-     - >=0.3.1,<0.4.0
+     - | >=0.3.1.9,<0.3.2 with CUDA 12
+       | >=0.4.2,<0.6 with CUDA 13
+       |
+       | Must be installed from the ``nvidia-libmathdx-cu12`` /
+         ``nvidia-libmathdx-cu13`` wheels (pulled in by the ``[*-dx]`` extras);
+         system-installed libmathdx is not supported.
      -
      -
    * - numba-cuda
@@ -395,8 +405,10 @@ dependency is *required* unless stated otherwise.
    * - numba-cuda-mlir
      -
      -
-     - >=0.4.1
-     - >=0.4.1
+     - | >=0.4.1
+       | >=0.5.2 with CUDA 13.5
+     - | >=0.4.1
+       | >=0.5.2 with CUDA 13.5
      -
    * - Math Kernel Library (MKL)
      -

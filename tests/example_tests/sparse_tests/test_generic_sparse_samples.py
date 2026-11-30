@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from ..test_utils import run_sample
+from ..test_utils import run_sample, sample_ids
 
 # Run the generic samples in its own process to work around the Numba bug with
 # DEBUG logging.
@@ -27,7 +27,7 @@ def _have_numba():
 HAVE_NUMBA = _have_numba()
 
 
-@pytest.mark.parametrize("sample", sample_files)
+@pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestMatmulSamples:
     def test_sample(self, sample):
         if not HAVE_NUMBA:

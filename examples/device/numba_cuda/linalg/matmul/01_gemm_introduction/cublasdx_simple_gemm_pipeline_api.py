@@ -68,8 +68,9 @@ def main():
 
         tile_pipeline = device_pipeline.get_tile(smem, blockIdx.x, blockIdx.y)
 
-        accumulator = MM.suggest_accumulator()
+        accumulator = tile_pipeline.get_accumulator()
         tile_pipeline.execute(accumulator)
+        accumulator.finish_accumulation()
 
         # External epilogue
         if accumulator.is_thread_active():

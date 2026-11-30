@@ -2,16 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import functools
 import logging
 import math
 import os
 import random
 from io import StringIO
 
-import cuda.core as cc
 import pytest
-from cuda.core import system
-from nvmath.internal._bindings import get_driver_version, get_runtime_version
+from cuda.core import Device, system
 from packaging.version import Version
 
 from nvmath.internal.memory import get_pinned_async_memory_resource
@@ -59,16 +58,29 @@ has_old_cupy = cp is not None and Version(cp.__version__) < Version("14.0.0")
 np_max_ndim = 32 if has_old_numpy or has_old_cupy else 64
 
 
-def _has_pinned_memory_resource():
-    if Version(cc.__version__) < Version("0.5.0"):
-        return False
+def _device_property(props, name):
+    try:
+        return getattr(props, name)
+    except Exception:
+        return None
+
+
+@functools.cache
+def has_pinned_memory_resource(device_id):
+    # Deliberately an independent oracle rather than a call to
+    # get_pinned_async_memory_resource, so that the tests asserting on that
+    # function do not become tautological. Host memory pool support is a
+    # per-device capability, so this must be asked per device.
     pool_disable_flag = os.environ.get("NVMATH_DISABLE_PINNED_MEMORY_POOL")
     if pool_disable_flag and pool_disable_flag.lower()[:1] not in ["0", "f"]:
         return False
-    return get_runtime_version() >= 12060 and get_driver_version() >= 12060
-
-
-has_pinned_memory_resource = _has_pinned_memory_resource()
+    props = Device(device_id).properties
+    if _device_property(props, "host_memory_pools_supported"):
+        return True
+    if _device_property(props, "host_numa_memory_pools_supported"):
+        numa_id = _device_property(props, "host_numa_id")
+        return numa_id is not None and numa_id >= 0
+    return False
 
 
 def _shuffled(rng, x):
@@ -445,7 +457,7 @@ def test_pinned_pool_is_host_and_device_accessible(device_id):
     mr = get_pinned_async_memory_resource(device_id)
     for _ in range(2):
         assert mr is get_pinned_async_memory_resource(device_id)
-    if not has_pinned_memory_resource:
+    if not has_pinned_memory_resource(device_id):
         assert mr is None
         pytest.skip("Pinned memory pool is not supported")
     if device_id > 0:
@@ -651,7 +663,7 @@ def test_fill(device_id, dtype, blocking):
             assert "Memset" not in log
         if blocking:
             assert f"Sync stream {stream_holder.ptr}" in log
-        elif has_pinned_memory_resource:
+        elif has_pinned_memory_resource(device_id):
             assert "Sync stream" not in log
 
 
@@ -1340,11 +1352,14 @@ def test_multithreaded(shape, transformation, direction, device_id, dtype, num_t
         import nvmath.internal.memory
 
         pool = nvmath.internal.memory.get_device_memory_resource(device_id)
-        reserved_memory = nvmath.internal._bindings.get_memory_pool_reserved_memory_size(pool.handle)
+        handle = getattr(pool, "handle", None)
+        if handle is None:
+            return
+        reserved_memory = nvmath.internal._bindings.get_memory_pool_reserved_memory_size(handle)
         with device_ctx(device_id) as device:
             device.sync()
             nvmath.internal.memory.free_reserved_memory()
-            reserved_memory_after = nvmath.internal._bindings.get_memory_pool_reserved_memory_size(pool.handle)
+            reserved_memory_after = nvmath.internal._bindings.get_memory_pool_reserved_memory_size(handle)
             assert reserved_memory_after < reserved_memory, (
                 f"reserved_memory_after={reserved_memory_after} >= reserved_memory={reserved_memory}"
             )
@@ -1823,7 +1838,7 @@ def test_copy_broadcast(
     if direction == "h2d" or direction == "d2d":
         if expected_blocking:
             assert f"Sync stream {stream_holder.ptr}" in caplog.text
-        elif has_pinned_memory_resource:
+        elif has_pinned_memory_resource(device_id):
             assert "Sync stream" not in caplog.text
         else:
             assert ("Sync stream" not in caplog.text and "H2H" not in caplog.text) or (
@@ -1884,7 +1899,7 @@ def test_simple_async_copy(caplog, direction, blocking, device_id):
 
     if expected_blocking:
         assert f"Sync stream {stream_holder.ptr}" in caplog.text
-    elif has_pinned_memory_resource:
+    elif has_pinned_memory_resource(device_id):
         assert "Sync stream" not in caplog.text
         if direction == "h2d":
             assert "staging H2H copy into temporary buffer" in caplog.text

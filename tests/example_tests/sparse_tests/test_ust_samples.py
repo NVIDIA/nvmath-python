@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from ..test_utils import run_sample
+from ..test_utils import run_sample, sample_ids
 
 samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "sparse", "ust")
 sample_files = glob.glob(os.path.join(samples_path, "**", "*.py"), recursive=True)
@@ -25,7 +25,7 @@ def _have_numba():
 HAVE_NUMBA = _have_numba()
 
 
-@pytest.mark.parametrize("sample", sample_files)
+@pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestUSTSamples:
     def test_sample(self, sample):
         if not HAVE_NUMBA:

@@ -956,8 +956,9 @@ def test_ensure_proper_linking_pipeline(compiler):
 
         tile_pipeline = device_pipeline.get_tile(smem, blockIdx.x, blockIdx.y)
 
-        accumulator = MM.suggest_accumulator()
+        accumulator = tile_pipeline.get_accumulator()
         tile_pipeline.execute(accumulator)
+        accumulator.finish_accumulation()
 
         if accumulator.is_thread_active():
             d_frag = accumulator.make_partition_and_copy(gmem_c)
@@ -990,8 +991,15 @@ def test_ensure_proper_linking_pipeline(compiler):
     #                                               i32* %".4",
     #                                               i32* %".5"
     #                                               )
-    m_init = [m for m in re.findall(r'declare void @"cublasdx_create[^"]+"\([^)]*\)', ir_str) if "libmathdx_pipeline" in m][0]
-    assert m_init and m_init.count("libmathdx_pipeline") == 2
+    m_creates = re.findall(r'declare void @"cublasdx_create[^"]+"\([^)]*\)', ir_str)
+    assert [m for m in m_creates if m.count("libmathdx_pipeline") == 2 and "libmathdx_tensor" not in m]
+
+    # Accumulator from tile_pipeline.get_accumulator():
+    # declare void @"cublasdx_create_..."(
+    #                                               %"struct.libmathdx_pipeline" %".1",
+    #                                               %"struct.libmathdx_tensor_0s_0s" %".2"
+    #                                               )
+    assert [m for m in m_creates if m.count("libmathdx_pipeline") == 1 and m.count("libmathdx_tensor_0s_0s") == 1]
 
     # declare void @"cublasdx_tile_pipeline_execute_..."(
     #                                               %"struct.libmathdx_pipeline" %".1",
@@ -1055,8 +1063,9 @@ def test_device_pipeline_dlpack(compiler, container):
 
         tile_pipeline = device_pipeline.get_tile(smem, blockIdx.x, blockIdx.y)
 
-        accumulator = MM.suggest_accumulator()
+        accumulator = tile_pipeline.get_accumulator()
         tile_pipeline.execute(accumulator)
+        accumulator.finish_accumulation()
 
         if accumulator.is_thread_active():
             d_frag = accumulator.make_partition_and_copy(gmem_c)
@@ -1077,3 +1086,94 @@ def test_device_pipeline_dlpack(compiler, container):
         alpha, beta, c, device_pipeline
     )
     cuda.synchronize()
+
+
+@requires_pipeline()
+@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+def test_pipeline_suggest_accumulator_negative(compiler):
+    """Pipelined Matmul must source its accumulator from the tile pipeline."""
+    cuda = compiler.runtime
+    TypingError = compiler.typing_error
+
+    MM = Matmul(
+        size=(128, 128, 32),
+        precision=(np.float16, np.float16, np.float32),
+        data_type="real",
+        arrangement=("row_major", "col_major", "row_major"),
+        execution="Block",
+        block_size=128,
+        with_pipeline=True,
+        enable_input_streaming=True,
+    )
+
+    with pytest.raises(TypingError, match=r"use tile_pipeline.get_accumulator\(\) instead"):
+
+        @cuda.jit
+        def kernel():
+            MM.suggest_accumulator()
+
+        kernel[1, MM.block_dim]()
+
+
+@requires_pipeline()
+@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+def test_pipeline_accumulator_partitioner(compiler):
+    """Partitioner queries on a pipelined accumulator are answered by the accumulator
+    instance from tile_pipeline.get_accumulator(), not by the BLAS."""
+    cuda = compiler.runtime
+    m, n, k = 256, 256, 64
+    tile_m, tile_n, tile_k = 128, 128, 32
+    block_size = 128
+    pipeline_depth = 2
+
+    alpha, beta = 2.0, 3.0
+
+    MM = Matmul(
+        size=(tile_m, tile_n, tile_k),
+        precision=(np.float16, np.float16, np.float32),
+        data_type="real",
+        arrangement=("row_major", "col_major", "row_major"),
+        alignment=MAX_ALIGNMENT,
+        execution="Block",
+        block_size=block_size,
+        with_pipeline=True,
+        enable_input_streaming=True,
+    )
+    frag_size = MM.suggest_layout_rmem_c().size
+
+    @cuda.jit(extensions=pipeline_extensions, launch_bounds=[MM.block_size, 1])
+    def matmul_kernel(alpha, beta, c, device_pipeline: DevicePipeline):
+        smem = cuda.shared.array(shape=(0,), dtype=np.byte, alignment=device_pipeline.buffer_alignment)
+
+        blockIdx = cuda.blockIdx
+        c_tile = c[blockIdx.x * tile_m : (blockIdx.x + 1) * tile_m, blockIdx.y * tile_n : (blockIdx.y + 1) * tile_n]
+
+        tile_pipeline = device_pipeline.get_tile(smem, blockIdx.x, blockIdx.y)
+
+        accumulator = tile_pipeline.get_accumulator()
+        tile_pipeline.execute(accumulator)
+        accumulator.finish_accumulation()
+
+        # Manual epilogue through is_thread_active / is_predicated / is_index_in_bounds /
+        # map_fragment_index instead of the partitioned copies.
+        if accumulator.is_thread_active():
+            results = accumulator.get_results()
+            for i in range(frag_size):
+                if not accumulator.is_predicated() or accumulator.is_index_in_bounds(i):
+                    row, col = accumulator.map_fragment_index(i)
+                    c_tile[row, col] = alpha * results[i] + beta * c_tile[row, col]
+
+        tile_pipeline._del()
+
+    a = random_real((m, k), MM.a_value_type, order="C")
+    b = random_real((k, n), MM.b_value_type, order="F")
+    c = random_real((m, n), MM.c_value_type, order="C")
+    reference = alpha * (a.astype(np.float32) @ b.astype(np.float32)) + beta * c
+
+    a_d, b_d, c_d = cuda.to_device(a), cuda.to_device(b), cuda.to_device(c)
+    device_pipeline = MM.suggest_device_pipeline(pipeline_depth, a_d, b_d)
+
+    matmul_kernel[(m // tile_m, n // tile_n), block_size, 0, device_pipeline.buffer_size](alpha, beta, c_d, device_pipeline)
+    cuda.synchronize()
+
+    np.testing.assert_allclose(c_d.copy_to_host(), reference, rtol=1e-3, atol=1e-3)

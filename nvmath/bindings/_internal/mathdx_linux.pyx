@@ -1,8 +1,55 @@
-# This code was automatically generated across versions from 0.3.1 to 0.3.2, generator version 0.3.1.dev1418+g63712a33a.d20260318. Do not modify it directly.
+# This code was automatically generated across versions from 0.3.1 to 0.4.2. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import threading
+# <<<< PREAMBLE CONTENT >>>>
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
+
+from libc.stdint cimport intptr_t
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_mathdx_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
 
 from .utils import FunctionNotFoundError, NotSupportedError
 
@@ -10,51 +57,8 @@ from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
-# Extern
-###############################################################################
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
-
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
-
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
-
-cdef int get_cuda_version():
-    cdef void* handle = NULL
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
-    if handle == NULL:
-        err_msg = dlerror()
-        raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
-
-
-###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_mathdx_init = False
 
 cdef void* __commondxCreateCode = NULL
 cdef void* __commondxSetCodeOptionInt64 = NULL
@@ -162,794 +166,820 @@ cdef void* __curanddxNormalMethodToStr = NULL
 cdef void* __curanddxTraitTypeToStr = NULL
 cdef void* __commondxGetCodePTXSize = NULL
 cdef void* __commondxGetCodePTX = NULL
-cdef void* __cusolverdxGetTraitCommondxDataTypes = NULL
+cdef void* __cublasdxGetUniversalFATBINSize = NULL
+cdef void* __cublasdxGetUniversalFATBIN = NULL
+cdef void* __cublasdxFinalizeCodes = NULL
+cdef void* __cufftdxFinalizeCodes = NULL
+cdef void* __cusolverdxFinalizeCodes = NULL
+cdef void* __curanddxFinalizeCodes = NULL
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    load_nvidia_dynamic_lib("nvrtc")
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("mathdx")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_mathdx() except -1 nogil:
-    global __py_mathdx_init
-    if __py_mathdx_init:
-        return 0
-
+cdef int _init_mathdx() except -1 nogil:
+    global _cyb___py_mathdx_init
     cdef void* handle = NULL
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_mathdx_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_mathdx_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load function
         global __commondxCreateCode
-        __commondxCreateCode = dlsym(RTLD_DEFAULT, 'commondxCreateCode')
+        __commondxCreateCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxCreateCode')
         if __commondxCreateCode == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxCreateCode = dlsym(handle, 'commondxCreateCode')
+                handle = load_library()
+            __commondxCreateCode = _cyb_dlsym(handle, 'commondxCreateCode')
 
         global __commondxSetCodeOptionInt64
-        __commondxSetCodeOptionInt64 = dlsym(RTLD_DEFAULT, 'commondxSetCodeOptionInt64')
+        __commondxSetCodeOptionInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxSetCodeOptionInt64')
         if __commondxSetCodeOptionInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxSetCodeOptionInt64 = dlsym(handle, 'commondxSetCodeOptionInt64')
+                handle = load_library()
+            __commondxSetCodeOptionInt64 = _cyb_dlsym(handle, 'commondxSetCodeOptionInt64')
 
         global __commondxSetCodeOptionInt64s
-        __commondxSetCodeOptionInt64s = dlsym(RTLD_DEFAULT, 'commondxSetCodeOptionInt64s')
+        __commondxSetCodeOptionInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxSetCodeOptionInt64s')
         if __commondxSetCodeOptionInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxSetCodeOptionInt64s = dlsym(handle, 'commondxSetCodeOptionInt64s')
+                handle = load_library()
+            __commondxSetCodeOptionInt64s = _cyb_dlsym(handle, 'commondxSetCodeOptionInt64s')
 
         global __commondxSetCodeOptionStr
-        __commondxSetCodeOptionStr = dlsym(RTLD_DEFAULT, 'commondxSetCodeOptionStr')
+        __commondxSetCodeOptionStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxSetCodeOptionStr')
         if __commondxSetCodeOptionStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxSetCodeOptionStr = dlsym(handle, 'commondxSetCodeOptionStr')
+                handle = load_library()
+            __commondxSetCodeOptionStr = _cyb_dlsym(handle, 'commondxSetCodeOptionStr')
 
         global __commondxGetCodeOptionInt64
-        __commondxGetCodeOptionInt64 = dlsym(RTLD_DEFAULT, 'commondxGetCodeOptionInt64')
+        __commondxGetCodeOptionInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeOptionInt64')
         if __commondxGetCodeOptionInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeOptionInt64 = dlsym(handle, 'commondxGetCodeOptionInt64')
+                handle = load_library()
+            __commondxGetCodeOptionInt64 = _cyb_dlsym(handle, 'commondxGetCodeOptionInt64')
 
         global __commondxGetCodeOptionsInt64s
-        __commondxGetCodeOptionsInt64s = dlsym(RTLD_DEFAULT, 'commondxGetCodeOptionsInt64s')
+        __commondxGetCodeOptionsInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeOptionsInt64s')
         if __commondxGetCodeOptionsInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeOptionsInt64s = dlsym(handle, 'commondxGetCodeOptionsInt64s')
+                handle = load_library()
+            __commondxGetCodeOptionsInt64s = _cyb_dlsym(handle, 'commondxGetCodeOptionsInt64s')
 
         global __commondxGetCodeLTOIRSize
-        __commondxGetCodeLTOIRSize = dlsym(RTLD_DEFAULT, 'commondxGetCodeLTOIRSize')
+        __commondxGetCodeLTOIRSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeLTOIRSize')
         if __commondxGetCodeLTOIRSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeLTOIRSize = dlsym(handle, 'commondxGetCodeLTOIRSize')
+                handle = load_library()
+            __commondxGetCodeLTOIRSize = _cyb_dlsym(handle, 'commondxGetCodeLTOIRSize')
 
         global __commondxGetCodeLTOIR
-        __commondxGetCodeLTOIR = dlsym(RTLD_DEFAULT, 'commondxGetCodeLTOIR')
+        __commondxGetCodeLTOIR = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeLTOIR')
         if __commondxGetCodeLTOIR == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeLTOIR = dlsym(handle, 'commondxGetCodeLTOIR')
+                handle = load_library()
+            __commondxGetCodeLTOIR = _cyb_dlsym(handle, 'commondxGetCodeLTOIR')
 
         global __commondxGetCodeNumLTOIRs
-        __commondxGetCodeNumLTOIRs = dlsym(RTLD_DEFAULT, 'commondxGetCodeNumLTOIRs')
+        __commondxGetCodeNumLTOIRs = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeNumLTOIRs')
         if __commondxGetCodeNumLTOIRs == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeNumLTOIRs = dlsym(handle, 'commondxGetCodeNumLTOIRs')
+                handle = load_library()
+            __commondxGetCodeNumLTOIRs = _cyb_dlsym(handle, 'commondxGetCodeNumLTOIRs')
 
         global __commondxGetCodeLTOIRSizes
-        __commondxGetCodeLTOIRSizes = dlsym(RTLD_DEFAULT, 'commondxGetCodeLTOIRSizes')
+        __commondxGetCodeLTOIRSizes = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeLTOIRSizes')
         if __commondxGetCodeLTOIRSizes == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeLTOIRSizes = dlsym(handle, 'commondxGetCodeLTOIRSizes')
+                handle = load_library()
+            __commondxGetCodeLTOIRSizes = _cyb_dlsym(handle, 'commondxGetCodeLTOIRSizes')
 
         global __commondxGetCodeLTOIRs
-        __commondxGetCodeLTOIRs = dlsym(RTLD_DEFAULT, 'commondxGetCodeLTOIRs')
+        __commondxGetCodeLTOIRs = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodeLTOIRs')
         if __commondxGetCodeLTOIRs == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodeLTOIRs = dlsym(handle, 'commondxGetCodeLTOIRs')
+                handle = load_library()
+            __commondxGetCodeLTOIRs = _cyb_dlsym(handle, 'commondxGetCodeLTOIRs')
 
         global __commondxDestroyCode
-        __commondxDestroyCode = dlsym(RTLD_DEFAULT, 'commondxDestroyCode')
+        __commondxDestroyCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxDestroyCode')
         if __commondxDestroyCode == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxDestroyCode = dlsym(handle, 'commondxDestroyCode')
+                handle = load_library()
+            __commondxDestroyCode = _cyb_dlsym(handle, 'commondxDestroyCode')
 
         global __commondxStatusToStr
-        __commondxStatusToStr = dlsym(RTLD_DEFAULT, 'commondxStatusToStr')
+        __commondxStatusToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxStatusToStr')
         if __commondxStatusToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxStatusToStr = dlsym(handle, 'commondxStatusToStr')
+                handle = load_library()
+            __commondxStatusToStr = _cyb_dlsym(handle, 'commondxStatusToStr')
 
         global __commondxGetLastErrorStrSize
-        __commondxGetLastErrorStrSize = dlsym(RTLD_DEFAULT, 'commondxGetLastErrorStrSize')
+        __commondxGetLastErrorStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetLastErrorStrSize')
         if __commondxGetLastErrorStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetLastErrorStrSize = dlsym(handle, 'commondxGetLastErrorStrSize')
+                handle = load_library()
+            __commondxGetLastErrorStrSize = _cyb_dlsym(handle, 'commondxGetLastErrorStrSize')
 
         global __commondxGetLastErrorStr
-        __commondxGetLastErrorStr = dlsym(RTLD_DEFAULT, 'commondxGetLastErrorStr')
+        __commondxGetLastErrorStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetLastErrorStr')
         if __commondxGetLastErrorStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetLastErrorStr = dlsym(handle, 'commondxGetLastErrorStr')
+                handle = load_library()
+            __commondxGetLastErrorStr = _cyb_dlsym(handle, 'commondxGetLastErrorStr')
 
         global __mathdxGetVersion
-        __mathdxGetVersion = dlsym(RTLD_DEFAULT, 'mathdxGetVersion')
+        __mathdxGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'mathdxGetVersion')
         if __mathdxGetVersion == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __mathdxGetVersion = dlsym(handle, 'mathdxGetVersion')
+                handle = load_library()
+            __mathdxGetVersion = _cyb_dlsym(handle, 'mathdxGetVersion')
 
         global __mathdxGetVersionEx
-        __mathdxGetVersionEx = dlsym(RTLD_DEFAULT, 'mathdxGetVersionEx')
+        __mathdxGetVersionEx = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'mathdxGetVersionEx')
         if __mathdxGetVersionEx == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __mathdxGetVersionEx = dlsym(handle, 'mathdxGetVersionEx')
+                handle = load_library()
+            __mathdxGetVersionEx = _cyb_dlsym(handle, 'mathdxGetVersionEx')
 
         global __cublasdxCreateDescriptor
-        __cublasdxCreateDescriptor = dlsym(RTLD_DEFAULT, 'cublasdxCreateDescriptor')
+        __cublasdxCreateDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateDescriptor')
         if __cublasdxCreateDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateDescriptor = dlsym(handle, 'cublasdxCreateDescriptor')
+                handle = load_library()
+            __cublasdxCreateDescriptor = _cyb_dlsym(handle, 'cublasdxCreateDescriptor')
 
         global __cublasdxSetOptionStr
-        __cublasdxSetOptionStr = dlsym(RTLD_DEFAULT, 'cublasdxSetOptionStr')
+        __cublasdxSetOptionStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxSetOptionStr')
         if __cublasdxSetOptionStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxSetOptionStr = dlsym(handle, 'cublasdxSetOptionStr')
+                handle = load_library()
+            __cublasdxSetOptionStr = _cyb_dlsym(handle, 'cublasdxSetOptionStr')
 
         global __cublasdxSetOperatorInt64
-        __cublasdxSetOperatorInt64 = dlsym(RTLD_DEFAULT, 'cublasdxSetOperatorInt64')
+        __cublasdxSetOperatorInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxSetOperatorInt64')
         if __cublasdxSetOperatorInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxSetOperatorInt64 = dlsym(handle, 'cublasdxSetOperatorInt64')
+                handle = load_library()
+            __cublasdxSetOperatorInt64 = _cyb_dlsym(handle, 'cublasdxSetOperatorInt64')
 
         global __cublasdxSetOperatorInt64s
-        __cublasdxSetOperatorInt64s = dlsym(RTLD_DEFAULT, 'cublasdxSetOperatorInt64s')
+        __cublasdxSetOperatorInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxSetOperatorInt64s')
         if __cublasdxSetOperatorInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxSetOperatorInt64s = dlsym(handle, 'cublasdxSetOperatorInt64s')
+                handle = load_library()
+            __cublasdxSetOperatorInt64s = _cyb_dlsym(handle, 'cublasdxSetOperatorInt64s')
 
         global __cublasdxCreateTensor
-        __cublasdxCreateTensor = dlsym(RTLD_DEFAULT, 'cublasdxCreateTensor')
+        __cublasdxCreateTensor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateTensor')
         if __cublasdxCreateTensor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateTensor = dlsym(handle, 'cublasdxCreateTensor')
+                handle = load_library()
+            __cublasdxCreateTensor = _cyb_dlsym(handle, 'cublasdxCreateTensor')
 
         global __cublasdxCreateTensorStrided
-        __cublasdxCreateTensorStrided = dlsym(RTLD_DEFAULT, 'cublasdxCreateTensorStrided')
+        __cublasdxCreateTensorStrided = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateTensorStrided')
         if __cublasdxCreateTensorStrided == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateTensorStrided = dlsym(handle, 'cublasdxCreateTensorStrided')
+                handle = load_library()
+            __cublasdxCreateTensorStrided = _cyb_dlsym(handle, 'cublasdxCreateTensorStrided')
 
         global __cublasdxMakeTensorLike
-        __cublasdxMakeTensorLike = dlsym(RTLD_DEFAULT, 'cublasdxMakeTensorLike')
+        __cublasdxMakeTensorLike = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxMakeTensorLike')
         if __cublasdxMakeTensorLike == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxMakeTensorLike = dlsym(handle, 'cublasdxMakeTensorLike')
+                handle = load_library()
+            __cublasdxMakeTensorLike = _cyb_dlsym(handle, 'cublasdxMakeTensorLike')
 
         global __cublasdxDestroyTensor
-        __cublasdxDestroyTensor = dlsym(RTLD_DEFAULT, 'cublasdxDestroyTensor')
+        __cublasdxDestroyTensor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxDestroyTensor')
         if __cublasdxDestroyTensor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxDestroyTensor = dlsym(handle, 'cublasdxDestroyTensor')
+                handle = load_library()
+            __cublasdxDestroyTensor = _cyb_dlsym(handle, 'cublasdxDestroyTensor')
 
         global __cublasdxDestroyPipeline
-        __cublasdxDestroyPipeline = dlsym(RTLD_DEFAULT, 'cublasdxDestroyPipeline')
+        __cublasdxDestroyPipeline = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxDestroyPipeline')
         if __cublasdxDestroyPipeline == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxDestroyPipeline = dlsym(handle, 'cublasdxDestroyPipeline')
+                handle = load_library()
+            __cublasdxDestroyPipeline = _cyb_dlsym(handle, 'cublasdxDestroyPipeline')
 
         global __cublasdxCreateDevicePipeline
-        __cublasdxCreateDevicePipeline = dlsym(RTLD_DEFAULT, 'cublasdxCreateDevicePipeline')
+        __cublasdxCreateDevicePipeline = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateDevicePipeline')
         if __cublasdxCreateDevicePipeline == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateDevicePipeline = dlsym(handle, 'cublasdxCreateDevicePipeline')
+                handle = load_library()
+            __cublasdxCreateDevicePipeline = _cyb_dlsym(handle, 'cublasdxCreateDevicePipeline')
 
         global __cublasdxCreateTilePipeline
-        __cublasdxCreateTilePipeline = dlsym(RTLD_DEFAULT, 'cublasdxCreateTilePipeline')
+        __cublasdxCreateTilePipeline = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateTilePipeline')
         if __cublasdxCreateTilePipeline == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateTilePipeline = dlsym(handle, 'cublasdxCreateTilePipeline')
+                handle = load_library()
+            __cublasdxCreateTilePipeline = _cyb_dlsym(handle, 'cublasdxCreateTilePipeline')
 
         global __cublasdxSetTensorOptionInt64
-        __cublasdxSetTensorOptionInt64 = dlsym(RTLD_DEFAULT, 'cublasdxSetTensorOptionInt64')
+        __cublasdxSetTensorOptionInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxSetTensorOptionInt64')
         if __cublasdxSetTensorOptionInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxSetTensorOptionInt64 = dlsym(handle, 'cublasdxSetTensorOptionInt64')
+                handle = load_library()
+            __cublasdxSetTensorOptionInt64 = _cyb_dlsym(handle, 'cublasdxSetTensorOptionInt64')
 
         global __cublasdxFinalizeTensors
-        __cublasdxFinalizeTensors = dlsym(RTLD_DEFAULT, 'cublasdxFinalizeTensors')
+        __cublasdxFinalizeTensors = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxFinalizeTensors')
         if __cublasdxFinalizeTensors == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxFinalizeTensors = dlsym(handle, 'cublasdxFinalizeTensors')
+                handle = load_library()
+            __cublasdxFinalizeTensors = _cyb_dlsym(handle, 'cublasdxFinalizeTensors')
 
         global __cublasdxFinalizePipelines
-        __cublasdxFinalizePipelines = dlsym(RTLD_DEFAULT, 'cublasdxFinalizePipelines')
+        __cublasdxFinalizePipelines = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxFinalizePipelines')
         if __cublasdxFinalizePipelines == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxFinalizePipelines = dlsym(handle, 'cublasdxFinalizePipelines')
+                handle = load_library()
+            __cublasdxFinalizePipelines = _cyb_dlsym(handle, 'cublasdxFinalizePipelines')
 
         global __cublasdxFinalize
-        __cublasdxFinalize = dlsym(RTLD_DEFAULT, 'cublasdxFinalize')
+        __cublasdxFinalize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxFinalize')
         if __cublasdxFinalize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxFinalize = dlsym(handle, 'cublasdxFinalize')
+                handle = load_library()
+            __cublasdxFinalize = _cyb_dlsym(handle, 'cublasdxFinalize')
 
         global __cublasdxGetTensorTraitInt64
-        __cublasdxGetTensorTraitInt64 = dlsym(RTLD_DEFAULT, 'cublasdxGetTensorTraitInt64')
+        __cublasdxGetTensorTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTensorTraitInt64')
         if __cublasdxGetTensorTraitInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTensorTraitInt64 = dlsym(handle, 'cublasdxGetTensorTraitInt64')
+                handle = load_library()
+            __cublasdxGetTensorTraitInt64 = _cyb_dlsym(handle, 'cublasdxGetTensorTraitInt64')
 
         global __cublasdxGetPipelineTraitInt64
-        __cublasdxGetPipelineTraitInt64 = dlsym(RTLD_DEFAULT, 'cublasdxGetPipelineTraitInt64')
+        __cublasdxGetPipelineTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetPipelineTraitInt64')
         if __cublasdxGetPipelineTraitInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetPipelineTraitInt64 = dlsym(handle, 'cublasdxGetPipelineTraitInt64')
+                handle = load_library()
+            __cublasdxGetPipelineTraitInt64 = _cyb_dlsym(handle, 'cublasdxGetPipelineTraitInt64')
 
         global __cublasdxGetPipelineTraitInt64s
-        __cublasdxGetPipelineTraitInt64s = dlsym(RTLD_DEFAULT, 'cublasdxGetPipelineTraitInt64s')
+        __cublasdxGetPipelineTraitInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetPipelineTraitInt64s')
         if __cublasdxGetPipelineTraitInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetPipelineTraitInt64s = dlsym(handle, 'cublasdxGetPipelineTraitInt64s')
+                handle = load_library()
+            __cublasdxGetPipelineTraitInt64s = _cyb_dlsym(handle, 'cublasdxGetPipelineTraitInt64s')
 
         global __cublasdxGetTensorTraitStrSize
-        __cublasdxGetTensorTraitStrSize = dlsym(RTLD_DEFAULT, 'cublasdxGetTensorTraitStrSize')
+        __cublasdxGetTensorTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTensorTraitStrSize')
         if __cublasdxGetTensorTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTensorTraitStrSize = dlsym(handle, 'cublasdxGetTensorTraitStrSize')
+                handle = load_library()
+            __cublasdxGetTensorTraitStrSize = _cyb_dlsym(handle, 'cublasdxGetTensorTraitStrSize')
 
         global __cublasdxGetPipelineTraitStrSize
-        __cublasdxGetPipelineTraitStrSize = dlsym(RTLD_DEFAULT, 'cublasdxGetPipelineTraitStrSize')
+        __cublasdxGetPipelineTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetPipelineTraitStrSize')
         if __cublasdxGetPipelineTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetPipelineTraitStrSize = dlsym(handle, 'cublasdxGetPipelineTraitStrSize')
+                handle = load_library()
+            __cublasdxGetPipelineTraitStrSize = _cyb_dlsym(handle, 'cublasdxGetPipelineTraitStrSize')
 
         global __cublasdxGetTensorTraitStr
-        __cublasdxGetTensorTraitStr = dlsym(RTLD_DEFAULT, 'cublasdxGetTensorTraitStr')
+        __cublasdxGetTensorTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTensorTraitStr')
         if __cublasdxGetTensorTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTensorTraitStr = dlsym(handle, 'cublasdxGetTensorTraitStr')
+                handle = load_library()
+            __cublasdxGetTensorTraitStr = _cyb_dlsym(handle, 'cublasdxGetTensorTraitStr')
 
         global __cublasdxGetPipelineTraitStr
-        __cublasdxGetPipelineTraitStr = dlsym(RTLD_DEFAULT, 'cublasdxGetPipelineTraitStr')
+        __cublasdxGetPipelineTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetPipelineTraitStr')
         if __cublasdxGetPipelineTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetPipelineTraitStr = dlsym(handle, 'cublasdxGetPipelineTraitStr')
+                handle = load_library()
+            __cublasdxGetPipelineTraitStr = _cyb_dlsym(handle, 'cublasdxGetPipelineTraitStr')
 
         global __cublasdxCreateDeviceFunction
-        __cublasdxCreateDeviceFunction = dlsym(RTLD_DEFAULT, 'cublasdxCreateDeviceFunction')
+        __cublasdxCreateDeviceFunction = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateDeviceFunction')
         if __cublasdxCreateDeviceFunction == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateDeviceFunction = dlsym(handle, 'cublasdxCreateDeviceFunction')
+                handle = load_library()
+            __cublasdxCreateDeviceFunction = _cyb_dlsym(handle, 'cublasdxCreateDeviceFunction')
 
         global __cublasdxDestroyDeviceFunction
-        __cublasdxDestroyDeviceFunction = dlsym(RTLD_DEFAULT, 'cublasdxDestroyDeviceFunction')
+        __cublasdxDestroyDeviceFunction = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxDestroyDeviceFunction')
         if __cublasdxDestroyDeviceFunction == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxDestroyDeviceFunction = dlsym(handle, 'cublasdxDestroyDeviceFunction')
+                handle = load_library()
+            __cublasdxDestroyDeviceFunction = _cyb_dlsym(handle, 'cublasdxDestroyDeviceFunction')
 
         global __cublasdxCreateDeviceFunctionWithPipelines
-        __cublasdxCreateDeviceFunctionWithPipelines = dlsym(RTLD_DEFAULT, 'cublasdxCreateDeviceFunctionWithPipelines')
+        __cublasdxCreateDeviceFunctionWithPipelines = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxCreateDeviceFunctionWithPipelines')
         if __cublasdxCreateDeviceFunctionWithPipelines == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxCreateDeviceFunctionWithPipelines = dlsym(handle, 'cublasdxCreateDeviceFunctionWithPipelines')
+                handle = load_library()
+            __cublasdxCreateDeviceFunctionWithPipelines = _cyb_dlsym(handle, 'cublasdxCreateDeviceFunctionWithPipelines')
 
         global __cublasdxFinalizeDeviceFunctions
-        __cublasdxFinalizeDeviceFunctions = dlsym(RTLD_DEFAULT, 'cublasdxFinalizeDeviceFunctions')
+        __cublasdxFinalizeDeviceFunctions = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxFinalizeDeviceFunctions')
         if __cublasdxFinalizeDeviceFunctions == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxFinalizeDeviceFunctions = dlsym(handle, 'cublasdxFinalizeDeviceFunctions')
+                handle = load_library()
+            __cublasdxFinalizeDeviceFunctions = _cyb_dlsym(handle, 'cublasdxFinalizeDeviceFunctions')
 
         global __cublasdxGetDeviceFunctionTraitStrSize
-        __cublasdxGetDeviceFunctionTraitStrSize = dlsym(RTLD_DEFAULT, 'cublasdxGetDeviceFunctionTraitStrSize')
+        __cublasdxGetDeviceFunctionTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetDeviceFunctionTraitStrSize')
         if __cublasdxGetDeviceFunctionTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetDeviceFunctionTraitStrSize = dlsym(handle, 'cublasdxGetDeviceFunctionTraitStrSize')
+                handle = load_library()
+            __cublasdxGetDeviceFunctionTraitStrSize = _cyb_dlsym(handle, 'cublasdxGetDeviceFunctionTraitStrSize')
 
         global __cublasdxGetDeviceFunctionTraitStr
-        __cublasdxGetDeviceFunctionTraitStr = dlsym(RTLD_DEFAULT, 'cublasdxGetDeviceFunctionTraitStr')
+        __cublasdxGetDeviceFunctionTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetDeviceFunctionTraitStr')
         if __cublasdxGetDeviceFunctionTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetDeviceFunctionTraitStr = dlsym(handle, 'cublasdxGetDeviceFunctionTraitStr')
+                handle = load_library()
+            __cublasdxGetDeviceFunctionTraitStr = _cyb_dlsym(handle, 'cublasdxGetDeviceFunctionTraitStr')
 
         global __cublasdxGetLTOIRSize
-        __cublasdxGetLTOIRSize = dlsym(RTLD_DEFAULT, 'cublasdxGetLTOIRSize')
+        __cublasdxGetLTOIRSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetLTOIRSize')
         if __cublasdxGetLTOIRSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetLTOIRSize = dlsym(handle, 'cublasdxGetLTOIRSize')
+                handle = load_library()
+            __cublasdxGetLTOIRSize = _cyb_dlsym(handle, 'cublasdxGetLTOIRSize')
 
         global __cublasdxGetLTOIR
-        __cublasdxGetLTOIR = dlsym(RTLD_DEFAULT, 'cublasdxGetLTOIR')
+        __cublasdxGetLTOIR = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetLTOIR')
         if __cublasdxGetLTOIR == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetLTOIR = dlsym(handle, 'cublasdxGetLTOIR')
+                handle = load_library()
+            __cublasdxGetLTOIR = _cyb_dlsym(handle, 'cublasdxGetLTOIR')
 
         global __cublasdxGetTraitStrSize
-        __cublasdxGetTraitStrSize = dlsym(RTLD_DEFAULT, 'cublasdxGetTraitStrSize')
+        __cublasdxGetTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTraitStrSize')
         if __cublasdxGetTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTraitStrSize = dlsym(handle, 'cublasdxGetTraitStrSize')
+                handle = load_library()
+            __cublasdxGetTraitStrSize = _cyb_dlsym(handle, 'cublasdxGetTraitStrSize')
 
         global __cublasdxGetTraitStr
-        __cublasdxGetTraitStr = dlsym(RTLD_DEFAULT, 'cublasdxGetTraitStr')
+        __cublasdxGetTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTraitStr')
         if __cublasdxGetTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTraitStr = dlsym(handle, 'cublasdxGetTraitStr')
+                handle = load_library()
+            __cublasdxGetTraitStr = _cyb_dlsym(handle, 'cublasdxGetTraitStr')
 
         global __cublasdxGetTraitInt64
-        __cublasdxGetTraitInt64 = dlsym(RTLD_DEFAULT, 'cublasdxGetTraitInt64')
+        __cublasdxGetTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTraitInt64')
         if __cublasdxGetTraitInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTraitInt64 = dlsym(handle, 'cublasdxGetTraitInt64')
+                handle = load_library()
+            __cublasdxGetTraitInt64 = _cyb_dlsym(handle, 'cublasdxGetTraitInt64')
 
         global __cublasdxGetTraitInt64s
-        __cublasdxGetTraitInt64s = dlsym(RTLD_DEFAULT, 'cublasdxGetTraitInt64s')
+        __cublasdxGetTraitInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetTraitInt64s')
         if __cublasdxGetTraitInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxGetTraitInt64s = dlsym(handle, 'cublasdxGetTraitInt64s')
+                handle = load_library()
+            __cublasdxGetTraitInt64s = _cyb_dlsym(handle, 'cublasdxGetTraitInt64s')
 
         global __cublasdxOperatorTypeToStr
-        __cublasdxOperatorTypeToStr = dlsym(RTLD_DEFAULT, 'cublasdxOperatorTypeToStr')
+        __cublasdxOperatorTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxOperatorTypeToStr')
         if __cublasdxOperatorTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxOperatorTypeToStr = dlsym(handle, 'cublasdxOperatorTypeToStr')
+                handle = load_library()
+            __cublasdxOperatorTypeToStr = _cyb_dlsym(handle, 'cublasdxOperatorTypeToStr')
 
         global __cublasdxTraitTypeToStr
-        __cublasdxTraitTypeToStr = dlsym(RTLD_DEFAULT, 'cublasdxTraitTypeToStr')
+        __cublasdxTraitTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxTraitTypeToStr')
         if __cublasdxTraitTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxTraitTypeToStr = dlsym(handle, 'cublasdxTraitTypeToStr')
+                handle = load_library()
+            __cublasdxTraitTypeToStr = _cyb_dlsym(handle, 'cublasdxTraitTypeToStr')
 
         global __cublasdxFinalizeCode
-        __cublasdxFinalizeCode = dlsym(RTLD_DEFAULT, 'cublasdxFinalizeCode')
+        __cublasdxFinalizeCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxFinalizeCode')
         if __cublasdxFinalizeCode == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxFinalizeCode = dlsym(handle, 'cublasdxFinalizeCode')
+                handle = load_library()
+            __cublasdxFinalizeCode = _cyb_dlsym(handle, 'cublasdxFinalizeCode')
 
         global __cublasdxDestroyDescriptor
-        __cublasdxDestroyDescriptor = dlsym(RTLD_DEFAULT, 'cublasdxDestroyDescriptor')
+        __cublasdxDestroyDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxDestroyDescriptor')
         if __cublasdxDestroyDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cublasdxDestroyDescriptor = dlsym(handle, 'cublasdxDestroyDescriptor')
+                handle = load_library()
+            __cublasdxDestroyDescriptor = _cyb_dlsym(handle, 'cublasdxDestroyDescriptor')
 
         global __cufftdxCreateDescriptor
-        __cufftdxCreateDescriptor = dlsym(RTLD_DEFAULT, 'cufftdxCreateDescriptor')
+        __cufftdxCreateDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxCreateDescriptor')
         if __cufftdxCreateDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxCreateDescriptor = dlsym(handle, 'cufftdxCreateDescriptor')
+                handle = load_library()
+            __cufftdxCreateDescriptor = _cyb_dlsym(handle, 'cufftdxCreateDescriptor')
 
         global __cufftdxSetOptionStr
-        __cufftdxSetOptionStr = dlsym(RTLD_DEFAULT, 'cufftdxSetOptionStr')
+        __cufftdxSetOptionStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxSetOptionStr')
         if __cufftdxSetOptionStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxSetOptionStr = dlsym(handle, 'cufftdxSetOptionStr')
+                handle = load_library()
+            __cufftdxSetOptionStr = _cyb_dlsym(handle, 'cufftdxSetOptionStr')
 
         global __cufftdxGetKnobInt64Size
-        __cufftdxGetKnobInt64Size = dlsym(RTLD_DEFAULT, 'cufftdxGetKnobInt64Size')
+        __cufftdxGetKnobInt64Size = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetKnobInt64Size')
         if __cufftdxGetKnobInt64Size == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetKnobInt64Size = dlsym(handle, 'cufftdxGetKnobInt64Size')
+                handle = load_library()
+            __cufftdxGetKnobInt64Size = _cyb_dlsym(handle, 'cufftdxGetKnobInt64Size')
 
         global __cufftdxGetKnobInt64s
-        __cufftdxGetKnobInt64s = dlsym(RTLD_DEFAULT, 'cufftdxGetKnobInt64s')
+        __cufftdxGetKnobInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetKnobInt64s')
         if __cufftdxGetKnobInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetKnobInt64s = dlsym(handle, 'cufftdxGetKnobInt64s')
+                handle = load_library()
+            __cufftdxGetKnobInt64s = _cyb_dlsym(handle, 'cufftdxGetKnobInt64s')
 
         global __cufftdxSetOperatorInt64
-        __cufftdxSetOperatorInt64 = dlsym(RTLD_DEFAULT, 'cufftdxSetOperatorInt64')
+        __cufftdxSetOperatorInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxSetOperatorInt64')
         if __cufftdxSetOperatorInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxSetOperatorInt64 = dlsym(handle, 'cufftdxSetOperatorInt64')
+                handle = load_library()
+            __cufftdxSetOperatorInt64 = _cyb_dlsym(handle, 'cufftdxSetOperatorInt64')
 
         global __cufftdxSetOperatorInt64s
-        __cufftdxSetOperatorInt64s = dlsym(RTLD_DEFAULT, 'cufftdxSetOperatorInt64s')
+        __cufftdxSetOperatorInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxSetOperatorInt64s')
         if __cufftdxSetOperatorInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxSetOperatorInt64s = dlsym(handle, 'cufftdxSetOperatorInt64s')
+                handle = load_library()
+            __cufftdxSetOperatorInt64s = _cyb_dlsym(handle, 'cufftdxSetOperatorInt64s')
 
         global __cufftdxGetLTOIRSize
-        __cufftdxGetLTOIRSize = dlsym(RTLD_DEFAULT, 'cufftdxGetLTOIRSize')
+        __cufftdxGetLTOIRSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetLTOIRSize')
         if __cufftdxGetLTOIRSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetLTOIRSize = dlsym(handle, 'cufftdxGetLTOIRSize')
+                handle = load_library()
+            __cufftdxGetLTOIRSize = _cyb_dlsym(handle, 'cufftdxGetLTOIRSize')
 
         global __cufftdxGetLTOIR
-        __cufftdxGetLTOIR = dlsym(RTLD_DEFAULT, 'cufftdxGetLTOIR')
+        __cufftdxGetLTOIR = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetLTOIR')
         if __cufftdxGetLTOIR == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetLTOIR = dlsym(handle, 'cufftdxGetLTOIR')
+                handle = load_library()
+            __cufftdxGetLTOIR = _cyb_dlsym(handle, 'cufftdxGetLTOIR')
 
         global __cufftdxGetTraitStrSize
-        __cufftdxGetTraitStrSize = dlsym(RTLD_DEFAULT, 'cufftdxGetTraitStrSize')
+        __cufftdxGetTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetTraitStrSize')
         if __cufftdxGetTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetTraitStrSize = dlsym(handle, 'cufftdxGetTraitStrSize')
+                handle = load_library()
+            __cufftdxGetTraitStrSize = _cyb_dlsym(handle, 'cufftdxGetTraitStrSize')
 
         global __cufftdxGetTraitStr
-        __cufftdxGetTraitStr = dlsym(RTLD_DEFAULT, 'cufftdxGetTraitStr')
+        __cufftdxGetTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetTraitStr')
         if __cufftdxGetTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetTraitStr = dlsym(handle, 'cufftdxGetTraitStr')
+                handle = load_library()
+            __cufftdxGetTraitStr = _cyb_dlsym(handle, 'cufftdxGetTraitStr')
 
         global __cufftdxGetTraitInt64
-        __cufftdxGetTraitInt64 = dlsym(RTLD_DEFAULT, 'cufftdxGetTraitInt64')
+        __cufftdxGetTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetTraitInt64')
         if __cufftdxGetTraitInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetTraitInt64 = dlsym(handle, 'cufftdxGetTraitInt64')
+                handle = load_library()
+            __cufftdxGetTraitInt64 = _cyb_dlsym(handle, 'cufftdxGetTraitInt64')
 
         global __cufftdxGetTraitInt64s
-        __cufftdxGetTraitInt64s = dlsym(RTLD_DEFAULT, 'cufftdxGetTraitInt64s')
+        __cufftdxGetTraitInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetTraitInt64s')
         if __cufftdxGetTraitInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetTraitInt64s = dlsym(handle, 'cufftdxGetTraitInt64s')
+                handle = load_library()
+            __cufftdxGetTraitInt64s = _cyb_dlsym(handle, 'cufftdxGetTraitInt64s')
 
         global __cufftdxGetTraitCommondxDataType
-        __cufftdxGetTraitCommondxDataType = dlsym(RTLD_DEFAULT, 'cufftdxGetTraitCommondxDataType')
+        __cufftdxGetTraitCommondxDataType = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxGetTraitCommondxDataType')
         if __cufftdxGetTraitCommondxDataType == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxGetTraitCommondxDataType = dlsym(handle, 'cufftdxGetTraitCommondxDataType')
+                handle = load_library()
+            __cufftdxGetTraitCommondxDataType = _cyb_dlsym(handle, 'cufftdxGetTraitCommondxDataType')
 
         global __cufftdxFinalizeCode
-        __cufftdxFinalizeCode = dlsym(RTLD_DEFAULT, 'cufftdxFinalizeCode')
+        __cufftdxFinalizeCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxFinalizeCode')
         if __cufftdxFinalizeCode == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxFinalizeCode = dlsym(handle, 'cufftdxFinalizeCode')
+                handle = load_library()
+            __cufftdxFinalizeCode = _cyb_dlsym(handle, 'cufftdxFinalizeCode')
 
         global __cufftdxDestroyDescriptor
-        __cufftdxDestroyDescriptor = dlsym(RTLD_DEFAULT, 'cufftdxDestroyDescriptor')
+        __cufftdxDestroyDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxDestroyDescriptor')
         if __cufftdxDestroyDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxDestroyDescriptor = dlsym(handle, 'cufftdxDestroyDescriptor')
+                handle = load_library()
+            __cufftdxDestroyDescriptor = _cyb_dlsym(handle, 'cufftdxDestroyDescriptor')
 
         global __cufftdxOperatorTypeToStr
-        __cufftdxOperatorTypeToStr = dlsym(RTLD_DEFAULT, 'cufftdxOperatorTypeToStr')
+        __cufftdxOperatorTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxOperatorTypeToStr')
         if __cufftdxOperatorTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxOperatorTypeToStr = dlsym(handle, 'cufftdxOperatorTypeToStr')
+                handle = load_library()
+            __cufftdxOperatorTypeToStr = _cyb_dlsym(handle, 'cufftdxOperatorTypeToStr')
 
         global __cufftdxTraitTypeToStr
-        __cufftdxTraitTypeToStr = dlsym(RTLD_DEFAULT, 'cufftdxTraitTypeToStr')
+        __cufftdxTraitTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxTraitTypeToStr')
         if __cufftdxTraitTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cufftdxTraitTypeToStr = dlsym(handle, 'cufftdxTraitTypeToStr')
+                handle = load_library()
+            __cufftdxTraitTypeToStr = _cyb_dlsym(handle, 'cufftdxTraitTypeToStr')
 
         global __cusolverdxCreateDescriptor
-        __cusolverdxCreateDescriptor = dlsym(RTLD_DEFAULT, 'cusolverdxCreateDescriptor')
+        __cusolverdxCreateDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxCreateDescriptor')
         if __cusolverdxCreateDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxCreateDescriptor = dlsym(handle, 'cusolverdxCreateDescriptor')
+                handle = load_library()
+            __cusolverdxCreateDescriptor = _cyb_dlsym(handle, 'cusolverdxCreateDescriptor')
 
         global __cusolverdxSetOptionStr
-        __cusolverdxSetOptionStr = dlsym(RTLD_DEFAULT, 'cusolverdxSetOptionStr')
+        __cusolverdxSetOptionStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxSetOptionStr')
         if __cusolverdxSetOptionStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxSetOptionStr = dlsym(handle, 'cusolverdxSetOptionStr')
+                handle = load_library()
+            __cusolverdxSetOptionStr = _cyb_dlsym(handle, 'cusolverdxSetOptionStr')
 
         global __cusolverdxSetOperatorInt64
-        __cusolverdxSetOperatorInt64 = dlsym(RTLD_DEFAULT, 'cusolverdxSetOperatorInt64')
+        __cusolverdxSetOperatorInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxSetOperatorInt64')
         if __cusolverdxSetOperatorInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxSetOperatorInt64 = dlsym(handle, 'cusolverdxSetOperatorInt64')
+                handle = load_library()
+            __cusolverdxSetOperatorInt64 = _cyb_dlsym(handle, 'cusolverdxSetOperatorInt64')
 
         global __cusolverdxSetOperatorInt64s
-        __cusolverdxSetOperatorInt64s = dlsym(RTLD_DEFAULT, 'cusolverdxSetOperatorInt64s')
+        __cusolverdxSetOperatorInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxSetOperatorInt64s')
         if __cusolverdxSetOperatorInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxSetOperatorInt64s = dlsym(handle, 'cusolverdxSetOperatorInt64s')
+                handle = load_library()
+            __cusolverdxSetOperatorInt64s = _cyb_dlsym(handle, 'cusolverdxSetOperatorInt64s')
 
         global __cusolverdxGetLTOIRSize
-        __cusolverdxGetLTOIRSize = dlsym(RTLD_DEFAULT, 'cusolverdxGetLTOIRSize')
+        __cusolverdxGetLTOIRSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetLTOIRSize')
         if __cusolverdxGetLTOIRSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetLTOIRSize = dlsym(handle, 'cusolverdxGetLTOIRSize')
+                handle = load_library()
+            __cusolverdxGetLTOIRSize = _cyb_dlsym(handle, 'cusolverdxGetLTOIRSize')
 
         global __cusolverdxGetLTOIR
-        __cusolverdxGetLTOIR = dlsym(RTLD_DEFAULT, 'cusolverdxGetLTOIR')
+        __cusolverdxGetLTOIR = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetLTOIR')
         if __cusolverdxGetLTOIR == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetLTOIR = dlsym(handle, 'cusolverdxGetLTOIR')
+                handle = load_library()
+            __cusolverdxGetLTOIR = _cyb_dlsym(handle, 'cusolverdxGetLTOIR')
 
         global __cusolverdxGetUniversalFATBINSize
-        __cusolverdxGetUniversalFATBINSize = dlsym(RTLD_DEFAULT, 'cusolverdxGetUniversalFATBINSize')
+        __cusolverdxGetUniversalFATBINSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetUniversalFATBINSize')
         if __cusolverdxGetUniversalFATBINSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetUniversalFATBINSize = dlsym(handle, 'cusolverdxGetUniversalFATBINSize')
+                handle = load_library()
+            __cusolverdxGetUniversalFATBINSize = _cyb_dlsym(handle, 'cusolverdxGetUniversalFATBINSize')
 
         global __cusolverdxGetUniversalFATBIN
-        __cusolverdxGetUniversalFATBIN = dlsym(RTLD_DEFAULT, 'cusolverdxGetUniversalFATBIN')
+        __cusolverdxGetUniversalFATBIN = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetUniversalFATBIN')
         if __cusolverdxGetUniversalFATBIN == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetUniversalFATBIN = dlsym(handle, 'cusolverdxGetUniversalFATBIN')
+                handle = load_library()
+            __cusolverdxGetUniversalFATBIN = _cyb_dlsym(handle, 'cusolverdxGetUniversalFATBIN')
 
         global __cusolverdxGetTraitStrSize
-        __cusolverdxGetTraitStrSize = dlsym(RTLD_DEFAULT, 'cusolverdxGetTraitStrSize')
+        __cusolverdxGetTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetTraitStrSize')
         if __cusolverdxGetTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetTraitStrSize = dlsym(handle, 'cusolverdxGetTraitStrSize')
+                handle = load_library()
+            __cusolverdxGetTraitStrSize = _cyb_dlsym(handle, 'cusolverdxGetTraitStrSize')
 
         global __cusolverdxGetTraitStr
-        __cusolverdxGetTraitStr = dlsym(RTLD_DEFAULT, 'cusolverdxGetTraitStr')
+        __cusolverdxGetTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetTraitStr')
         if __cusolverdxGetTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetTraitStr = dlsym(handle, 'cusolverdxGetTraitStr')
+                handle = load_library()
+            __cusolverdxGetTraitStr = _cyb_dlsym(handle, 'cusolverdxGetTraitStr')
 
         global __cusolverdxGetTraitInt64
-        __cusolverdxGetTraitInt64 = dlsym(RTLD_DEFAULT, 'cusolverdxGetTraitInt64')
+        __cusolverdxGetTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetTraitInt64')
         if __cusolverdxGetTraitInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetTraitInt64 = dlsym(handle, 'cusolverdxGetTraitInt64')
+                handle = load_library()
+            __cusolverdxGetTraitInt64 = _cyb_dlsym(handle, 'cusolverdxGetTraitInt64')
 
         global __cusolverdxGetTraitInt64s
-        __cusolverdxGetTraitInt64s = dlsym(RTLD_DEFAULT, 'cusolverdxGetTraitInt64s')
+        __cusolverdxGetTraitInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxGetTraitInt64s')
         if __cusolverdxGetTraitInt64s == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetTraitInt64s = dlsym(handle, 'cusolverdxGetTraitInt64s')
+                handle = load_library()
+            __cusolverdxGetTraitInt64s = _cyb_dlsym(handle, 'cusolverdxGetTraitInt64s')
 
         global __cusolverdxFinalizeCode
-        __cusolverdxFinalizeCode = dlsym(RTLD_DEFAULT, 'cusolverdxFinalizeCode')
+        __cusolverdxFinalizeCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxFinalizeCode')
         if __cusolverdxFinalizeCode == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxFinalizeCode = dlsym(handle, 'cusolverdxFinalizeCode')
+                handle = load_library()
+            __cusolverdxFinalizeCode = _cyb_dlsym(handle, 'cusolverdxFinalizeCode')
 
         global __cusolverdxDestroyDescriptor
-        __cusolverdxDestroyDescriptor = dlsym(RTLD_DEFAULT, 'cusolverdxDestroyDescriptor')
+        __cusolverdxDestroyDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxDestroyDescriptor')
         if __cusolverdxDestroyDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxDestroyDescriptor = dlsym(handle, 'cusolverdxDestroyDescriptor')
+                handle = load_library()
+            __cusolverdxDestroyDescriptor = _cyb_dlsym(handle, 'cusolverdxDestroyDescriptor')
 
         global __cusolverdxOperatorTypeToStr
-        __cusolverdxOperatorTypeToStr = dlsym(RTLD_DEFAULT, 'cusolverdxOperatorTypeToStr')
+        __cusolverdxOperatorTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxOperatorTypeToStr')
         if __cusolverdxOperatorTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxOperatorTypeToStr = dlsym(handle, 'cusolverdxOperatorTypeToStr')
+                handle = load_library()
+            __cusolverdxOperatorTypeToStr = _cyb_dlsym(handle, 'cusolverdxOperatorTypeToStr')
 
         global __cusolverdxTraitTypeToStr
-        __cusolverdxTraitTypeToStr = dlsym(RTLD_DEFAULT, 'cusolverdxTraitTypeToStr')
+        __cusolverdxTraitTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxTraitTypeToStr')
         if __cusolverdxTraitTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxTraitTypeToStr = dlsym(handle, 'cusolverdxTraitTypeToStr')
+                handle = load_library()
+            __cusolverdxTraitTypeToStr = _cyb_dlsym(handle, 'cusolverdxTraitTypeToStr')
 
         global __curanddxGetVersion
-        __curanddxGetVersion = dlsym(RTLD_DEFAULT, 'curanddxGetVersion')
+        __curanddxGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxGetVersion')
         if __curanddxGetVersion == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxGetVersion = dlsym(handle, 'curanddxGetVersion')
+                handle = load_library()
+            __curanddxGetVersion = _cyb_dlsym(handle, 'curanddxGetVersion')
 
         global __curanddxCreateDescriptor
-        __curanddxCreateDescriptor = dlsym(RTLD_DEFAULT, 'curanddxCreateDescriptor')
+        __curanddxCreateDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxCreateDescriptor')
         if __curanddxCreateDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxCreateDescriptor = dlsym(handle, 'curanddxCreateDescriptor')
+                handle = load_library()
+            __curanddxCreateDescriptor = _cyb_dlsym(handle, 'curanddxCreateDescriptor')
 
         global __curanddxSetOptionStr
-        __curanddxSetOptionStr = dlsym(RTLD_DEFAULT, 'curanddxSetOptionStr')
+        __curanddxSetOptionStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxSetOptionStr')
         if __curanddxSetOptionStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxSetOptionStr = dlsym(handle, 'curanddxSetOptionStr')
+                handle = load_library()
+            __curanddxSetOptionStr = _cyb_dlsym(handle, 'curanddxSetOptionStr')
 
         global __curanddxSetOperatorInt64
-        __curanddxSetOperatorInt64 = dlsym(RTLD_DEFAULT, 'curanddxSetOperatorInt64')
+        __curanddxSetOperatorInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxSetOperatorInt64')
         if __curanddxSetOperatorInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxSetOperatorInt64 = dlsym(handle, 'curanddxSetOperatorInt64')
+                handle = load_library()
+            __curanddxSetOperatorInt64 = _cyb_dlsym(handle, 'curanddxSetOperatorInt64')
 
         global __curanddxSetOperatorDoubles
-        __curanddxSetOperatorDoubles = dlsym(RTLD_DEFAULT, 'curanddxSetOperatorDoubles')
+        __curanddxSetOperatorDoubles = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxSetOperatorDoubles')
         if __curanddxSetOperatorDoubles == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxSetOperatorDoubles = dlsym(handle, 'curanddxSetOperatorDoubles')
+                handle = load_library()
+            __curanddxSetOperatorDoubles = _cyb_dlsym(handle, 'curanddxSetOperatorDoubles')
 
         global __curanddxGetTraitStrSize
-        __curanddxGetTraitStrSize = dlsym(RTLD_DEFAULT, 'curanddxGetTraitStrSize')
+        __curanddxGetTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxGetTraitStrSize')
         if __curanddxGetTraitStrSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxGetTraitStrSize = dlsym(handle, 'curanddxGetTraitStrSize')
+                handle = load_library()
+            __curanddxGetTraitStrSize = _cyb_dlsym(handle, 'curanddxGetTraitStrSize')
 
         global __curanddxGetTraitStr
-        __curanddxGetTraitStr = dlsym(RTLD_DEFAULT, 'curanddxGetTraitStr')
+        __curanddxGetTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxGetTraitStr')
         if __curanddxGetTraitStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxGetTraitStr = dlsym(handle, 'curanddxGetTraitStr')
+                handle = load_library()
+            __curanddxGetTraitStr = _cyb_dlsym(handle, 'curanddxGetTraitStr')
 
         global __curanddxGetTraitInt64
-        __curanddxGetTraitInt64 = dlsym(RTLD_DEFAULT, 'curanddxGetTraitInt64')
+        __curanddxGetTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxGetTraitInt64')
         if __curanddxGetTraitInt64 == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxGetTraitInt64 = dlsym(handle, 'curanddxGetTraitInt64')
+                handle = load_library()
+            __curanddxGetTraitInt64 = _cyb_dlsym(handle, 'curanddxGetTraitInt64')
 
         global __curanddxFinalizeCode
-        __curanddxFinalizeCode = dlsym(RTLD_DEFAULT, 'curanddxFinalizeCode')
+        __curanddxFinalizeCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxFinalizeCode')
         if __curanddxFinalizeCode == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxFinalizeCode = dlsym(handle, 'curanddxFinalizeCode')
+                handle = load_library()
+            __curanddxFinalizeCode = _cyb_dlsym(handle, 'curanddxFinalizeCode')
 
         global __curanddxDestroyDescriptor
-        __curanddxDestroyDescriptor = dlsym(RTLD_DEFAULT, 'curanddxDestroyDescriptor')
+        __curanddxDestroyDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxDestroyDescriptor')
         if __curanddxDestroyDescriptor == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxDestroyDescriptor = dlsym(handle, 'curanddxDestroyDescriptor')
+                handle = load_library()
+            __curanddxDestroyDescriptor = _cyb_dlsym(handle, 'curanddxDestroyDescriptor')
 
         global __curanddxOperatorTypeToStr
-        __curanddxOperatorTypeToStr = dlsym(RTLD_DEFAULT, 'curanddxOperatorTypeToStr')
+        __curanddxOperatorTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxOperatorTypeToStr')
         if __curanddxOperatorTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxOperatorTypeToStr = dlsym(handle, 'curanddxOperatorTypeToStr')
+                handle = load_library()
+            __curanddxOperatorTypeToStr = _cyb_dlsym(handle, 'curanddxOperatorTypeToStr')
 
         global __curanddxDistributionToStr
-        __curanddxDistributionToStr = dlsym(RTLD_DEFAULT, 'curanddxDistributionToStr')
+        __curanddxDistributionToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxDistributionToStr')
         if __curanddxDistributionToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxDistributionToStr = dlsym(handle, 'curanddxDistributionToStr')
+                handle = load_library()
+            __curanddxDistributionToStr = _cyb_dlsym(handle, 'curanddxDistributionToStr')
 
         global __curanddxGeneratorToStr
-        __curanddxGeneratorToStr = dlsym(RTLD_DEFAULT, 'curanddxGeneratorToStr')
+        __curanddxGeneratorToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxGeneratorToStr')
         if __curanddxGeneratorToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxGeneratorToStr = dlsym(handle, 'curanddxGeneratorToStr')
+                handle = load_library()
+            __curanddxGeneratorToStr = _cyb_dlsym(handle, 'curanddxGeneratorToStr')
 
         global __curanddxGenerateMethodToStr
-        __curanddxGenerateMethodToStr = dlsym(RTLD_DEFAULT, 'curanddxGenerateMethodToStr')
+        __curanddxGenerateMethodToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxGenerateMethodToStr')
         if __curanddxGenerateMethodToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxGenerateMethodToStr = dlsym(handle, 'curanddxGenerateMethodToStr')
+                handle = load_library()
+            __curanddxGenerateMethodToStr = _cyb_dlsym(handle, 'curanddxGenerateMethodToStr')
 
         global __curanddxNormalMethodToStr
-        __curanddxNormalMethodToStr = dlsym(RTLD_DEFAULT, 'curanddxNormalMethodToStr')
+        __curanddxNormalMethodToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxNormalMethodToStr')
         if __curanddxNormalMethodToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxNormalMethodToStr = dlsym(handle, 'curanddxNormalMethodToStr')
+                handle = load_library()
+            __curanddxNormalMethodToStr = _cyb_dlsym(handle, 'curanddxNormalMethodToStr')
 
         global __curanddxTraitTypeToStr
-        __curanddxTraitTypeToStr = dlsym(RTLD_DEFAULT, 'curanddxTraitTypeToStr')
+        __curanddxTraitTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxTraitTypeToStr')
         if __curanddxTraitTypeToStr == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __curanddxTraitTypeToStr = dlsym(handle, 'curanddxTraitTypeToStr')
+                handle = load_library()
+            __curanddxTraitTypeToStr = _cyb_dlsym(handle, 'curanddxTraitTypeToStr')
 
         global __commondxGetCodePTXSize
-        __commondxGetCodePTXSize = dlsym(RTLD_DEFAULT, 'commondxGetCodePTXSize')
+        __commondxGetCodePTXSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodePTXSize')
         if __commondxGetCodePTXSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodePTXSize = dlsym(handle, 'commondxGetCodePTXSize')
+                handle = load_library()
+            __commondxGetCodePTXSize = _cyb_dlsym(handle, 'commondxGetCodePTXSize')
 
         global __commondxGetCodePTX
-        __commondxGetCodePTX = dlsym(RTLD_DEFAULT, 'commondxGetCodePTX')
+        __commondxGetCodePTX = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'commondxGetCodePTX')
         if __commondxGetCodePTX == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __commondxGetCodePTX = dlsym(handle, 'commondxGetCodePTX')
+                handle = load_library()
+            __commondxGetCodePTX = _cyb_dlsym(handle, 'commondxGetCodePTX')
 
-        global __cusolverdxGetTraitCommondxDataTypes
-        __cusolverdxGetTraitCommondxDataTypes = dlsym(RTLD_DEFAULT, 'cusolverdxGetTraitCommondxDataTypes')
-        if __cusolverdxGetTraitCommondxDataTypes == NULL:
+        global __cublasdxGetUniversalFATBINSize
+        __cublasdxGetUniversalFATBINSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetUniversalFATBINSize')
+        if __cublasdxGetUniversalFATBINSize == NULL:
             if handle == NULL:
-                handle = load_library(driver_ver)
-            __cusolverdxGetTraitCommondxDataTypes = dlsym(handle, 'cusolverdxGetTraitCommondxDataTypes')
+                handle = load_library()
+            __cublasdxGetUniversalFATBINSize = _cyb_dlsym(handle, 'cublasdxGetUniversalFATBINSize')
 
-        __py_mathdx_init = True
+        global __cublasdxGetUniversalFATBIN
+        __cublasdxGetUniversalFATBIN = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxGetUniversalFATBIN')
+        if __cublasdxGetUniversalFATBIN == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cublasdxGetUniversalFATBIN = _cyb_dlsym(handle, 'cublasdxGetUniversalFATBIN')
+
+        global __cublasdxFinalizeCodes
+        __cublasdxFinalizeCodes = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasdxFinalizeCodes')
+        if __cublasdxFinalizeCodes == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cublasdxFinalizeCodes = _cyb_dlsym(handle, 'cublasdxFinalizeCodes')
+
+        global __cufftdxFinalizeCodes
+        __cufftdxFinalizeCodes = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftdxFinalizeCodes')
+        if __cufftdxFinalizeCodes == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cufftdxFinalizeCodes = _cyb_dlsym(handle, 'cufftdxFinalizeCodes')
+
+        global __cusolverdxFinalizeCodes
+        __cusolverdxFinalizeCodes = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverdxFinalizeCodes')
+        if __cusolverdxFinalizeCodes == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverdxFinalizeCodes = _cyb_dlsym(handle, 'cusolverdxFinalizeCodes')
+
+        global __curanddxFinalizeCodes
+        __curanddxFinalizeCodes = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curanddxFinalizeCodes')
+        if __curanddxFinalizeCodes == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __curanddxFinalizeCodes = _cyb_dlsym(handle, 'curanddxFinalizeCodes')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_mathdx_init, 1)
         return 0
 
+cdef inline int _check_or_init_mathdx() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_mathdx_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_mathdx()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_mathdx()
     cdef dict data = {}
-
     global __commondxCreateCode
     data["__commondxCreateCode"] = <intptr_t>__commondxCreateCode
 
@@ -1268,18 +1298,40 @@ cpdef dict _inspect_function_pointers():
     global __commondxGetCodePTX
     data["__commondxGetCodePTX"] = <intptr_t>__commondxGetCodePTX
 
-    global __cusolverdxGetTraitCommondxDataTypes
-    data["__cusolverdxGetTraitCommondxDataTypes"] = <intptr_t>__cusolverdxGetTraitCommondxDataTypes
+    global __cublasdxGetUniversalFATBINSize
+    data["__cublasdxGetUniversalFATBINSize"] = <intptr_t>__cublasdxGetUniversalFATBINSize
 
-    func_ptrs = data
+    global __cublasdxGetUniversalFATBIN
+    data["__cublasdxGetUniversalFATBIN"] = <intptr_t>__cublasdxGetUniversalFATBIN
+
+    global __cublasdxFinalizeCodes
+    data["__cublasdxFinalizeCodes"] = <intptr_t>__cublasdxFinalizeCodes
+
+    global __cufftdxFinalizeCodes
+    data["__cufftdxFinalizeCodes"] = <intptr_t>__cufftdxFinalizeCodes
+
+    global __cusolverdxFinalizeCodes
+    data["__cusolverdxFinalizeCodes"] = <intptr_t>__cusolverdxFinalizeCodes
+
+    global __curanddxFinalizeCodes
+    data["__curanddxFinalizeCodes"] = <intptr_t>__curanddxFinalizeCodes
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library() except* with gil:
+    load_nvidia_dynamic_lib("nvrtc")
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("mathdx")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################
@@ -2346,11 +2398,61 @@ cdef commondxStatusType _commondxGetCodePTX(commondxCode code, size_t size, void
         code, size, out)
 
 
-cdef commondxStatusType _cusolverdxGetTraitCommondxDataTypes(cusolverdxDescriptor handle, cusolverdxTraitType trait, size_t count, commondxValueType* array) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
-    global __cusolverdxGetTraitCommondxDataTypes
+cdef commondxStatusType _cublasdxGetUniversalFATBINSize(cublasdxDescriptor handle, size_t* fatbin_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cublasdxGetUniversalFATBINSize
     _check_or_init_mathdx()
-    if __cusolverdxGetTraitCommondxDataTypes == NULL:
+    if __cublasdxGetUniversalFATBINSize == NULL:
         with gil:
-            raise FunctionNotFoundError("function cusolverdxGetTraitCommondxDataTypes is not found")
-    return (<commondxStatusType (*)(cusolverdxDescriptor, cusolverdxTraitType, size_t, commondxValueType*) noexcept nogil>__cusolverdxGetTraitCommondxDataTypes)(
-        handle, trait, count, array)
+            raise FunctionNotFoundError("function cublasdxGetUniversalFATBINSize is not found")
+    return (<commondxStatusType (*)(cublasdxDescriptor, size_t*) noexcept nogil>__cublasdxGetUniversalFATBINSize)(
+        handle, fatbin_size)
+
+
+cdef commondxStatusType _cublasdxGetUniversalFATBIN(cublasdxDescriptor handle, size_t fatbin_size, void* fatbin) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cublasdxGetUniversalFATBIN
+    _check_or_init_mathdx()
+    if __cublasdxGetUniversalFATBIN == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasdxGetUniversalFATBIN is not found")
+    return (<commondxStatusType (*)(cublasdxDescriptor, size_t, void*) noexcept nogil>__cublasdxGetUniversalFATBIN)(
+        handle, fatbin_size, fatbin)
+
+
+cdef commondxStatusType _cublasdxFinalizeCodes(commondxCode code, size_t count, const cublasdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cublasdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __cublasdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const cublasdxDescriptor*) noexcept nogil>__cublasdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _cufftdxFinalizeCodes(commondxCode code, size_t count, const cufftdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cufftdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __cufftdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cufftdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const cufftdxDescriptor*) noexcept nogil>__cufftdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _cusolverdxFinalizeCodes(commondxCode code, size_t count, const cusolverdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __cusolverdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const cusolverdxDescriptor*) noexcept nogil>__cusolverdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _curanddxFinalizeCodes(commondxCode code, size_t count, const curanddxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __curanddxFinalizeCodes
+    _check_or_init_mathdx()
+    if __curanddxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function curanddxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const curanddxDescriptor*) noexcept nogil>__curanddxFinalizeCodes)(
+        code, count, handles)

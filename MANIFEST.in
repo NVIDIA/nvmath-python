@@ -4,3 +4,7 @@ global-include *.pyx # cython implementation (aka .c/.cpp in c++)
 # setuptools includes .cpp automatically, not knowing they are generated from
 # cython. Should be changed if .cpp files included manually
 global-exclude *.cpp
+
+# nvmath/tile/README.md only exists so git keeps the (otherwise empty) namespace
+# directory; it is developer documentation, not package content.
+exclude nvmath/tile/README.md

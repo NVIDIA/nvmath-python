@@ -26,8 +26,8 @@ cimport cython
 from cython.operator cimport dereference as deref
 
 from libc.stdint cimport intptr_t, uint64_t, int64_t, int32_t
+from libc.stdlib cimport llabs as c_abs
 from libcpp cimport vector
-from libcpp.cmath cimport abs as c_abs
 
 
 ctypedef fused integer_t:

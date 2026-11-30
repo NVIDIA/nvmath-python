@@ -10,7 +10,7 @@ from nvmath_tests.device.helpers import skip_if_pipeline_unsupported
 
 from nvmath._utils import get_nvrtc_version
 
-from ..test_utils import DEVICE_COUNT, run_sample
+from ..test_utils import DEVICE_COUNT, run_sample, sample_ids
 
 samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "device")
 sample_files = glob.glob(os.path.join(samples_path, "**", "cu*.py"), recursive=True)
@@ -39,7 +39,7 @@ fp16_examples = {
 }
 
 
-@pytest.mark.parametrize("sample", sample_files)
+@pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestDeviceSamples:
     def test_sample(self, sample, request):
         ctk_version = get_nvrtc_version()

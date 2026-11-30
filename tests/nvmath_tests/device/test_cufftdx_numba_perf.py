@@ -2,8 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import math
+import warnings
+
 import numpy as np
 import pytest
+from numba import cuda
 
 from nvmath.device import FFT
 
@@ -17,7 +21,10 @@ except ImportError:
 import argparse
 
 from .cpp_conv import FFTConvCpp
+from .helpers_cpp import get_cufftdx_headers_version, get_libmathdx_cufftdx_version
 from .numba_conv import FFTConvNumba
+
+MIN_FREE_DEVICE_MEMORY = 12 * 1024**3
 
 TEST_CASES = [
     (4, np.float32),
@@ -44,6 +51,13 @@ TEST_CASES = [
 ]
 
 
+def release_device_memory():
+    """Release memory cached by cupy and numba."""
+    cuda.current_context().deallocations.clear()
+    cupy.fft.config.get_plan_cache().clear()
+    cupy.get_default_memory_pool().free_all_blocks()
+
+
 def run_conv_perf(test_cases):
     cols = [
         "size",
@@ -63,6 +77,28 @@ def run_conv_perf(test_cases):
 
     SM = set_device()
     ncycles = 10
+
+    if cupy is None:
+        pytest.skip("cupy is not available")
+
+    # Each array is 64M complex elements (1 GiB in fp64), the peak is ~8 GiB.
+    release_device_memory()
+    free_memory, _ = cupy.cuda.runtime.memGetInfo()
+    if free_memory < MIN_FREE_DEVICE_MEMORY:
+        pytest.skip(f"needs {MIN_FREE_DEVICE_MEMORY / 2**30:.0f} GiB of free device memory, {free_memory / 2**30:.1f} GiB free")
+
+    # The C++ kernel uses the block sizes suggested by libmathdx. They are only valid for
+    # the cuFFTDx version bundled in libmathdx, so compare against C++ only when the
+    # cuFFTDx headers have the same version.
+    headers_version = get_cufftdx_headers_version()
+    libmathdx_version = get_libmathdx_cufftdx_version()
+    compare_cpp = headers_version == libmathdx_version
+    if not compare_cpp:
+        warnings.warn(
+            f"Skipping the CUDA C++ comparison: cuFFTDx headers {headers_version} do not match "
+            f"the cuFFTDx {libmathdx_version} bundled in libmathdx",
+            stacklevel=1,
+        )
 
     for size, precision in test_cases:
         # Figure out EPT/BPB
@@ -89,17 +125,20 @@ def run_conv_perf(test_cases):
             f"bpb = {ffts_per_block}, ept = {elements_per_thread}"
         )
 
+        # Drop the previous case's arrays before allocating new ones.
+        input = filter = reference = None
+        release_device_memory()
+
         #
         # cupy
         #
-        if cupy is None:
-            pytest.skip("cupy is not available")
         input = random_complex((batch, size), precision, module=cupy)
         filter = random_complex((batch, size), precision, module=cupy)
         fun = lambda input, filter: cupy.fft.ifft(cupy.fft.fft(input, axis=-1) * filter, norm="forward", axis=-1)
         reference = fun(input, filter)
 
         t_cupy_ms = time_check_cupy(fun, reference, ncycles, input, filter)
+        release_device_memory()
 
         #
         # Numba
@@ -113,6 +152,7 @@ def run_conv_perf(test_cases):
             use_vectorized_load_store=False,
         )
         t_numba = numba_test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
+        release_device_memory()
 
         #
         # Numba vectorized
@@ -126,19 +166,24 @@ def run_conv_perf(test_cases):
             use_vectorized_load_store=True,
         )
         t_numba_vectorized = numba_vectorized_test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
+        release_device_memory()
 
         #
         # CUDA C++
         #
-        test = FFTConvCpp(
-            size=size,
-            precision=precision,
-            fft_type="c2c",
-            sm=SM,
-            ffts_per_block=ffts_per_block,
-            elements_per_thread=elements_per_thread,
-        )
-        t_cpp = test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
+        if compare_cpp:
+            test = FFTConvCpp(
+                size=size,
+                precision=precision,
+                fft_type="c2c",
+                sm=SM,
+                ffts_per_block=ffts_per_block,
+                elements_per_thread=elements_per_thread,
+            )
+            t_cpp = test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
+            release_device_memory()
+        else:
+            t_cpp = {"time_ms": math.nan}
 
         data.append(
             {

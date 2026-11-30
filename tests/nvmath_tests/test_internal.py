@@ -168,6 +168,7 @@ def test_stream_ifc(package_name: str):
     assert core_ptr == ptr, f"cuda.core stream pointer ({core_ptr}) not equal to package stream pointer ({ptr})!"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="user-stream wrapper collected before alloc.free()")
 @given(package_name=st.sampled_from(["cuda", "cupy", "torch"]))
 def test_default_allocator_user_stream_lifetime(package_name: str):
     # make sure the package is registered

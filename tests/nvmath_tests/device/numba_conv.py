@@ -70,7 +70,10 @@ class FFTConvNumba:
         else:
             assert complex_type == np.dtype(np.complex128)
 
-        @cuda.jit()
+        # TODO: use FFT.max_threads_per_block once it is available.
+        max_threads_per_block = block_dim[0] * block_dim[1] * block_dim[2]
+
+        @cuda.jit(launch_bounds=(max_threads_per_block, 1))
         def f(input, output, filter):
             if use_vectorized_load_store:
                 input_fp32x2 = input.view(complex_type)

@@ -278,6 +278,17 @@ class Accumulator(Partitioner):
     def get_results(self, out=None) -> OpaqueTensor:
         raise RuntimeError("get_results is a device function")
 
+    def finish_accumulation(self):
+        """Finalizes the accumulator after pipelined execution.
+
+        Must be called once after the last :py:meth:`TilePipeline.execute` into this
+        accumulator and before its results are read (e.g. with :py:meth:`get_results`
+        or :py:meth:`make_partition_and_copy`). Call it with the same threads as
+        ``execute``; do not guard it with :py:meth:`is_thread_active`, since
+        warp-specialized pipelines need all threads to take part.
+        """
+        raise RuntimeError("finish_accumulation is a device function")
+
     def partition_and_store(self, tensor: OpaqueTensor):
         raise NotImplementedError("not implemented")
 
@@ -477,6 +488,15 @@ class TilePipeline:
     @property
     def storage_alignment(self) -> int:
         return self._storage_alignment_bytes
+
+    def get_accumulator(self) -> Accumulator:
+        """Creates an accumulator for pipelined execution.
+
+        Pipelined :py:class:`Matmul` objects (``with_pipeline=True``) must source their
+        accumulator from the tile pipeline instead of
+        :py:meth:`Matmul.suggest_accumulator`.
+        """
+        raise RuntimeError("get_accumulator is a device function")
 
     def execute(self, accumulator):
         raise RuntimeError("execute is a device function")
@@ -1386,56 +1406,74 @@ def _compile_blas_partitioner_function(
     MM: Matmul,
     code_type: CodeType,
     function: mathdx.CublasdxDeviceFunctionType,
+    accumulator: Layout | None = None,
 ):
+    """Without ``accumulator`` the partitioner is built from the BLAS (rmem C tensor) and
+    the device function takes no tensor argument. With ``accumulator`` the method is called
+    on the accumulator instance passed as the first argument, which pipelined Matmul
+    requires (cuBLASDx rejects ``BLAS::suggest_accumulator()`` with a pipeline)."""
     check_code_type(code_type, "cuBLASDx")
 
     handle = _blas_tensors_handle(MM)
-    tensor_handle = generate_tensor(handle, "suggested_rmem_c")
+    if accumulator is None:
+        tensor_descriptor = generate_tensor(handle, "suggested_rmem_c").descriptor
+    else:
+        assert isinstance(accumulator, _BlasMatmulLayout)
+        assert accumulator.accumulator
+        tensor_descriptor = accumulator._get_descriptor().descriptor
 
-    return get_function_code(handle, function, [tensor_handle.descriptor], code_type)
+    return get_function_code(handle, function, [tensor_descriptor], code_type)
 
 
 def compile_blas_map_idx2crd_partitioner(
     MM: Matmul,
     code_type: CodeType,
+    accumulator: Layout | None = None,
 ):
     return _compile_blas_partitioner_function(
         MM,
         code_type,
         mathdx.CublasdxDeviceFunctionType.MAP_IDX2CRD_PARTITIONER,
+        accumulator,
     )
 
 
 def compile_blas_is_thread_active(
     MM: Matmul,
     code_type: CodeType,
+    accumulator: Layout | None = None,
 ):
     return _compile_blas_partitioner_function(
         MM,
         code_type,
         mathdx.CublasdxDeviceFunctionType.IS_THREAD_ACTIVE,
+        accumulator,
     )
 
 
 def compile_blas_is_predicated(
     MM: Matmul,
     code_type: CodeType,
+    accumulator: Layout | None = None,
 ):
     return _compile_blas_partitioner_function(
         MM,
         code_type,
         mathdx.CublasdxDeviceFunctionType.IS_PREDICATED,
+        accumulator,
     )
 
 
 def compile_blas_is_index_in_bounds(
     MM: Matmul,
     code_type: CodeType,
+    accumulator: Layout | None = None,
 ):
     return _compile_blas_partitioner_function(
         MM,
         code_type,
         mathdx.CublasdxDeviceFunctionType.IS_INDEX_IN_BOUNDS,
+        accumulator,
     )
 
 
@@ -1563,6 +1601,95 @@ def compile_blas_accumulator_init(
     code, symbol = generate_function_code(
         MM_descriptor,
         mathdx.CublasdxDeviceFunctionType.CREATE,
+        [opaque_tensor_descriptor.descriptor],
+        code_type.cc,
+    )
+
+    # Compile
+    lto_fn = get_lto(code.descriptor)
+    isa_version = get_isa_version(code.descriptor)
+
+    lto = Code(code_type, isa_version, lto_fn)
+
+    return lto, symbol
+
+
+def compile_blas_tile_pipeline_accumulator_init(
+    pipeline: TilePipeline,
+    accumulator: Layout,
+    code_type: CodeType,
+):
+    assert isinstance(accumulator, _BlasMatmulLayout)
+    assert accumulator.accumulator
+    assert isinstance(code_type, CodeType)
+
+    MM_descriptor = _blas_tensors_handle(pipeline.device_pipeline.mm)
+    tile_pipeline_descriptor = _blas_tile_pipeline_handle(pipeline)
+    tensor_descriptor = accumulator._get_descriptor().descriptor
+
+    code, symbol = generate_function_with_pipelines_code(
+        MM_descriptor,
+        mathdx.CublasdxDeviceFunctionType.CREATE,
+        (tensor_descriptor,),
+        (tile_pipeline_descriptor,),
+        code_type.cc,
+    )
+
+    # Compile
+    lto_fn = get_lto(code.descriptor)
+    isa_version = get_isa_version(code.descriptor)
+
+    lto = Code(code_type, isa_version, lto_fn)
+
+    return lto, symbol
+
+
+def compile_blas_tile_pipeline_copy(
+    pipeline: TilePipeline,
+    src_tensor: Layout,
+    dst_tensor: Layout,
+    code_type: CodeType,
+):
+    """Compiles an rmem <-> gmem/smem fragment copy partitioned by the tile pipeline's
+    accumulator, which pipelined Matmul requires instead of the BLAS partitioner."""
+    assert isinstance(src_tensor, _BlasMatmulLayout)
+    assert isinstance(dst_tensor, _BlasMatmulLayout)
+    assert isinstance(code_type, CodeType)
+
+    MM_descriptor = _blas_tensors_handle(pipeline.device_pipeline.mm)
+    tile_pipeline_descriptor = _blas_tile_pipeline_handle(pipeline)
+
+    code, symbol = generate_function_with_pipelines_code(
+        MM_descriptor,
+        mathdx.CublasdxDeviceFunctionType.COPY,
+        (src_tensor._get_descriptor().descriptor, dst_tensor._get_descriptor().descriptor),
+        (tile_pipeline_descriptor,),
+        code_type.cc,
+    )
+
+    # Compile
+    lto_fn = get_lto(code.descriptor)
+    isa_version = get_isa_version(code.descriptor)
+
+    lto = Code(code_type, isa_version, lto_fn)
+
+    return lto, symbol
+
+
+def compile_blas_accumulator_finish_accumulation(
+    layout: Layout,
+    code_type: CodeType,
+):
+    assert isinstance(layout, _BlasMatmulLayout)
+    assert layout.accumulator
+    assert isinstance(code_type, CodeType)
+
+    MM_descriptor = _blas_tensors_handle(layout._MM)
+    opaque_tensor_descriptor = layout._get_descriptor()
+
+    code, symbol = generate_function_code(
+        MM_descriptor,
+        mathdx.CublasdxDeviceFunctionType.FINISH_ACCUMULATION,
         [opaque_tensor_descriptor.descriptor],
         code_type.cc,
     )

@@ -6,7 +6,7 @@
 #define NVMATH_LAYOUT_HPP
 
 #include <algorithm>
-#include <cmath>
+#include <cstdlib>
 #include <numeric>
 #include <vector>
 #include <bitset>

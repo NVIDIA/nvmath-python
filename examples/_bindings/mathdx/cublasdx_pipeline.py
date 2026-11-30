@@ -114,7 +114,11 @@ tile_pipeline_storage_alignment = mathdx.cublasdx_get_pipeline_trait_int64(
 )
 print(f"Tile pipeline {tile_pipeline}: storage size {tile_pipeline_storage_size}, alignment {tile_pipeline_storage_alignment}")
 
-init_acc = mathdx.cublasdx_create_device_function(h, mathdx.CublasdxDeviceFunctionType.CREATE, 1, [acc_c])
+# A pipelined accumulator is created from the tile pipeline
+# (the generated function takes the tile pipeline as an additional first argument).
+init_acc = mathdx.cublasdx_create_device_function_with_pipelines(
+    h, mathdx.CublasdxDeviceFunctionType.CREATE, 1, [acc_c], 1, [tile_pipeline]
+)
 init_device_pipeline = mathdx.cublasdx_create_device_function_with_pipelines(
     h, mathdx.CublasdxDeviceFunctionType.CREATE, 0, 0, 1, [device_pipeline]
 )
@@ -131,6 +135,9 @@ destroy_tile_pipeline = mathdx.cublasdx_create_device_function_with_pipelines(
 execute_pipeline = mathdx.cublasdx_create_device_function_with_pipelines(
     h, mathdx.CublasdxDeviceFunctionType.EXECUTE, 1, [acc_c], 1, [tile_pipeline]
 )
+# The accumulator must be finalized after the last execute and before it is read
+# (e.g. copied to global memory).
+finish_acc = mathdx.cublasdx_create_device_function(h, mathdx.CublasdxDeviceFunctionType.FINISH_ACCUMULATION, 1, [acc_c])
 copy_acc_big_gmem_c = mathdx.cublasdx_create_device_function(h, mathdx.CublasdxDeviceFunctionType.COPY, 2, [acc_c, big_gmem_c])
 
 functions = [
@@ -141,6 +148,7 @@ functions = [
     destroy_acc,
     destroy_device_pipeline,
     destroy_tile_pipeline,
+    finish_acc,
     copy_acc_big_gmem_c,
 ]
 

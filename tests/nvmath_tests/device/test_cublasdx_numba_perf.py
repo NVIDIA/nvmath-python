@@ -17,8 +17,19 @@ from ..helpers import print_aligned_table
 from .cpp_gemm_batched import MatmulBatchedCpp
 from .cpp_gemm_loop import MatmulLoopCpp
 from .helpers import random_real, set_device, time_check_cupy
+from .helpers_cpp import get_cccl_version
 from .numba_gemm_batched import NumbaGemmBatched
 from .numba_gemm_loop import NumbaGemmLoop
+
+# The C++ reference kernels are compiled against the nvidia-mathdx 25.6 headers, whose
+# bundled CUTLASS/CuTe does not compile with CCCL 3.2+ (shipped since CUDA 13.2). Check the
+# CCCL headers NVRTC actually uses: they come from the system CTK or the nvidia-cuda-cccl
+# wheel, independently of the NVRTC version.
+# TODO: remove once the tests-dx group moves to a newer nvidia-mathdx.
+pytestmark = pytest.mark.skipif(
+    get_cccl_version() >= (3, 2, 0),
+    reason=f"nvidia-mathdx 25.6 cuBLASDx headers do not compile with CCCL {get_cccl_version()} (3.2+)",
+)
 
 
 def test_batched_gemm_perf():

@@ -1,80 +1,67 @@
-# This code was automatically generated across versions from 0.3.1 to 0.3.2, generator version 0.3.1.dev1418+g63712a33a.d20260318. Do not modify it directly.
+# This code was automatically generated across versions from 0.3.1 to 0.4.2. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import os
-import site
-import threading
+# <<<< PREAMBLE CONTENT >>>>
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<windows.h>":
+    ctypedef void* HMODULE
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+
+from libc.stdint cimport (
+    intptr_t,
+    uintptr_t,
+)
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_mathdx_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
 
 from .utils import FunctionNotFoundError, NotSupportedError
 
 from cuda.pathfinder import load_nvidia_dynamic_lib
 
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
-    ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
-
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
-
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
-    if handle == 0:
-        raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
-
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_mathdx_init = False
 
 cdef void* __commondxCreateCode = NULL
 cdef void* __commondxSetCodeOptionInt64 = NULL
@@ -182,370 +169,375 @@ cdef void* __curanddxNormalMethodToStr = NULL
 cdef void* __curanddxTraitTypeToStr = NULL
 cdef void* __commondxGetCodePTXSize = NULL
 cdef void* __commondxGetCodePTX = NULL
-cdef void* __cusolverdxGetTraitCommondxDataTypes = NULL
+cdef void* __cublasdxGetUniversalFATBINSize = NULL
+cdef void* __cublasdxGetUniversalFATBIN = NULL
+cdef void* __cublasdxFinalizeCodes = NULL
+cdef void* __cufftdxFinalizeCodes = NULL
+cdef void* __cusolverdxFinalizeCodes = NULL
+cdef void* __curanddxFinalizeCodes = NULL
 
+cdef int _init_mathdx() except -1 nogil:
+    global _cyb___py_mathdx_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_mathdx_init: return 0
 
-
-cdef load_library(const int driver_ver):
-    load_nvidia_dynamic_lib("nvrtc")
-    return load_nvidia_dynamic_lib("mathdx")._handle_uint
-
-
-cdef int _check_or_init_mathdx() except -1 nogil:
-    global __py_mathdx_init
-    if __py_mathdx_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_mathdx_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load library
-        handle = load_library(driver_ver)
-
-        # Load function
+        handle = load_library()
         global __commondxCreateCode
-        __commondxCreateCode = GetProcAddress(handle, 'commondxCreateCode')
+        __commondxCreateCode = _cyb_GetProcAddress(<HMODULE>handle, 'commondxCreateCode')
 
         global __commondxSetCodeOptionInt64
-        __commondxSetCodeOptionInt64 = GetProcAddress(handle, 'commondxSetCodeOptionInt64')
+        __commondxSetCodeOptionInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'commondxSetCodeOptionInt64')
 
         global __commondxSetCodeOptionInt64s
-        __commondxSetCodeOptionInt64s = GetProcAddress(handle, 'commondxSetCodeOptionInt64s')
+        __commondxSetCodeOptionInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'commondxSetCodeOptionInt64s')
 
         global __commondxSetCodeOptionStr
-        __commondxSetCodeOptionStr = GetProcAddress(handle, 'commondxSetCodeOptionStr')
+        __commondxSetCodeOptionStr = _cyb_GetProcAddress(<HMODULE>handle, 'commondxSetCodeOptionStr')
 
         global __commondxGetCodeOptionInt64
-        __commondxGetCodeOptionInt64 = GetProcAddress(handle, 'commondxGetCodeOptionInt64')
+        __commondxGetCodeOptionInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeOptionInt64')
 
         global __commondxGetCodeOptionsInt64s
-        __commondxGetCodeOptionsInt64s = GetProcAddress(handle, 'commondxGetCodeOptionsInt64s')
+        __commondxGetCodeOptionsInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeOptionsInt64s')
 
         global __commondxGetCodeLTOIRSize
-        __commondxGetCodeLTOIRSize = GetProcAddress(handle, 'commondxGetCodeLTOIRSize')
+        __commondxGetCodeLTOIRSize = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeLTOIRSize')
 
         global __commondxGetCodeLTOIR
-        __commondxGetCodeLTOIR = GetProcAddress(handle, 'commondxGetCodeLTOIR')
+        __commondxGetCodeLTOIR = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeLTOIR')
 
         global __commondxGetCodeNumLTOIRs
-        __commondxGetCodeNumLTOIRs = GetProcAddress(handle, 'commondxGetCodeNumLTOIRs')
+        __commondxGetCodeNumLTOIRs = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeNumLTOIRs')
 
         global __commondxGetCodeLTOIRSizes
-        __commondxGetCodeLTOIRSizes = GetProcAddress(handle, 'commondxGetCodeLTOIRSizes')
+        __commondxGetCodeLTOIRSizes = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeLTOIRSizes')
 
         global __commondxGetCodeLTOIRs
-        __commondxGetCodeLTOIRs = GetProcAddress(handle, 'commondxGetCodeLTOIRs')
+        __commondxGetCodeLTOIRs = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodeLTOIRs')
 
         global __commondxDestroyCode
-        __commondxDestroyCode = GetProcAddress(handle, 'commondxDestroyCode')
+        __commondxDestroyCode = _cyb_GetProcAddress(<HMODULE>handle, 'commondxDestroyCode')
 
         global __commondxStatusToStr
-        __commondxStatusToStr = GetProcAddress(handle, 'commondxStatusToStr')
+        __commondxStatusToStr = _cyb_GetProcAddress(<HMODULE>handle, 'commondxStatusToStr')
 
         global __commondxGetLastErrorStrSize
-        __commondxGetLastErrorStrSize = GetProcAddress(handle, 'commondxGetLastErrorStrSize')
+        __commondxGetLastErrorStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetLastErrorStrSize')
 
         global __commondxGetLastErrorStr
-        __commondxGetLastErrorStr = GetProcAddress(handle, 'commondxGetLastErrorStr')
+        __commondxGetLastErrorStr = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetLastErrorStr')
 
         global __mathdxGetVersion
-        __mathdxGetVersion = GetProcAddress(handle, 'mathdxGetVersion')
+        __mathdxGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'mathdxGetVersion')
 
         global __mathdxGetVersionEx
-        __mathdxGetVersionEx = GetProcAddress(handle, 'mathdxGetVersionEx')
+        __mathdxGetVersionEx = _cyb_GetProcAddress(<HMODULE>handle, 'mathdxGetVersionEx')
 
         global __cublasdxCreateDescriptor
-        __cublasdxCreateDescriptor = GetProcAddress(handle, 'cublasdxCreateDescriptor')
+        __cublasdxCreateDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateDescriptor')
 
         global __cublasdxSetOptionStr
-        __cublasdxSetOptionStr = GetProcAddress(handle, 'cublasdxSetOptionStr')
+        __cublasdxSetOptionStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxSetOptionStr')
 
         global __cublasdxSetOperatorInt64
-        __cublasdxSetOperatorInt64 = GetProcAddress(handle, 'cublasdxSetOperatorInt64')
+        __cublasdxSetOperatorInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxSetOperatorInt64')
 
         global __cublasdxSetOperatorInt64s
-        __cublasdxSetOperatorInt64s = GetProcAddress(handle, 'cublasdxSetOperatorInt64s')
+        __cublasdxSetOperatorInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxSetOperatorInt64s')
 
         global __cublasdxCreateTensor
-        __cublasdxCreateTensor = GetProcAddress(handle, 'cublasdxCreateTensor')
+        __cublasdxCreateTensor = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateTensor')
 
         global __cublasdxCreateTensorStrided
-        __cublasdxCreateTensorStrided = GetProcAddress(handle, 'cublasdxCreateTensorStrided')
+        __cublasdxCreateTensorStrided = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateTensorStrided')
 
         global __cublasdxMakeTensorLike
-        __cublasdxMakeTensorLike = GetProcAddress(handle, 'cublasdxMakeTensorLike')
+        __cublasdxMakeTensorLike = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxMakeTensorLike')
 
         global __cublasdxDestroyTensor
-        __cublasdxDestroyTensor = GetProcAddress(handle, 'cublasdxDestroyTensor')
+        __cublasdxDestroyTensor = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxDestroyTensor')
 
         global __cublasdxDestroyPipeline
-        __cublasdxDestroyPipeline = GetProcAddress(handle, 'cublasdxDestroyPipeline')
+        __cublasdxDestroyPipeline = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxDestroyPipeline')
 
         global __cublasdxCreateDevicePipeline
-        __cublasdxCreateDevicePipeline = GetProcAddress(handle, 'cublasdxCreateDevicePipeline')
+        __cublasdxCreateDevicePipeline = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateDevicePipeline')
 
         global __cublasdxCreateTilePipeline
-        __cublasdxCreateTilePipeline = GetProcAddress(handle, 'cublasdxCreateTilePipeline')
+        __cublasdxCreateTilePipeline = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateTilePipeline')
 
         global __cublasdxSetTensorOptionInt64
-        __cublasdxSetTensorOptionInt64 = GetProcAddress(handle, 'cublasdxSetTensorOptionInt64')
+        __cublasdxSetTensorOptionInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxSetTensorOptionInt64')
 
         global __cublasdxFinalizeTensors
-        __cublasdxFinalizeTensors = GetProcAddress(handle, 'cublasdxFinalizeTensors')
+        __cublasdxFinalizeTensors = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxFinalizeTensors')
 
         global __cublasdxFinalizePipelines
-        __cublasdxFinalizePipelines = GetProcAddress(handle, 'cublasdxFinalizePipelines')
+        __cublasdxFinalizePipelines = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxFinalizePipelines')
 
         global __cublasdxFinalize
-        __cublasdxFinalize = GetProcAddress(handle, 'cublasdxFinalize')
+        __cublasdxFinalize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxFinalize')
 
         global __cublasdxGetTensorTraitInt64
-        __cublasdxGetTensorTraitInt64 = GetProcAddress(handle, 'cublasdxGetTensorTraitInt64')
+        __cublasdxGetTensorTraitInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTensorTraitInt64')
 
         global __cublasdxGetPipelineTraitInt64
-        __cublasdxGetPipelineTraitInt64 = GetProcAddress(handle, 'cublasdxGetPipelineTraitInt64')
+        __cublasdxGetPipelineTraitInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetPipelineTraitInt64')
 
         global __cublasdxGetPipelineTraitInt64s
-        __cublasdxGetPipelineTraitInt64s = GetProcAddress(handle, 'cublasdxGetPipelineTraitInt64s')
+        __cublasdxGetPipelineTraitInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetPipelineTraitInt64s')
 
         global __cublasdxGetTensorTraitStrSize
-        __cublasdxGetTensorTraitStrSize = GetProcAddress(handle, 'cublasdxGetTensorTraitStrSize')
+        __cublasdxGetTensorTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTensorTraitStrSize')
 
         global __cublasdxGetPipelineTraitStrSize
-        __cublasdxGetPipelineTraitStrSize = GetProcAddress(handle, 'cublasdxGetPipelineTraitStrSize')
+        __cublasdxGetPipelineTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetPipelineTraitStrSize')
 
         global __cublasdxGetTensorTraitStr
-        __cublasdxGetTensorTraitStr = GetProcAddress(handle, 'cublasdxGetTensorTraitStr')
+        __cublasdxGetTensorTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTensorTraitStr')
 
         global __cublasdxGetPipelineTraitStr
-        __cublasdxGetPipelineTraitStr = GetProcAddress(handle, 'cublasdxGetPipelineTraitStr')
+        __cublasdxGetPipelineTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetPipelineTraitStr')
 
         global __cublasdxCreateDeviceFunction
-        __cublasdxCreateDeviceFunction = GetProcAddress(handle, 'cublasdxCreateDeviceFunction')
+        __cublasdxCreateDeviceFunction = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateDeviceFunction')
 
         global __cublasdxDestroyDeviceFunction
-        __cublasdxDestroyDeviceFunction = GetProcAddress(handle, 'cublasdxDestroyDeviceFunction')
+        __cublasdxDestroyDeviceFunction = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxDestroyDeviceFunction')
 
         global __cublasdxCreateDeviceFunctionWithPipelines
-        __cublasdxCreateDeviceFunctionWithPipelines = GetProcAddress(handle, 'cublasdxCreateDeviceFunctionWithPipelines')
+        __cublasdxCreateDeviceFunctionWithPipelines = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxCreateDeviceFunctionWithPipelines')
 
         global __cublasdxFinalizeDeviceFunctions
-        __cublasdxFinalizeDeviceFunctions = GetProcAddress(handle, 'cublasdxFinalizeDeviceFunctions')
+        __cublasdxFinalizeDeviceFunctions = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxFinalizeDeviceFunctions')
 
         global __cublasdxGetDeviceFunctionTraitStrSize
-        __cublasdxGetDeviceFunctionTraitStrSize = GetProcAddress(handle, 'cublasdxGetDeviceFunctionTraitStrSize')
+        __cublasdxGetDeviceFunctionTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetDeviceFunctionTraitStrSize')
 
         global __cublasdxGetDeviceFunctionTraitStr
-        __cublasdxGetDeviceFunctionTraitStr = GetProcAddress(handle, 'cublasdxGetDeviceFunctionTraitStr')
+        __cublasdxGetDeviceFunctionTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetDeviceFunctionTraitStr')
 
         global __cublasdxGetLTOIRSize
-        __cublasdxGetLTOIRSize = GetProcAddress(handle, 'cublasdxGetLTOIRSize')
+        __cublasdxGetLTOIRSize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetLTOIRSize')
 
         global __cublasdxGetLTOIR
-        __cublasdxGetLTOIR = GetProcAddress(handle, 'cublasdxGetLTOIR')
+        __cublasdxGetLTOIR = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetLTOIR')
 
         global __cublasdxGetTraitStrSize
-        __cublasdxGetTraitStrSize = GetProcAddress(handle, 'cublasdxGetTraitStrSize')
+        __cublasdxGetTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTraitStrSize')
 
         global __cublasdxGetTraitStr
-        __cublasdxGetTraitStr = GetProcAddress(handle, 'cublasdxGetTraitStr')
+        __cublasdxGetTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTraitStr')
 
         global __cublasdxGetTraitInt64
-        __cublasdxGetTraitInt64 = GetProcAddress(handle, 'cublasdxGetTraitInt64')
+        __cublasdxGetTraitInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTraitInt64')
 
         global __cublasdxGetTraitInt64s
-        __cublasdxGetTraitInt64s = GetProcAddress(handle, 'cublasdxGetTraitInt64s')
+        __cublasdxGetTraitInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetTraitInt64s')
 
         global __cublasdxOperatorTypeToStr
-        __cublasdxOperatorTypeToStr = GetProcAddress(handle, 'cublasdxOperatorTypeToStr')
+        __cublasdxOperatorTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxOperatorTypeToStr')
 
         global __cublasdxTraitTypeToStr
-        __cublasdxTraitTypeToStr = GetProcAddress(handle, 'cublasdxTraitTypeToStr')
+        __cublasdxTraitTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxTraitTypeToStr')
 
         global __cublasdxFinalizeCode
-        __cublasdxFinalizeCode = GetProcAddress(handle, 'cublasdxFinalizeCode')
+        __cublasdxFinalizeCode = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxFinalizeCode')
 
         global __cublasdxDestroyDescriptor
-        __cublasdxDestroyDescriptor = GetProcAddress(handle, 'cublasdxDestroyDescriptor')
+        __cublasdxDestroyDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxDestroyDescriptor')
 
         global __cufftdxCreateDescriptor
-        __cufftdxCreateDescriptor = GetProcAddress(handle, 'cufftdxCreateDescriptor')
+        __cufftdxCreateDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxCreateDescriptor')
 
         global __cufftdxSetOptionStr
-        __cufftdxSetOptionStr = GetProcAddress(handle, 'cufftdxSetOptionStr')
+        __cufftdxSetOptionStr = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxSetOptionStr')
 
         global __cufftdxGetKnobInt64Size
-        __cufftdxGetKnobInt64Size = GetProcAddress(handle, 'cufftdxGetKnobInt64Size')
+        __cufftdxGetKnobInt64Size = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetKnobInt64Size')
 
         global __cufftdxGetKnobInt64s
-        __cufftdxGetKnobInt64s = GetProcAddress(handle, 'cufftdxGetKnobInt64s')
+        __cufftdxGetKnobInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetKnobInt64s')
 
         global __cufftdxSetOperatorInt64
-        __cufftdxSetOperatorInt64 = GetProcAddress(handle, 'cufftdxSetOperatorInt64')
+        __cufftdxSetOperatorInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxSetOperatorInt64')
 
         global __cufftdxSetOperatorInt64s
-        __cufftdxSetOperatorInt64s = GetProcAddress(handle, 'cufftdxSetOperatorInt64s')
+        __cufftdxSetOperatorInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxSetOperatorInt64s')
 
         global __cufftdxGetLTOIRSize
-        __cufftdxGetLTOIRSize = GetProcAddress(handle, 'cufftdxGetLTOIRSize')
+        __cufftdxGetLTOIRSize = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetLTOIRSize')
 
         global __cufftdxGetLTOIR
-        __cufftdxGetLTOIR = GetProcAddress(handle, 'cufftdxGetLTOIR')
+        __cufftdxGetLTOIR = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetLTOIR')
 
         global __cufftdxGetTraitStrSize
-        __cufftdxGetTraitStrSize = GetProcAddress(handle, 'cufftdxGetTraitStrSize')
+        __cufftdxGetTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetTraitStrSize')
 
         global __cufftdxGetTraitStr
-        __cufftdxGetTraitStr = GetProcAddress(handle, 'cufftdxGetTraitStr')
+        __cufftdxGetTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetTraitStr')
 
         global __cufftdxGetTraitInt64
-        __cufftdxGetTraitInt64 = GetProcAddress(handle, 'cufftdxGetTraitInt64')
+        __cufftdxGetTraitInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetTraitInt64')
 
         global __cufftdxGetTraitInt64s
-        __cufftdxGetTraitInt64s = GetProcAddress(handle, 'cufftdxGetTraitInt64s')
+        __cufftdxGetTraitInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetTraitInt64s')
 
         global __cufftdxGetTraitCommondxDataType
-        __cufftdxGetTraitCommondxDataType = GetProcAddress(handle, 'cufftdxGetTraitCommondxDataType')
+        __cufftdxGetTraitCommondxDataType = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxGetTraitCommondxDataType')
 
         global __cufftdxFinalizeCode
-        __cufftdxFinalizeCode = GetProcAddress(handle, 'cufftdxFinalizeCode')
+        __cufftdxFinalizeCode = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxFinalizeCode')
 
         global __cufftdxDestroyDescriptor
-        __cufftdxDestroyDescriptor = GetProcAddress(handle, 'cufftdxDestroyDescriptor')
+        __cufftdxDestroyDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxDestroyDescriptor')
 
         global __cufftdxOperatorTypeToStr
-        __cufftdxOperatorTypeToStr = GetProcAddress(handle, 'cufftdxOperatorTypeToStr')
+        __cufftdxOperatorTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxOperatorTypeToStr')
 
         global __cufftdxTraitTypeToStr
-        __cufftdxTraitTypeToStr = GetProcAddress(handle, 'cufftdxTraitTypeToStr')
+        __cufftdxTraitTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxTraitTypeToStr')
 
         global __cusolverdxCreateDescriptor
-        __cusolverdxCreateDescriptor = GetProcAddress(handle, 'cusolverdxCreateDescriptor')
+        __cusolverdxCreateDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxCreateDescriptor')
 
         global __cusolverdxSetOptionStr
-        __cusolverdxSetOptionStr = GetProcAddress(handle, 'cusolverdxSetOptionStr')
+        __cusolverdxSetOptionStr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxSetOptionStr')
 
         global __cusolverdxSetOperatorInt64
-        __cusolverdxSetOperatorInt64 = GetProcAddress(handle, 'cusolverdxSetOperatorInt64')
+        __cusolverdxSetOperatorInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxSetOperatorInt64')
 
         global __cusolverdxSetOperatorInt64s
-        __cusolverdxSetOperatorInt64s = GetProcAddress(handle, 'cusolverdxSetOperatorInt64s')
+        __cusolverdxSetOperatorInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxSetOperatorInt64s')
 
         global __cusolverdxGetLTOIRSize
-        __cusolverdxGetLTOIRSize = GetProcAddress(handle, 'cusolverdxGetLTOIRSize')
+        __cusolverdxGetLTOIRSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetLTOIRSize')
 
         global __cusolverdxGetLTOIR
-        __cusolverdxGetLTOIR = GetProcAddress(handle, 'cusolverdxGetLTOIR')
+        __cusolverdxGetLTOIR = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetLTOIR')
 
         global __cusolverdxGetUniversalFATBINSize
-        __cusolverdxGetUniversalFATBINSize = GetProcAddress(handle, 'cusolverdxGetUniversalFATBINSize')
+        __cusolverdxGetUniversalFATBINSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetUniversalFATBINSize')
 
         global __cusolverdxGetUniversalFATBIN
-        __cusolverdxGetUniversalFATBIN = GetProcAddress(handle, 'cusolverdxGetUniversalFATBIN')
+        __cusolverdxGetUniversalFATBIN = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetUniversalFATBIN')
 
         global __cusolverdxGetTraitStrSize
-        __cusolverdxGetTraitStrSize = GetProcAddress(handle, 'cusolverdxGetTraitStrSize')
+        __cusolverdxGetTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetTraitStrSize')
 
         global __cusolverdxGetTraitStr
-        __cusolverdxGetTraitStr = GetProcAddress(handle, 'cusolverdxGetTraitStr')
+        __cusolverdxGetTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetTraitStr')
 
         global __cusolverdxGetTraitInt64
-        __cusolverdxGetTraitInt64 = GetProcAddress(handle, 'cusolverdxGetTraitInt64')
+        __cusolverdxGetTraitInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetTraitInt64')
 
         global __cusolverdxGetTraitInt64s
-        __cusolverdxGetTraitInt64s = GetProcAddress(handle, 'cusolverdxGetTraitInt64s')
+        __cusolverdxGetTraitInt64s = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxGetTraitInt64s')
 
         global __cusolverdxFinalizeCode
-        __cusolverdxFinalizeCode = GetProcAddress(handle, 'cusolverdxFinalizeCode')
+        __cusolverdxFinalizeCode = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxFinalizeCode')
 
         global __cusolverdxDestroyDescriptor
-        __cusolverdxDestroyDescriptor = GetProcAddress(handle, 'cusolverdxDestroyDescriptor')
+        __cusolverdxDestroyDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxDestroyDescriptor')
 
         global __cusolverdxOperatorTypeToStr
-        __cusolverdxOperatorTypeToStr = GetProcAddress(handle, 'cusolverdxOperatorTypeToStr')
+        __cusolverdxOperatorTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxOperatorTypeToStr')
 
         global __cusolverdxTraitTypeToStr
-        __cusolverdxTraitTypeToStr = GetProcAddress(handle, 'cusolverdxTraitTypeToStr')
+        __cusolverdxTraitTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxTraitTypeToStr')
 
         global __curanddxGetVersion
-        __curanddxGetVersion = GetProcAddress(handle, 'curanddxGetVersion')
+        __curanddxGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxGetVersion')
 
         global __curanddxCreateDescriptor
-        __curanddxCreateDescriptor = GetProcAddress(handle, 'curanddxCreateDescriptor')
+        __curanddxCreateDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxCreateDescriptor')
 
         global __curanddxSetOptionStr
-        __curanddxSetOptionStr = GetProcAddress(handle, 'curanddxSetOptionStr')
+        __curanddxSetOptionStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxSetOptionStr')
 
         global __curanddxSetOperatorInt64
-        __curanddxSetOperatorInt64 = GetProcAddress(handle, 'curanddxSetOperatorInt64')
+        __curanddxSetOperatorInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxSetOperatorInt64')
 
         global __curanddxSetOperatorDoubles
-        __curanddxSetOperatorDoubles = GetProcAddress(handle, 'curanddxSetOperatorDoubles')
+        __curanddxSetOperatorDoubles = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxSetOperatorDoubles')
 
         global __curanddxGetTraitStrSize
-        __curanddxGetTraitStrSize = GetProcAddress(handle, 'curanddxGetTraitStrSize')
+        __curanddxGetTraitStrSize = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxGetTraitStrSize')
 
         global __curanddxGetTraitStr
-        __curanddxGetTraitStr = GetProcAddress(handle, 'curanddxGetTraitStr')
+        __curanddxGetTraitStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxGetTraitStr')
 
         global __curanddxGetTraitInt64
-        __curanddxGetTraitInt64 = GetProcAddress(handle, 'curanddxGetTraitInt64')
+        __curanddxGetTraitInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxGetTraitInt64')
 
         global __curanddxFinalizeCode
-        __curanddxFinalizeCode = GetProcAddress(handle, 'curanddxFinalizeCode')
+        __curanddxFinalizeCode = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxFinalizeCode')
 
         global __curanddxDestroyDescriptor
-        __curanddxDestroyDescriptor = GetProcAddress(handle, 'curanddxDestroyDescriptor')
+        __curanddxDestroyDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxDestroyDescriptor')
 
         global __curanddxOperatorTypeToStr
-        __curanddxOperatorTypeToStr = GetProcAddress(handle, 'curanddxOperatorTypeToStr')
+        __curanddxOperatorTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxOperatorTypeToStr')
 
         global __curanddxDistributionToStr
-        __curanddxDistributionToStr = GetProcAddress(handle, 'curanddxDistributionToStr')
+        __curanddxDistributionToStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxDistributionToStr')
 
         global __curanddxGeneratorToStr
-        __curanddxGeneratorToStr = GetProcAddress(handle, 'curanddxGeneratorToStr')
+        __curanddxGeneratorToStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxGeneratorToStr')
 
         global __curanddxGenerateMethodToStr
-        __curanddxGenerateMethodToStr = GetProcAddress(handle, 'curanddxGenerateMethodToStr')
+        __curanddxGenerateMethodToStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxGenerateMethodToStr')
 
         global __curanddxNormalMethodToStr
-        __curanddxNormalMethodToStr = GetProcAddress(handle, 'curanddxNormalMethodToStr')
+        __curanddxNormalMethodToStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxNormalMethodToStr')
 
         global __curanddxTraitTypeToStr
-        __curanddxTraitTypeToStr = GetProcAddress(handle, 'curanddxTraitTypeToStr')
+        __curanddxTraitTypeToStr = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxTraitTypeToStr')
 
         global __commondxGetCodePTXSize
-        __commondxGetCodePTXSize = GetProcAddress(handle, 'commondxGetCodePTXSize')
+        __commondxGetCodePTXSize = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodePTXSize')
 
         global __commondxGetCodePTX
-        __commondxGetCodePTX = GetProcAddress(handle, 'commondxGetCodePTX')
+        __commondxGetCodePTX = _cyb_GetProcAddress(<HMODULE>handle, 'commondxGetCodePTX')
 
-        global __cusolverdxGetTraitCommondxDataTypes
-        __cusolverdxGetTraitCommondxDataTypes = GetProcAddress(handle, 'cusolverdxGetTraitCommondxDataTypes')
+        global __cublasdxGetUniversalFATBINSize
+        __cublasdxGetUniversalFATBINSize = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetUniversalFATBINSize')
 
-        __py_mathdx_init = True
+        global __cublasdxGetUniversalFATBIN
+        __cublasdxGetUniversalFATBIN = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxGetUniversalFATBIN')
+
+        global __cublasdxFinalizeCodes
+        __cublasdxFinalizeCodes = _cyb_GetProcAddress(<HMODULE>handle, 'cublasdxFinalizeCodes')
+
+        global __cufftdxFinalizeCodes
+        __cufftdxFinalizeCodes = _cyb_GetProcAddress(<HMODULE>handle, 'cufftdxFinalizeCodes')
+
+        global __cusolverdxFinalizeCodes
+        __cusolverdxFinalizeCodes = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverdxFinalizeCodes')
+
+        global __curanddxFinalizeCodes
+        __curanddxFinalizeCodes = _cyb_GetProcAddress(<HMODULE>handle, 'curanddxFinalizeCodes')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_mathdx_init, 1)
         return 0
 
+cdef inline int _check_or_init_mathdx() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_mathdx_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_mathdx()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_mathdx()
     cdef dict data = {}
-
     global __commondxCreateCode
     data["__commondxCreateCode"] = <intptr_t>__commondxCreateCode
 
@@ -864,18 +856,39 @@ cpdef dict _inspect_function_pointers():
     global __commondxGetCodePTX
     data["__commondxGetCodePTX"] = <intptr_t>__commondxGetCodePTX
 
-    global __cusolverdxGetTraitCommondxDataTypes
-    data["__cusolverdxGetTraitCommondxDataTypes"] = <intptr_t>__cusolverdxGetTraitCommondxDataTypes
+    global __cublasdxGetUniversalFATBINSize
+    data["__cublasdxGetUniversalFATBINSize"] = <intptr_t>__cublasdxGetUniversalFATBINSize
 
-    func_ptrs = data
+    global __cublasdxGetUniversalFATBIN
+    data["__cublasdxGetUniversalFATBIN"] = <intptr_t>__cublasdxGetUniversalFATBIN
+
+    global __cublasdxFinalizeCodes
+    data["__cublasdxFinalizeCodes"] = <intptr_t>__cublasdxFinalizeCodes
+
+    global __cufftdxFinalizeCodes
+    data["__cufftdxFinalizeCodes"] = <intptr_t>__cufftdxFinalizeCodes
+
+    global __cusolverdxFinalizeCodes
+    data["__cusolverdxFinalizeCodes"] = <intptr_t>__cusolverdxFinalizeCodes
+
+    global __curanddxFinalizeCodes
+    data["__curanddxFinalizeCodes"] = <intptr_t>__curanddxFinalizeCodes
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library() except* with gil:
+    load_nvidia_dynamic_lib("nvrtc")
+    return load_nvidia_dynamic_lib("mathdx")._handle_uint
 
 
 ###############################################################################
@@ -1942,11 +1955,61 @@ cdef commondxStatusType _commondxGetCodePTX(commondxCode code, size_t size, void
         code, size, out)
 
 
-cdef commondxStatusType _cusolverdxGetTraitCommondxDataTypes(cusolverdxDescriptor handle, cusolverdxTraitType trait, size_t count, commondxValueType* array) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
-    global __cusolverdxGetTraitCommondxDataTypes
+cdef commondxStatusType _cublasdxGetUniversalFATBINSize(cublasdxDescriptor handle, size_t* fatbin_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cublasdxGetUniversalFATBINSize
     _check_or_init_mathdx()
-    if __cusolverdxGetTraitCommondxDataTypes == NULL:
+    if __cublasdxGetUniversalFATBINSize == NULL:
         with gil:
-            raise FunctionNotFoundError("function cusolverdxGetTraitCommondxDataTypes is not found")
-    return (<commondxStatusType (*)(cusolverdxDescriptor, cusolverdxTraitType, size_t, commondxValueType*) noexcept nogil>__cusolverdxGetTraitCommondxDataTypes)(
-        handle, trait, count, array)
+            raise FunctionNotFoundError("function cublasdxGetUniversalFATBINSize is not found")
+    return (<commondxStatusType (*)(cublasdxDescriptor, size_t*) noexcept nogil>__cublasdxGetUniversalFATBINSize)(
+        handle, fatbin_size)
+
+
+cdef commondxStatusType _cublasdxGetUniversalFATBIN(cublasdxDescriptor handle, size_t fatbin_size, void* fatbin) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cublasdxGetUniversalFATBIN
+    _check_or_init_mathdx()
+    if __cublasdxGetUniversalFATBIN == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasdxGetUniversalFATBIN is not found")
+    return (<commondxStatusType (*)(cublasdxDescriptor, size_t, void*) noexcept nogil>__cublasdxGetUniversalFATBIN)(
+        handle, fatbin_size, fatbin)
+
+
+cdef commondxStatusType _cublasdxFinalizeCodes(commondxCode code, size_t count, const cublasdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cublasdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __cublasdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const cublasdxDescriptor*) noexcept nogil>__cublasdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _cufftdxFinalizeCodes(commondxCode code, size_t count, const cufftdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cufftdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __cufftdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cufftdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const cufftdxDescriptor*) noexcept nogil>__cufftdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _cusolverdxFinalizeCodes(commondxCode code, size_t count, const cusolverdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __cusolverdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const cusolverdxDescriptor*) noexcept nogil>__cusolverdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _curanddxFinalizeCodes(commondxCode code, size_t count, const curanddxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __curanddxFinalizeCodes
+    _check_or_init_mathdx()
+    if __curanddxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function curanddxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const curanddxDescriptor*) noexcept nogil>__curanddxFinalizeCodes)(
+        code, count, handles)

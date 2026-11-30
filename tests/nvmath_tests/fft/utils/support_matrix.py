@@ -148,29 +148,18 @@ class _BackendSupport:
 
     @functools.cached_property
     def backends(self) -> tuple[list[ExecBackend], list[MemBackend]]:
-        import platform
-        import sys
-
         from nvmath.fft._exec_utils import _check_init_fftw
 
-        machine = platform.machine()
-        aarch = "aarch64"
         exec_backends, memory_backends = [], [MemBackend.cpu]
 
-        if machine == aarch and sys.platform.startswith("linux"):
-            # on aarch linux the tests require having nvpl installed
-            # to make sure we test fft nvpl integration
-            exec_backends.append(ExecBackend.fftw)
+        # Enable CPU FFT when NVPL (aarch64) or MKL (x86) is loadable.
+        try:
+            _check_init_fftw()
+        except RuntimeError as e:
+            if "The FFT CPU execution is not available" not in str(e):
+                raise
         else:
-            # otherwise, we opportunistically check if mkl is available
-            # and enable the requirement conditionally
-            try:
-                _check_init_fftw()
-            except RuntimeError as e:
-                if "The FFT CPU execution is not available" not in str(e):
-                    raise
-            else:
-                exec_backends.append(ExecBackend.fftw)
+            exec_backends.append(ExecBackend.fftw)
 
         try:
             nvmath.bindings.cufft.get_version()

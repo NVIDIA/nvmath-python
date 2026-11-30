@@ -13,8 +13,28 @@ import numpy as np
 
 from .common_cuda import MAX_SUPPORTED_CC, MIN_SUPPORTED_CC, CodeType, ComputeCapability, get_current_device_cc
 
+
+def _is_importable(name):
+    """Report whether a module can actually be imported, not merely that it exists.
+
+    find_spec() only proves the package is installed. numba_cuda_mlir.cuda loads a
+    CUDA extension when imported and raises on a machine with no driver, so treating
+    "installed" as "usable" makes nvmath.device unimportable there -- which breaks
+    documentation builds and CPU-only CI. The integration is useless without a
+    driver anyway, so degrade to not having it rather than failing the import.
+
+    Note the probe targets numba_cuda_mlir.cuda, not the top-level package: the
+    latter imports cleanly without a driver and would report a false positive.
+    """
+    try:
+        importlib.import_module(name)
+    except Exception:
+        return False
+    return True
+
+
 _HAS_NUMBA = importlib.util.find_spec("numba.cuda") is not None
-_HAS_NUMBA_CUDA_MLIR = importlib.util.find_spec("numba_cuda_mlir") is not None
+_HAS_NUMBA_CUDA_MLIR = _is_importable("numba_cuda_mlir.cuda")
 
 __all__ = [
     "make_tensor",

@@ -1,0 +1,5 @@
+---
+fixes:
+ - >
+  Fixed the handling of very large tensor strides on Windows, which could make
+  a matrix multiplication with ``inplace=True`` reject a valid C operand.

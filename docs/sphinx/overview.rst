@@ -23,7 +23,9 @@ The APIs provided by nvmath-python can be categorized into:
 - **Host APIs**: Invoked from the host and executed in the chosen space. While all host
   APIs support the GPU execution space, select APIs also support CPU and distributed
   (multi-node multi-GPU) execution spaces.
-- **Device APIs**: Called directly from within CUDA kernels.
+- **Device APIs**: Called directly from within CUDA kernels. :mod:`nvmath.device` targets
+  the SIMT programming model, while ``nvmath.tile`` targets tile-based programming (see
+  `MathDx Tile`_).
 
 The nvmath-python library is dedicated to delivering the following key features and
 commitments:
@@ -369,6 +371,8 @@ The :doc:`device APIs <device-apis/index>` enable the user to call core mathemat
 operations in their Python CUDA kernels, resulting in a *fully fused kernel*. Fusion is
 essential for performance in latency-dominated cases to reduce the number of kernel
 launches, and in memory-bound operations to avoid the extra roundtrip to global memory.
+:mod:`nvmath.device` provides SIMT device APIs; tile-based device APIs are provided in the
+``nvmath.tile`` namespace (see `MathDx Tile`_).
 
 We currently offer support for calling FFT, matrix multiplication, linear solver, and
 random number generation APIs in kernels written using `Numba`_, with plans to offer more

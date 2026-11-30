@@ -91,9 +91,9 @@ class build_ext(_build_ext):
             import site
 
             site_packages = site.getsitepackages()
-        else:
+        elif sys.platform != "win32":
             # strip binaries to remove debug symbols which significantly
-            # increase wheel size
+            # increase wheel size. GNU ld flags are invalid on MSVC.
             extra_linker_flags = ["-Wl,--strip-all"]
         nvpl_site_packages = [f"{p}/.." for p in site_packages]
 
@@ -105,7 +105,7 @@ class build_ext(_build_ext):
         # - cublas:           site-packages/nvidia/cublas/lib/
         # - cusolver:         site-packages/nvidia/cusolver/lib/
         # -   ...                             ...
-        if lib_name is None:
+        if lib_name is None or sys.platform == "win32":
             return cuda_incl_dir, extra_linker_flags
 
         ldflag = "-Wl,--disable-new-dtags"
@@ -132,6 +132,8 @@ class build_ext(_build_ext):
             ext.define_macros = [
                 ("DISABLE_CUSPARSE_DEPRECATED", None),
             ]
+        if sys.platform == "win32":
+            ext.extra_compile_args = [*(ext.extra_compile_args or []), "/std:c++17"]
 
         super().build_extension(ext)
 

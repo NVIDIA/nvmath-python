@@ -12,8 +12,10 @@ branches plus host-pinned memory:
 
 - ``raw``    — internal ``_RawCUDAMemoryManager`` (BaseCUDAMemoryManagerAsync)
 - ``cupy``   — ``_CupyCUDAMemoryManager`` (BaseCUDAMemoryManagerAsync, 3rd-party)
-- ``device`` — ``cuda.core.DeviceMemoryResource`` (MemoryResource, device-only)
-- ``pinned`` — ``cuda.core.LegacyPinnedMemoryResource`` (MemoryResource, host)
+- ``device`` — ``nvmath.internal.memory.get_device_memory_resource`` (MemoryResource,
+  device-only)
+- ``pinned`` — ``nvmath._internal.workspace.get_pinned_memory_resource`` (MemoryResource,
+  host; async pinned pool if supported, else ``LegacyPinnedMemoryResource``)
 
 Tests skip cleanly when CUDA or cupy is unavailable.
 """
@@ -22,11 +24,12 @@ import ctypes
 import logging
 
 import pytest
-from cuda.core import Device, DeviceMemoryResource, LegacyPinnedMemoryResource
+from cuda.core import Device
 
 import nvmath.memory as nvmem
-from nvmath._internal.workspace import NumpyMemoryResource, Workspace
+from nvmath._internal.workspace import NumpyMemoryResource, Workspace, get_pinned_memory_resource
 from nvmath.internal import utils
+from nvmath.internal.memory import get_device_memory_resource
 from nvmath.memory import MemoryPointer
 
 # ---------------------------------------------------------------------------
@@ -70,9 +73,9 @@ def _build_allocator(kind: str, device_id: int, logger: logging.Logger):
             pytest.skip("cupy not installed")
         return nvmem._MEMORY_MANAGER["cupy"](device_id, logger)
     if kind == "device":
-        return DeviceMemoryResource(device_id)
+        return get_device_memory_resource(device_id)
     if kind == "pinned":
-        return LegacyPinnedMemoryResource()
+        return get_pinned_memory_resource(device_id)
     raise ValueError(f"unknown allocator kind: {kind}")  # pragma: no cover
 
 
@@ -95,7 +98,7 @@ def test_alloc_release_roundtrip(allocator, stream_holder, logger):
     """End-to-end smoke: real allocate, lifecycle through the with block,
     real free + stream-ordered close on release. Sanity-checks every state
     transition in the basic Empty → JustAllocated → ReuseHeld → Empty path."""
-    # device_id passed explicitly because the `pinned` parametrization uses
+    # device_id passed explicitly because the `pinned` parametrization may use
     # LegacyPinnedMemoryResource, whose `device_id` deliberately raises (pinned
     # memory isn't bound to a specific GPU). The other three allocators expose
     # device_id=0; the explicit kwarg covers all four uniformly.
@@ -205,7 +208,7 @@ def test_pinned_host_writable_via_ctypes(stream_holder, cuda_device, logger):
     write a byte pattern via ctypes, read it back, see the same bytes. Catches
     any regression where Workspace returned a non-host pointer for a pinned
     backing."""
-    ws = Workspace(LegacyPinnedMemoryResource(), device_id=0, logger=logger, label="pinned-host")
+    ws = Workspace(get_pinned_memory_resource(0), device_id=0, logger=logger, label="pinned-host")
     ws.set_size(64)
 
     with ws.allocate_perhaps(stream_holder, get_last_event=None) as w:
@@ -225,8 +228,8 @@ def test_pinned_h2d_d2h_roundtrip(stream_holder, cuda_device, logger):
     assert the original pattern is restored. This is the flow that motivated
     MirroredWorkspace/NumPyWorkspaceView and cleanly proves stream-ordered
     Buffer.close on a pinned resource doesn't corrupt anything in flight."""
-    pinned_ws = Workspace(LegacyPinnedMemoryResource(), device_id=0, logger=logger, label="pinned-rt")
-    device_ws = Workspace(DeviceMemoryResource(0), logger=logger, label="device-rt")
+    pinned_ws = Workspace(get_pinned_memory_resource(0), device_id=0, logger=logger, label="pinned-rt")
+    device_ws = Workspace(get_device_memory_resource(0), logger=logger, label="device-rt")
     size = 256
     pinned_ws.set_size(size)
     device_ws.set_size(size)
