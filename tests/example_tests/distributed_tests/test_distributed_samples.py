@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from ..test_utils import run_sample
+from ..test_utils import run_sample, sample_ids
 
 try:
     from mpi4py import MPI  # noqa: F401
@@ -20,7 +20,7 @@ samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "exampl
 sample_files = glob.glob(samples_path + "**/*.py", recursive=True)
 
 
-@pytest.mark.parametrize("sample", sample_files)
+@pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestDeviceSamples:
     def test_sample(self, sample):
         if not HAS_MPI:

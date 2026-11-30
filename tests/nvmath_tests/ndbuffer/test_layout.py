@@ -1175,3 +1175,47 @@ def test_min_max_stride_order_empty_or_singleton():
     layout = StridedLayout((500, 3, 0, 23, 1), (2, 3, -7, 4, 1), 2)
     assert layout.min_stride == 1
     assert layout.max_stride == 1
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize(
+    "big_stride",
+    [
+        # magnitudes picked around the int32 range, [INT32_MIN, INT32_MAX]
+        2**31 - 1,  # INT32_MAX: the largest magnitude that still fits, so a control
+        2**31,  # INT32_MAX + 1, i.e. |INT32_MIN|: fits, but only with the other sign
+        2**31 + 1,  # past |INT32_MIN|: no int32 of either sign has this magnitude
+        2**32,  # a whole 32-bit period, so the low 32 bits hold no magnitude at all
+    ],
+)
+def test_stride_beyond_int32(big_stride, sign):
+    stride = sign * big_stride
+    layout = StridedLayout((2, 2), (stride, 1), itemsize=1)
+    assert layout.stride_order == (0, 1)
+    assert layout.has_stride_order("C")
+    assert layout.min_stride == 1
+    assert layout.max_stride == stride
+    assert layout.memory_range_size == big_stride + 2
+    assert layout.is_unique
+    assert not layout.is_exhaustive
+
+
+@pytest.mark.parametrize(
+    ("shape", "strides", "itemsize", "prop"),
+    [
+        # the offsets span 2**63, which does not fit in int64
+        ((3, 3), (2**62, 1), 1, "memory_range_size"),
+        ((3, 3), (-(2**62), 1), 1, "memory_range_size"),
+        ((3, 3), (-(2**62), 1), 1, "is_unique"),
+        # min_offset alone fits, but max_offset - min_offset does not
+        ((2, 2), (-(2**63) + 1, 1), 1, "memory_range_size"),
+        # the offsets fit in elements, but not in bytes
+        ((2, 2), (2**62, 1), 8, "memory_range_size_in_bytes"),
+        ((2, 2), (2**62, 1), 8, "strides_in_bytes"),
+        # the stride itself does not fit in int64
+        ((2, 2), (2**63, 1), 1, "memory_range_size"),
+    ],
+)
+def test_stride_int64_overflow(shape, strides, itemsize, prop):
+    with pytest.raises(OverflowError):
+        getattr(StridedLayout(shape, strides, itemsize=itemsize), prop)

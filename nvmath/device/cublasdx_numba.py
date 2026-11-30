@@ -49,6 +49,7 @@ from .cublasdx import (
     TilePipeline,
     _BlasMatmulLayout,
     _BlasMatmulLikeLayout,
+    compile_blas_accumulator_finish_accumulation,
     compile_blas_accumulator_init,
     compile_blas_axpby,
     compile_blas_clear,
@@ -59,6 +60,8 @@ from .cublasdx import (
     compile_blas_is_predicated,
     compile_blas_is_thread_active,
     compile_blas_map_idx2crd_partitioner,
+    compile_blas_tile_pipeline_accumulator_init,
+    compile_blas_tile_pipeline_copy,
     compile_blas_tile_pipeline_destroy,
     compile_blas_tile_pipeline_execute,
     compile_blas_tile_pipeline_init,
@@ -894,10 +897,89 @@ class BlasAccumulatorType(BlasPartitionerType):
 register_model(BlasAccumulatorType)(OpaqueTensorModel)
 
 
+class PipelinedAccumulatorType(BlasAccumulatorType):
+    """
+    Type class for the accumulator returned by ``TilePipeline.get_accumulator()``.
+
+    Pipelined Matmul cannot build a partitioner from the BLAS descriptor, so the
+    accumulator keeps a handle to its tile pipeline, which partitions the
+    rmem <-> gmem/smem fragment copies.
+    """
+
+    def __init__(self, tile_pipeline: TilePipelineType):
+        assert isinstance(tile_pipeline, TilePipelineType)
+        super().__init__(tile_pipeline.pipeline.device_pipeline.mm, suggested=True)
+        self._tile_pipeline = tile_pipeline
+        self.name = f"PipelinedAccumulator(tile_pipeline={tile_pipeline})"
+
+    @property
+    def tile_pipeline(self) -> TilePipelineType:
+        return self._tile_pipeline
+
+
+@register_model(PipelinedAccumulatorType)
+class PipelinedAccumulatorModel(OpaqueTensorModel):
+    def __init__(self, dmm, fe_type: PipelinedAccumulatorType):
+        super().__init__(dmm, fe_type)
+        members = list(zip(self._fields, self._members, strict=True)) + [("tile_pipeline", types.voidptr)]
+        StructModel.__init__(self, dmm, fe_type, members)
+
+
+@intrinsic
+def _make_pipelined_accumulator(typingctx, tensor: OpaqueTensorType, tile_pipeline: TilePipelineType):
+    return_type = PipelinedAccumulatorType(tile_pipeline)
+
+    def codegen(context: BaseContext, builder: llvmir.IRBuilder, signature, args):
+        tensor_ty, tile_pipeline_ty = signature.args
+        tensor = cgutils.create_struct_proxy(tensor_ty)(context, builder, args[0])
+        pipeline = cgutils.create_struct_proxy(tile_pipeline_ty)(context, builder, args[1])
+        acc = cgutils.create_struct_proxy(signature.return_type)(context, builder)
+        acc.ptr = tensor.ptr
+        if tensor_ty.layout.layout.dynamic_strides_size > 0:
+            acc.strides = tensor.strides
+        if tensor_ty.layout.layout.dynamic_shape_size > 0:
+            acc.shape = tensor.shape
+        acc.tile_pipeline = pipeline.ptr
+        return acc._getvalue()
+
+    return typing.signature(return_type, tensor, tile_pipeline), codegen
+
+
+@intrinsic
+def _get_accumulator_tile_pipeline(typingctx, accumulator: PipelinedAccumulatorType):
+    return_type = accumulator.tile_pipeline
+
+    def codegen(context: BaseContext, builder: llvmir.IRBuilder, signature, args):
+        acc = cgutils.create_struct_proxy(signature.args[0])(context, builder, args[0])
+        pipeline = cgutils.create_struct_proxy(signature.return_type)(context, builder)
+        pipeline.ptr = acc.tile_pipeline
+        return pipeline._getvalue()
+
+    return typing.signature(return_type, accumulator), codegen
+
+
+def _declare_accumulator_partitioner_function(accumulator: PipelinedAccumulatorType, compile_fn, *extra_args):
+    """Declares a partitioner device function that takes the accumulator instance as its
+    first argument; pipelined Matmul cannot build the partitioner from the BLAS."""
+    layout = accumulator.layout.layout
+    code, symbol = compile_fn(accumulator.MM, code_type=get_default_code_type(), accumulator=layout)
+    sig = typing.signature(
+        types.void,
+        MathdxOpaqueTensorType(layout.dynamic_strides_size, layout.dynamic_shape_size),
+        *extra_args,
+    )
+    return declare_cabi_device(symbol, sig, link=cuda.LTOIR(code.data))
+
+
 def ol_blas_get_accumulator_generic(blas_numba: BlasType, suggested: bool):
     assert isinstance(blas_numba, BlasType)
 
     MM = blas_numba.blas
+    if MM.with_pipeline:
+        raise TypingError(
+            "Matmul with pipeline must source its accumulator from the tile pipeline: "
+            "use tile_pipeline.get_accumulator() instead"
+        )
     return_type = BlasAccumulatorType(MM, suggested=suggested)
     opaque_tensor_type = OpaqueTensorType(return_type.layout)
 
@@ -986,6 +1068,18 @@ def ol_blas_partitioner_map_fragment_index(
         return
     if not isinstance(index, types.Integer):
         return
+    if isinstance(partitioner, PipelinedAccumulatorType):
+        map_idx2crd = _declare_accumulator_partitioner_function(
+            partitioner, compile_blas_map_idx2crd_partitioner, *([types.CPointer(types.int32)] * 3)
+        )
+
+        def pipelined_impl(obj, idx):
+            out = cuda.local.array(3, dtype=numpy.int32)
+            out[0] = idx
+            map_idx2crd(get_mathdx_tensor(obj), get_array_ptr(out[0:1]), get_array_ptr(out[1:2]), get_array_ptr(out[2:3]))
+            return (out[1], out[2])
+
+        return pipelined_impl
 
     code, symbol = compile_blas_map_idx2crd_partitioner(partitioner.MM, code_type=get_default_code_type())
 
@@ -1042,6 +1136,17 @@ def ol_blas_partitioner_is_thread_active(
 ):
     if not isinstance(partitioner, BlasPartitionerType):
         return
+    if isinstance(partitioner, PipelinedAccumulatorType):
+        is_thread_active = _declare_accumulator_partitioner_function(
+            partitioner, compile_blas_is_thread_active, types.CPointer(types.int32)
+        )
+
+        def pipelined_impl(partitioner):
+            out = cuda.local.array(1, dtype=numpy.int32)
+            is_thread_active(get_mathdx_tensor(partitioner), get_array_ptr(out))
+            return out[0] != 0
+
+        return pipelined_impl
 
     code, symbol = compile_blas_is_thread_active(partitioner.MM, code_type=get_default_code_type())
     lto = cuda.LTOIR(code.data)
@@ -1061,6 +1166,17 @@ def ol_blas_partitioner_is_predicated(
 ):
     if not isinstance(partitioner, BlasPartitionerType):
         return
+    if isinstance(partitioner, PipelinedAccumulatorType):
+        is_predicated = _declare_accumulator_partitioner_function(
+            partitioner, compile_blas_is_predicated, types.CPointer(types.int32)
+        )
+
+        def pipelined_impl(partitioner):
+            out = cuda.local.array(1, dtype=numpy.int32)
+            is_predicated(get_mathdx_tensor(partitioner), get_array_ptr(out))
+            return out[0] != 0
+
+        return pipelined_impl
 
     code, symbol = compile_blas_is_predicated(partitioner.MM, code_type=get_default_code_type())
     lto = cuda.LTOIR(code.data)
@@ -1083,6 +1199,18 @@ def ol_blas_partition_is_index_in_bounds(
         return
     if not isinstance(index, types.Integer):
         return
+    if isinstance(partitioner, PipelinedAccumulatorType):
+        is_index_in_bounds = _declare_accumulator_partitioner_function(
+            partitioner, compile_blas_is_index_in_bounds, *([types.CPointer(types.int32)] * 2)
+        )
+
+        def pipelined_impl(partitioner, idx):
+            out = cuda.local.array(2, dtype=numpy.int32)
+            out[0] = idx
+            is_index_in_bounds(get_mathdx_tensor(partitioner), get_array_ptr(out[0:1]), get_array_ptr(out[1:2]))
+            return out[1] != 0
+
+        return pipelined_impl
 
     code, symbol = compile_blas_is_index_in_bounds(partitioner.MM, code_type=get_default_code_type())
     lto = cuda.LTOIR(code.data)
@@ -1114,11 +1242,41 @@ def ol_blas_partitioner_partition_and_copy(
     dst_mem = dst.layout.layout.memory_space
     assert src_mem == "r" and dst_mem == "g" or src_mem == "g" and dst_mem == "r"
 
+    if isinstance(partitioner, PipelinedAccumulatorType):
+        return ol_pipelined_accumulator_partition_and_copy(partitioner, src, dst)
+
     alignment = max(partitioner.MM.alignment.c, src.layout.layout.alignment, dst.layout.layout.alignment)
 
     def impl(partitioner: Partitioner, src, dst):
         if partitioner.is_thread_active():
             copy_fragment(src, dst, alignment=alignment)
+
+    return impl
+
+
+def ol_pipelined_accumulator_partition_and_copy(
+    accumulator: PipelinedAccumulatorType,
+    src: OpaqueTensorType,
+    dst: OpaqueTensorType,
+):
+    src_layout, dst_layout = src.layout.layout, dst.layout.layout
+    code, symbol = compile_blas_tile_pipeline_copy(
+        accumulator.tile_pipeline.pipeline, src_layout, dst_layout, code_type=get_default_code_type()
+    )
+    lto = cuda.LTOIR(code.data)
+
+    sig = typing.signature(
+        types.void,
+        MathdxPipelineType(),
+        MathdxOpaqueTensorType(src_layout.dynamic_strides_size, src_layout.dynamic_shape_size),
+        MathdxOpaqueTensorType(dst_layout.dynamic_strides_size, dst_layout.dynamic_shape_size),
+    )
+    cublasdx_copy = declare_cabi_device(symbol, sig, link=lto)
+
+    # cuBLASDx copy_fragment masks inactive threads itself.
+    def impl(accumulator, src, dst):
+        tile_pipeline = _get_accumulator_tile_pipeline(accumulator)
+        cublasdx_copy(get_mathdx_pipeline(tile_pipeline), get_mathdx_tensor(src), get_mathdx_tensor(dst))
 
     return impl
 
@@ -1417,6 +1575,55 @@ def ol_tile_pipeline_destroy(tile_pipeline: TilePipelineType):
 
     def impl(tile_pipeline):
         cublasdx_destroy_pipeline(tile_pipeline)
+
+    return impl
+
+
+@overload_method(TilePipelineType, "get_accumulator", target="cuda", inline="always", strict=False)
+def ol_tile_pipeline_get_accumulator(tile_pipeline: TilePipelineType):
+    if not isinstance(tile_pipeline, TilePipelineType):
+        return
+
+    MM = tile_pipeline.pipeline.device_pipeline.mm
+    acc_layout = PipelinedAccumulatorType(tile_pipeline).layout.layout
+
+    code, symbol = compile_blas_tile_pipeline_accumulator_init(
+        tile_pipeline.pipeline, acc_layout, code_type=get_default_code_type()
+    )
+    lto = cuda.LTOIR(code.data)
+
+    sig = typing.signature(
+        types.void,
+        MathdxPipelineType(),
+        MathdxOpaqueTensorType(acc_layout.dynamic_strides_size, acc_layout.dynamic_shape_size),
+    )
+    cublasdx_init_accumulator = declare_cabi_device(symbol, sig, link=lto)
+
+    alignment = max(acc_layout.alignment, 8)
+
+    def impl(tile_pipeline):
+        buff = cuda.local.array(acc_layout.cosize, dtype=MM.c_value_type, alignment=alignment)
+        acc = _make_pipelined_accumulator(make_tensor(buff, acc_layout), tile_pipeline)
+        cublasdx_init_accumulator(get_mathdx_pipeline(tile_pipeline), get_mathdx_tensor(acc))
+        return acc
+
+    return impl
+
+
+@overload_method(BlasAccumulatorType, "finish_accumulation", target="cuda", jit_options={"forceinline": True}, strict=False)
+def ol_blas_accumulator_finish_accumulation(accumulator: BlasAccumulatorType):
+    if not isinstance(accumulator, BlasAccumulatorType):
+        return
+
+    layout = accumulator.layout.layout
+    code, symbol = compile_blas_accumulator_finish_accumulation(layout, code_type=get_default_code_type())
+    lto = cuda.LTOIR(code.data)
+
+    sig = typing.signature(types.void, MathdxOpaqueTensorType(layout.dynamic_strides_size, layout.dynamic_shape_size))
+    cublasdx_finish_accumulation = declare_cabi_device(symbol, sig, link=lto)
+
+    def impl(accumulator):
+        cublasdx_finish_accumulation(get_mathdx_tensor(accumulator))
 
     return impl
 

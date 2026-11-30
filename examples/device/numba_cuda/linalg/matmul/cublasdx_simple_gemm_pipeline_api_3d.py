@@ -70,7 +70,7 @@ def main():
 
         tile_pipeline = device_pipeline.get_tile(smem, (blockIdx.x, np.int32(0)), (blockIdx.y, np.int32(0)))
 
-        accumulator = MM.suggest_accumulator()
+        accumulator = tile_pipeline.get_accumulator()
         tile_pipeline.execute(accumulator)
 
         for step in range(1, 4):
@@ -78,6 +78,7 @@ def main():
             j = np.int32(step // 2)
             device_pipeline.reset_tile(tile_pipeline, (blockIdx.x, i), (blockIdx.y, j))
             tile_pipeline.execute(accumulator)
+        accumulator.finish_accumulation()
 
         # External epilogue
         if accumulator.is_thread_active():

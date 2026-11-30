@@ -10,13 +10,13 @@ from nvmath_tests.device.helpers import skip_if_pipeline_unsupported
 
 from nvmath._utils import get_nvrtc_version
 
-from ..test_utils import run_sample
+from ..test_utils import run_sample, sample_ids
 
 samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "_bindings", "mathdx")
 sample_files = glob.glob(samples_path + "**/cu*.py", recursive=True)
 
 
-@pytest.mark.parametrize("sample", sample_files)
+@pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestDeviceSamples:
     def test_sample(self, sample):
         filename = os.path.basename(sample)

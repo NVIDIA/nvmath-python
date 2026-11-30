@@ -135,9 +135,14 @@ def run_binding_test(component: str):
             check_import(component)
         else:
             raise ValueError(f"Unsupported component: {component}")
-    except (DynamicLibNotFoundError, FunctionNotFoundError, NotSupportedError) as exc:
-        # Missing optional library symbols are reported, but do not mean the
-        # free-threading declaration for the extension is wrong.
+    except (
+        DynamicLibNotFoundError,
+        FunctionNotFoundError,
+        NotSupportedError,
+        ModuleNotFoundError,
+    ) as exc:
+        # Missing optional library symbols or modules are reported, but do not
+        # mean the free-threading declaration for the extension is wrong.
         print(f"Module {component} not available: {exc}")
     except RuntimeError as exc:
         if not is_nvpl_library_not_available(component, exc):

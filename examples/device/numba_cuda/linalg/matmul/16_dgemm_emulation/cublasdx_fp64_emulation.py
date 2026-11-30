@@ -24,8 +24,8 @@ from pathlib import Path
 
 import numpy as np
 from cuda import coop
-from numba import cuda, float64, int8, int16, int32, int64, types
-from numba.types import Tuple
+from numba import cuda, types
+from numba.types import Tuple, float64, int8, int16, int32, int64
 
 from nvmath.device import Matmul
 from nvmath.device.common import (

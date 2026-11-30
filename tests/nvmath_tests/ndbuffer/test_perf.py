@@ -19,6 +19,7 @@ from .helpers import arange, assert_equal, permuted, zeros
 
 try:
     import cupy as cp
+    from cupy.cuda.runtime import CUDARuntimeError
 except ImportError:
     pytest.skip("cupy is not installed", allow_module_level=True)
 
@@ -27,7 +28,10 @@ except ImportError:
 # too to decrease the amount of variables that impact the performance
 # comment out this line to see performance difference that takes into
 # account different allocation strategies
-cp.cuda.set_allocator(cp.cuda.MemoryAsyncPool().malloc)
+try:
+    cp.cuda.set_allocator(cp.cuda.MemoryAsyncPool().malloc)
+except CUDARuntimeError as exc:
+    pytest.skip(f"CuPy MemoryAsyncPool is not supported: {exc}", allow_module_level=True)
 
 
 def get_l2_size(device_id):

@@ -1,0 +1,6 @@
+---
+release_summary: |
+   A patch release that moves the CUDA 13 device APIs to libmathdx 0.4.2 and 0.5,
+   introduces the ``nvmath.tile`` namespace package, and fixes several bugs in the
+   device APIs. Pipelined cuBLASDx GEMMs must be updated to the new accumulator API;
+   see Breaking Changes below.

@@ -3,6 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import importlib.metadata
+import pkgutil
+
+# nvmath.tile is a PEP 420 namespace package that other distributions install
+# their modules into, so no distribution ships nvmath/tile/__init__.py (see
+# nvmath/tile/README.md). Wheel installs all land in one site-packages/nvmath
+# directory, but editable installs keep separate source trees; extend_path adds
+# every other `nvmath` directory on sys.path so those portions are found as well.
+__path__ = pkgutil.extend_path(__path__, __name__)
 
 
 # Attempt to preload libraries.  Fail silently if preload fails.

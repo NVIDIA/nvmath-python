@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Fixed operations that use the pinned host memory pool failing on Windows with
+    ``CUDA_ERROR_INVALID_VALUE``. The pool type is now chosen from the device attributes:
+    the OS-managed host pool if supported, otherwise a NUMA host pool, otherwise none.
+dependencies:
+  - |
+    The ``mpich`` and ``openmpi`` extras no longer install an MPI implementation on
+    Windows.

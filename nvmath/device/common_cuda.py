@@ -156,13 +156,13 @@ def get_current_device_cc():
     err, prop = cudart.cudaGetDeviceProperties(device)
     CHECK_CUDART(err)
     major, minor = prop.major, prop.minor
-    if (major, minor) > MAX_SUPPORTED_CC:
+    if (major, minor) > (MAX_SUPPORTED_CC.major, MAX_SUPPORTED_CC.minor):
         logging.info(
             "The current device supports compute capability "
             f"{prop.major}.{prop.minor}, but the generated LTO version is "
             f"capped at {MAX_SUPPORTED_CC}."
         )
-        major, minor = MAX_SUPPORTED_CC
+        major, minor = MAX_SUPPORTED_CC.major, MAX_SUPPORTED_CC.minor
     logging.info(f"Using device {device} for default compute capability, found cc = {prop.major}.{prop.minor}")
     arch = ""
     if (major, minor) >= (9, 0):

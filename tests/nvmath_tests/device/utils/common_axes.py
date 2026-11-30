@@ -3,15 +3,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import importlib.util
-from enum import StrEnum
+from enum import Enum
 
 import numpy as np
 import pytest
 
 
-class Compiler(StrEnum):
+# TODO: switch to enum.StrEnum once Python 3.10 support is dropped.
+class Compiler(str, Enum):
     numba_cuda = "numba-cuda"
     numba_cuda_mlir = "numba-cuda-mlir"
+
+    def __str__(self) -> str:
+        return self.value
 
     @property
     def is_available(self) -> bool:

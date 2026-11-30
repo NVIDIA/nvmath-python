@@ -810,7 +810,7 @@ class CholeskySolver(_LinearSolverProperties):
         if fill_mode is None:
             raise ValueError("fill_mode must be provided for CholeskySolver")
 
-        def construct(function):
+        def construct(function, block_dim, batches_per_block, leading_dimensions):
             return Solver(
                 function=function,
                 size=size,
@@ -825,8 +825,10 @@ class CholeskySolver(_LinearSolverProperties):
                 block_dim=block_dim,
             )
 
-        self._factorize = construct("potrf")
-        self._solve = construct("potrs")
+        self._factorize = construct("potrf", block_dim, batches_per_block, leading_dimensions)
+        self._solve = construct(
+            "potrs", self._factorize.block_dim, self._factorize.batches_per_block, self._factorize.leading_dimensions
+        )
 
         super().__init__(self._solve)
 
@@ -1013,7 +1015,7 @@ class LUSolver(_LinearSolverProperties):
         leading_dimensions: Sequence[int] | None = None,
         block_dim: Sequence[int] | Literal["suggested"] | None = None,
     ):
-        def construct(function, transpose_mode):
+        def construct(function, transpose_mode, block_dim, batches_per_block, leading_dimensions):
             return Solver(
                 function=function,
                 size=size,
@@ -1031,9 +1033,19 @@ class LUSolver(_LinearSolverProperties):
         if transpose_mode is None:
             raise ValueError("transpose_mode must be provided for LUSolver")
 
-        self._factorize = construct("getrf_no_pivot", "non_transposed")
+        self._factorize = construct("getrf_no_pivot", "non_transposed", block_dim, batches_per_block, leading_dimensions)
         self._transpose_mode = transpose_mode
-        self._solve = construct("getrs_no_pivot", transpose_mode) if self._factorize.m == self._factorize.n else None
+        self._solve = (
+            construct(
+                "getrs_no_pivot",
+                transpose_mode,
+                self._factorize.block_dim,
+                self._factorize.batches_per_block,
+                self._factorize.leading_dimensions,
+            )
+            if self._factorize.m == self._factorize.n
+            else None
+        )
 
         super().__init__(self._factorize)
 
@@ -1474,7 +1486,7 @@ class LUPivotSolver(_LinearSolverProperties):
         leading_dimensions: Sequence[int] | None = None,
         block_dim: Sequence[int] | Literal["suggested"] | None = None,
     ):
-        def construct(function, transpose_mode):
+        def construct(function, transpose_mode, block_dim, batches_per_block, leading_dimensions):
             return Solver(
                 function=function,
                 size=size,
@@ -1492,8 +1504,18 @@ class LUPivotSolver(_LinearSolverProperties):
         if transpose_mode is None:
             raise ValueError("transpose_mode must be provided for LUPivotSolver")
 
-        self._factorize = construct("getrf_partial_pivot", "non_transposed")
-        self._solve = construct("getrs_partial_pivot", transpose_mode) if self._factorize.m == self._factorize.n else None
+        self._factorize = construct("getrf_partial_pivot", "non_transposed", block_dim, batches_per_block, leading_dimensions)
+        self._solve = (
+            construct(
+                "getrs_partial_pivot",
+                transpose_mode,
+                self._factorize.block_dim,
+                self._factorize.batches_per_block,
+                self._factorize.leading_dimensions,
+            )
+            if self._factorize.m == self._factorize.n
+            else None
+        )
         self._transpose_mode = transpose_mode
 
         super().__init__(self._factorize)

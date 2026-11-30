@@ -73,21 +73,17 @@ def main():
                 output[fft_id, index] = thread_data[i]
                 index += fft.stride
 
-    input = (
-        np.random.uniform(-10, 10, (batch_size, fft_size)) + 1j * np.random.uniform(-10, 10, (batch_size, fft_size))
-    ).astype(np.complex64)
-    output = np.ones((batch_size, fft_size), dtype=np.complex64)
-    input_d = cupy.array(input)
-    output_d = cupy.array(output)
+    # Generate the batch on the device: (real, imag) float32 pairs viewed as complex64.
+    input_d = cupy.random.uniform(-10, 10, (batch_size, 2 * fft_size), dtype=np.float32).view(np.complex64)
+    output_d = cupy.ones_like(input_d)
 
     cupy_ms = time_cupy(lambda input: cupy.fft.ifft(cupy.fft.fft(input, axis=-1), axis=-1), ncycles, input_d)
 
     numba_ms = time_numba(f, grid_dim, fft.block_dim, fft.shared_memory_size, ncycles, input_d, output_d)
 
-    output_test = cupy.asnumpy(output_d)
-    output_ref = np.fft.ifft(np.fft.fft(input, axis=-1), axis=-1)
+    output_ref = cupy.fft.ifft(cupy.fft.fft(input_d, axis=-1), axis=-1)
 
-    error = np.linalg.norm(output_test - output_ref) / np.linalg.norm(output_ref)
+    error = float(cupy.linalg.norm(output_d - output_ref) / cupy.linalg.norm(output_ref))
     assert error < 1e-5
 
     print(f"Time per convolution:\ncupy {cupy_ms} ms\nNumba {numba_ms} ms")

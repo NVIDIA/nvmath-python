@@ -16,7 +16,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nvmath-python"
-version = "1.0.0"
+version = "1.0.1"
 dynamic = [
     "readme",
 ]
@@ -76,6 +76,22 @@ include = ["nvmath", "nvmath.*"]
 [tool.setuptools.dynamic]
 readme = { file = ["DESCRIPTION.rst"], content-type = "text/x-rst" }
 
+# Default `pip install -e .` to setuptools' "compat" editable mode: the project
+# root goes on sys.path as a plain .pth entry. For this flat layout setuptools
+# would otherwise pick its import-hook mode, which breaks nvmath.tile, a PEP 420
+# namespace package other distributions install into (see nvmath/tile/README.md):
+# the hook runs only after the regular sys.path scan, so as soon as any other
+# `nvmath/` portion is on sys.path (another wheel's files in site-packages, or
+# another editable checkout) Python builds a namespace from that portion and never
+# runs nvmath/__init__.py. Static type checkers cannot see the hook either.
+# A per-install `--config-settings editable_mode=<mode>` still overrides this.
+#
+# setuptools flags [tool.distutils] as experimental (one warning per build). The
+# alternative that needs no setting at all is a src layout (src/nvmath/): then
+# setuptools' default editable mode is already a static .pth pointing at src/.
+[tool.distutils.editable_wheel]
+mode = "compat"
+
 [project.optional-dependencies]
 cpu = [
     # what on Linux gives platform.machine() == x86_64, on Windows becomes AMD64
@@ -120,15 +136,20 @@ numba = [
     "numba",
     "numba-cuda >=0.28.1, <1",
     "numba-cuda-mlir >=0.4.1, <1; python_version >= '3.11'",
+    # numba-cuda <=0.30.4 overloads np.row_stack at import time, which numpy 2.5
+    # removed. numba <=0.66 capped numpy for us; numba 0.67 raised it to <2.6.
+    "numpy <2.5",
 ]
 sysctk12-dx = [
     "nvmath-python[sysctk12]",
     "nvmath-python[numba]",
+    # 0.3.1 is the last libmathdx release built against CUDA 12
+    "nvidia-libmathdx-cu12 >=0.3.1.9,<0.3.2",
 ]
 cu12-dx = [
     "nvmath-python[cu12]",
-    "nvmath-python[numba]",
-    "nvidia-libmathdx-cu12 >=0.3.1,<0.4.0,!=0.3.1.8",
+    # numba and the libmathdx version pin come from sysctk12-dx
+    "nvmath-python[sysctk12-dx]",
     # Extra restrictions:
     # Earlier versions have missing header files
     "nvidia-cuda-cccl-cu12 > 12.4.127",
@@ -152,11 +173,19 @@ cu12-distributed = [
 sysctk13-dx = [
     "nvmath-python[sysctk13]",
     "nvmath-python[numba]",
+    "nvidia-libmathdx-cu13[sysctk13] >=0.4.2,<0.6",
+    # The sysctk13-tile extra adds cuTile for nvmath.tile, without CTK wheels.
+    # cuTile >=1.8 requires Python >=3.11.
+    "nvidia-libmathdx-cu13[sysctk13-tile]; python_version >= '3.11'",
 ]
 cu13-dx = [
     "nvmath-python[cu13]",
-    "nvmath-python[numba]",
-    "nvidia-libmathdx-cu13 >=0.3.1,<0.4.0,!=0.3.1.8",
+    # numba and the libmathdx version pin come from sysctk13-dx
+    "nvmath-python[sysctk13-dx]",
+    "nvidia-libmathdx-cu13[cu13]",
+    # The cu13-tile extra (a superset of sysctk13-tile) adds cuTile and the CTK
+    # 13.5 tileiras wheels for nvmath.tile. cuTile >=1.8 requires Python >=3.11.
+    "nvidia-libmathdx-cu13[cu13-tile]; python_version >= '3.11'",
     "cuda-toolkit[cccl,nvrtc]==13.*",
 ]
 sysctk13-distributed = [
@@ -232,7 +261,7 @@ build-wheel = [
 ]
 mpich = [
     "mpi4py",
-    "mpich",
+    "mpich >=3; platform_system!='Windows'",
 ]
 notebooks-cu129 = [
     "jupyter",
@@ -242,7 +271,7 @@ notebooks-cu129 = [
 ]
 openmpi = [
     "mpi4py",
-    "openmpi",
+    "openmpi >=4; platform_system!='Windows'",
 ]
 cupy-cu12 = [
     "cupy-cuda12x >= 12.1",
@@ -291,7 +320,11 @@ tests-dx-cu13 = [
 ]
 tests-dx-dev-cu13 = [
     { include-group = 'tests-dx-cu13' },
-    "nvidia-libmathdx-cu13 >= 0.3.2.dev0, <= 0.3.3.dev515"
+    "nvidia-libmathdx-cu13 >= 0.5.0.dev0"
+]
+tests-dx-dev-sysctk13 = [
+    { include-group = 'tests-dx-sysctk13' },
+    "nvidia-libmathdx-cu13 >= 0.5.0.dev0"
 ]
 torch-cu121 = [
     "torch ==2.1.*; platform_machine != 'aarch64'",
@@ -560,6 +593,20 @@ ignore_missing_imports = true
 module = ["numba_cuda_mlir.*"]
 ignore_missing_imports = true
 
+# nvmath.tile is a namespace that other distributions (libmathdx) populate; nvmath-python
+# ships no code there (see nvmath/tile/README.md), so mypy should neither require nor
+# analyze it.
+[[tool.mypy.overrides]]
+module = ["nvmath.tile", "nvmath.tile.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
+
+# TODO: Remove once numba-cuda type stubs are stable
+[[tool.mypy.overrides]]
+module = ["numba.cuda.*", "numba.core.*", "numba.extending", "numba.types"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+ignore_missing_imports = true
 
 [tool.ruff.lint.per-file-ignores]
 # @cuda.jit kernels defined in loops intentionally capture loop variables as

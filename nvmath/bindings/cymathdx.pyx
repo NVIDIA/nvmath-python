@@ -1,4 +1,4 @@
-# This code was automatically generated across versions from 0.3.1 to 0.3.2, generator version 0.3.1.dev1418+g63712a33a.d20260318. Do not modify it directly.
+# This code was automatically generated across versions from 0.3.1 to 0.4.2. Do not modify it directly.
 
 from ._internal cimport mathdx as _mathdx
 
@@ -431,5 +431,25 @@ cdef commondxStatusType commondxGetCodePTX(commondxCode code, size_t size, void*
     return _mathdx._commondxGetCodePTX(code, size, out)
 
 
-cdef commondxStatusType cusolverdxGetTraitCommondxDataTypes(cusolverdxDescriptor handle, cusolverdxTraitType trait, size_t count, commondxValueType* array) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
-    return _mathdx._cusolverdxGetTraitCommondxDataTypes(handle, trait, count, array)
+cdef commondxStatusType cublasdxGetUniversalFATBINSize(cublasdxDescriptor handle, size_t* fatbin_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._cublasdxGetUniversalFATBINSize(handle, fatbin_size)
+
+
+cdef commondxStatusType cublasdxGetUniversalFATBIN(cublasdxDescriptor handle, size_t fatbin_size, void* fatbin) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._cublasdxGetUniversalFATBIN(handle, fatbin_size, fatbin)
+
+
+cdef commondxStatusType cublasdxFinalizeCodes(commondxCode code, size_t count, const cublasdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._cublasdxFinalizeCodes(code, count, handles)
+
+
+cdef commondxStatusType cufftdxFinalizeCodes(commondxCode code, size_t count, const cufftdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._cufftdxFinalizeCodes(code, count, handles)
+
+
+cdef commondxStatusType cusolverdxFinalizeCodes(commondxCode code, size_t count, const cusolverdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._cusolverdxFinalizeCodes(code, count, handles)
+
+
+cdef commondxStatusType curanddxFinalizeCodes(commondxCode code, size_t count, const curanddxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._curanddxFinalizeCodes(code, count, handles)

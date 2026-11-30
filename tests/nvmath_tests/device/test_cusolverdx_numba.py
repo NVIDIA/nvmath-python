@@ -195,6 +195,8 @@ def test_func_potrf(compiler, api, storage, precision, arrangement, data_type, f
         block_dim=block_dim,
     )
     assert solver._factorize.block_dim == solver._solve.block_dim
+    assert solver._factorize.batches_per_block == solver._solve.batches_per_block
+    assert solver._factorize.leading_dimensions == solver._solve.leading_dimensions
 
     n_a = solver.a_size()
 
@@ -277,6 +279,8 @@ def test_func_potrs(compiler, api, storage, precision, arrangement, data_type, f
         block_dim=block_dim,
     )
     assert solver._factorize.block_dim == solver._solve.block_dim
+    assert solver._factorize.batches_per_block == solver._solve.batches_per_block
+    assert solver._factorize.leading_dimensions == solver._solve.leading_dimensions
 
     n_a = solver.a_size()
     n_b = solver.b_size()
@@ -425,6 +429,10 @@ def test_lu_solver_factorize(compiler, api, storage, precision, arrangement, dat
         transpose_mode="non_transposed",
         block_dim=block_dim,
     )
+    if solver._solve is not None:
+        assert solver._factorize.block_dim == solver._solve.block_dim
+        assert solver._factorize.batches_per_block == solver._solve.batches_per_block
+        assert solver._factorize.leading_dimensions == solver._solve.leading_dimensions
     n_a = solver.a_size()
 
     a = prepare_random_matrix(
@@ -521,6 +529,8 @@ def test_lu_solver(compiler, api, storage, precision, arrangement, data_type, tr
         block_dim=block_dim,
     )
     assert solver._factorize.block_dim == solver._solve.block_dim
+    assert solver._factorize.batches_per_block == solver._solve.batches_per_block
+    assert solver._factorize.leading_dimensions == solver._solve.leading_dimensions
 
     n_a = solver.a_size()
     n_b = solver.b_size()
@@ -878,6 +888,10 @@ def test_lu_pivot_solver_factorize(compiler, api, storage, precision, arrangemen
         transpose_mode="non_transposed",
         block_dim=block_dim,
     )
+    if solver._solve is not None:
+        assert solver._factorize.block_dim == solver._solve.block_dim
+        assert solver._factorize.batches_per_block == solver._solve.batches_per_block
+        assert solver._factorize.leading_dimensions == solver._solve.leading_dimensions
     n_a = solver.a_size()
 
     a = prepare_random_matrix(
@@ -975,6 +989,8 @@ def test_lu_pivot_solver(compiler, api, storage, precision, arrangement, data_ty
         block_dim=block_dim,
     )
     assert solver._factorize.block_dim == solver._solve.block_dim
+    assert solver._factorize.batches_per_block == solver._solve.batches_per_block
+    assert solver._factorize.leading_dimensions == solver._solve.leading_dimensions
 
     assert solver.m == solver.n
     n_a = solver.a_size()

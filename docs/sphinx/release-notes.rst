@@ -1,6 +1,159 @@
 nvmath-python Release Notes
 ***************************
 
+.. _Release Notes_v1.0.1:
+
+nvmath-python v1.0.1
+====================
+
+.. _Release Notes_v1.0.1_Release Summary:
+
+Release Summary
+---------------
+
+.. releasenotes/notes/release-summary-1-0-1-d5869179b15c1f51.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+A patch release that moves the CUDA 13 device APIs to libmathdx 0.4.2 and 0.5,
+introduces the ``nvmath.tile`` namespace package, and fixes several bugs in the
+device APIs. Pipelined cuBLASDx GEMMs must be updated to the new accumulator API;
+see Breaking Changes below.
+
+
+.. _Release Notes_v1.0.1_New Features:
+
+New Features
+------------
+
+.. releasenotes/notes/cublasdx-pipeline-accumulator-4b8e1d2a9c6f3e57.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Added :meth:`nvmath.device.TilePipeline.get_accumulator` and
+  :meth:`nvmath.device.Accumulator.finish_accumulation` for pipelined cuBLASDx GEMMs.
+
+.. releasenotes/notes/libmathdx-0-5-7c3e9a1f5b2d8e46.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Added support for libmathdx 0.4.2 and 0.5 with CUDA 13.
+
+.. releasenotes/notes/nvmath-tile-namespace-06365de659794de7.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- ``nvmath.tile`` is now a namespace package that other distributions, such as
+  libmathdx, can install modules into. nvmath-python itself ships no modules there.
+  See `MathDx Tile`_.
+
+
+.. _Release Notes_v1.0.1_Bugs Fixed:
+
+Bugs Fixed
+----------
+
+.. releasenotes/notes/1528-layout-stride-abs-32-bit-truncation-3f7c2a5e91b46d08.yaml @ b'394464534787052d9821562fdd2c81196005771b'
+
+- Fixed the handling of very large tensor strides on Windows, which could make a matrix
+  multiplication with ``inplace=True`` reject a valid C operand.
+
+.. releasenotes/notes/cufftdx-convolution-performance-host-memory-cda407bfc59c15a1.yaml @ b'796805b8438da228cce4f6915c634f20ad700a2c'
+
+- Reduced the host memory used by the ``cufftdx_convolution_performance.py`` device
+  examples (``numba_cuda`` and ``numba_cuda_mlir``) from about 11 GB to about 2 GB. The
+  examples now generate the input and compute the reference result on the GPU with CuPy
+  instead of with NumPy on the host.
+
+.. releasenotes/notes/cusolverdx-composed-block-dim-cff681da631b4332.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Fixed :class:`nvmath.device.CholeskySolver`, :class:`nvmath.device.LUSolver`, and
+  :class:`nvmath.device.LUPivotSolver` choosing the block dimension, batches per block,
+  and leading dimensions of the solve step independently of the factorization step.
+  The solve step now reuses the values of the factorization, so the two steps no longer
+  disagree when ``block_dim="suggested"`` or ``block_dim`` is not set.
+
+.. releasenotes/notes/device-cc-newer-gpu-fa6c68fda5fd5a85.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Fixed the device APIs raising ``ValueError: too many values to unpack`` when detecting
+  the compute capability of a GPU newer than compute capability 12.1, for example when
+  ``sm`` or ``code_type`` is not given, or in :func:`nvmath.device.current_device_lto`
+  and :func:`nvmath.device.current_device_sm`. The detected compute capability is now
+  capped at 12.1, the highest one the device APIs generate code for.
+
+.. releasenotes/notes/device-import-no-driver-aa38e121af052acc.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Fixed :mod:`nvmath.device` failing to import on a machine without a CUDA driver when
+  ``numba-cuda-mlir`` is installed. The ``numba-cuda-mlir`` integration is now enabled
+  only if ``numba_cuda_mlir.cuda`` imports successfully.
+
+.. releasenotes/notes/windows-fixes-009cd57485d99ee8.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Fixed operations that use the pinned host memory pool failing on Windows with
+  ``CUDA_ERROR_INVALID_VALUE``. The pool type is now chosen from the device attributes:
+  the OS-managed host pool if supported, otherwise a NUMA host pool, otherwise none.
+
+
+.. _Release Notes_v1.0.1_Breaking Changes:
+
+Breaking Changes
+----------------
+
+.. releasenotes/notes/cublasdx-pipeline-accumulator-4b8e1d2a9c6f3e57.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Pipelined :class:`nvmath.device.Matmul` (``with_pipeline=True``) must now obtain its
+  accumulator with ``tile_pipeline.get_accumulator()`` instead of
+  ``MM.suggest_accumulator()``, and must call ``accumulator.finish_accumulation()``
+  after the last ``tile_pipeline.execute(accumulator)`` and before reading the results.
+  Call ``finish_accumulation()`` with the same threads as ``execute()``, not inside
+  ``if accumulator.is_thread_active():``. The tile pipeline must stay alive until the
+  epilogue copies are done.
+
+
+.. _Release Notes_v1.0.1_Dependency Changes:
+
+Dependency Changes
+------------------
+
+.. releasenotes/notes/1559-75f30724927f0008.yaml @ b'48c7ea9aa06b75285aadac1537cbb7b0d6ff86a5'
+
+- The ``numba`` extra, and the ``cu12-dx``, ``cu13-dx``, ``sysctk12-dx`` and
+  ``sysctk13-dx`` extras that include it, now require ``numpy <2.5``. ``numba-cuda``
+  releases up to and including 0.30.4 register an overload for ``numpy.row_stack`` at
+  import time, and numpy 2.5 removed that alias, which made ``nvmath.device`` fail to
+  import.
+
+.. releasenotes/notes/libmathdx-0-5-7c3e9a1f5b2d8e46.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- The ``cu13-dx`` and ``sysctk13-dx`` extras now require libmathdx >=0.4.2,<0.6
+  (previously >=0.3.1,<0.4.0). The ``cu12-dx`` and ``sysctk12-dx`` extras require
+  libmathdx >=0.3.1.9,<0.3.2, the last libmathdx release built against CUDA 12.
+
+.. releasenotes/notes/libmathdx-0-5-7c3e9a1f5b2d8e46.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- A system-installed libmathdx (``MATHDX_HOME``) is no longer supported. libmathdx must
+  be installed from the ``nvidia-libmathdx-cu12`` or ``nvidia-libmathdx-cu13`` wheel,
+  which the ``sysctk12-dx`` and ``sysctk13-dx`` extras now pull in as well.
+
+.. releasenotes/notes/windows-fixes-009cd57485d99ee8.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- The ``mpich`` and ``openmpi`` extras no longer install an MPI implementation on
+  Windows.
+
+
+.. _Release Notes_v1.0.1_Known Issues:
+
+Known Issues
+------------
+
+.. releasenotes/notes/cufftdx-suggested-launch-bounds-3530024c1f358256.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- Kernels using :class:`nvmath.device.FFT` should declare launch bounds when they push
+  GPU resources to the limit, otherwise they may fail to launch with
+  ``CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES``. ``FFT.max_threads_per_block`` is not available
+  yet; as a workaround, compute
+  ``max_threads_per_block = FFT.block_dim.x * FFT.block_dim.y * FFT.block_dim.z`` and
+  pass it as ``@cuda.jit(launch_bounds=(max_threads_per_block, 1))``.
+
+.. releasenotes/notes/numba-cuda-mlir-ctk-13-5-8c848e82b055a3a4.yaml @ b'ecf1dafcfb9eeadab539ffd740c9a40c0bf7faef'
+
+- ``numba-cuda-mlir`` older than 0.5.2 generates code for compute capability 10.0 and
+  newer that NVVM from CUDA 13.5 rejects. Use ``numba-cuda-mlir`` 0.5.2 or newer with
+  CUDA 13.5.
+
+
 .. _Release Notes_v1.0.0:
 
 nvmath-python v1.0.0

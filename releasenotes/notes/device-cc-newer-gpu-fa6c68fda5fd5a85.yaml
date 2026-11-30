@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Fixed the device APIs raising ``ValueError: too many values to unpack`` when detecting
+    the compute capability of a GPU newer than compute capability 12.1, for example when
+    ``sm`` or ``code_type`` is not given, or in :func:`nvmath.device.current_device_lto`
+    and :func:`nvmath.device.current_device_sm`. The detected compute capability is now
+    capped at 12.1, the highest one the device APIs generate code for.

@@ -1,0 +1,13 @@
+---
+features:
+  - |
+    Added support for libmathdx 0.4.2 and 0.5 with CUDA 13.
+dependencies:
+  - |
+    The ``cu13-dx`` and ``sysctk13-dx`` extras now require libmathdx >=0.4.2,<0.6
+    (previously >=0.3.1,<0.4.0). The ``cu12-dx`` and ``sysctk12-dx`` extras require
+    libmathdx >=0.3.1.9,<0.3.2, the last libmathdx release built against CUDA 12.
+  - |
+    A system-installed libmathdx (``MATHDX_HOME``) is no longer supported. libmathdx must
+    be installed from the ``nvidia-libmathdx-cu12`` or ``nvidia-libmathdx-cu13`` wheel,
+    which the ``sysctk12-dx`` and ``sysctk13-dx`` extras now pull in as well.

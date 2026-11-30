@@ -1,6 +1,13 @@
-# This code was automatically generated across versions from 0.3.1 to 0.3.2, generator version 0.3.1.dev1418+g63712a33a.d20260318. Do not modify it directly.
+# This code was automatically generated across versions from 0.3.1 to 0.4.2. Do not modify it directly.
+
+
+
+# <<<< PREAMBLE CONTENT >>>>
 
 from libc.stdint cimport intptr_t
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from .cymathdx cimport *
 
@@ -67,7 +74,18 @@ ctypedef curanddxGenerator _CuranddxGenerator
 ctypedef curanddxOperatorType _CuranddxOperatorType
 ctypedef curanddxDeviceFunctionType _CuranddxDeviceFunctionType
 ctypedef curanddxTraitType _CuranddxTraitType
+ctypedef commondxFunctionAbi _CommondxFunctionAbi
 ctypedef commondxCodeType _CommondxCodeType
+ctypedef cublasdxFillMode _CublasdxFillMode
+ctypedef cublasdxSide _CublasdxSide
+ctypedef cublasdxDiag _CublasdxDiag
+ctypedef cublasdxStaticBlockDim _CublasdxStaticBlockDim
+ctypedef cublasdxInputStreaming _CublasdxInputStreaming
+ctypedef cublasdxWithPipeline _CublasdxWithPipeline
+ctypedef cufftdxDeviceFunctionType _CufftdxDeviceFunctionType
+ctypedef cufftdxThreadLinearization _CufftdxThreadLinearization
+ctypedef cufftdxTransposition _CufftdxTransposition
+ctypedef cufftdxThreadLayout _CufftdxThreadLayout
 ctypedef cusolverdxJob _CusolverdxJob
 
 
@@ -179,4 +197,9 @@ cpdef str curanddx_normal_method_to_str(int normal_method)
 cpdef str curanddx_trait_type_to_str(int trait)
 cpdef size_t commondx_get_code_ptx_size(long long int code) except? 0
 cpdef commondx_get_code_ptx(long long int code, size_t size, out)
-cpdef cusolverdx_get_trait_commondx_data_types(long long int handle, int trait, size_t count, array)
+cpdef size_t cublasdx_get_universal_fatbin_size(long long int handle) except? 0
+cpdef cublasdx_get_universal_fatbin(long long int handle, size_t fatbin_size, fatbin)
+cpdef cublasdx_finalize_codes(long long int code, size_t count, handles)
+cpdef cufftdx_finalize_codes(long long int code, size_t count, handles)
+cpdef cusolverdx_finalize_codes(long long int code, size_t count, handles)
+cpdef curanddx_finalize_codes(long long int code, size_t count, handles)

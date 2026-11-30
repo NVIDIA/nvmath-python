@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    Added :meth:`nvmath.device.TilePipeline.get_accumulator` and
+    :meth:`nvmath.device.Accumulator.finish_accumulation` for pipelined cuBLASDx GEMMs.
+api:
+  - |
+    Pipelined :class:`nvmath.device.Matmul` (``with_pipeline=True``) must now obtain its
+    accumulator with ``tile_pipeline.get_accumulator()`` instead of
+    ``MM.suggest_accumulator()``, and must call ``accumulator.finish_accumulation()``
+    after the last ``tile_pipeline.execute(accumulator)`` and before reading the results.
+    Call ``finish_accumulation()`` with the same threads as ``execute()``, not inside
+    ``if accumulator.is_thread_active():``. The tile pipeline must stay alive until the
+    epilogue copies are done.

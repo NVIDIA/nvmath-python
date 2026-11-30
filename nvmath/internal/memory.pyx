@@ -6,7 +6,6 @@ cimport cython
 from libc.stdint cimport int64_t, intptr_t, uint64_t
 from ._bindings cimport (
     free_memory_pool_reserved_memory as _free_memory_pool_reserved_memory,
-    get_runtime_version,
     get_driver_version,
     set_memory_pool_access,
     set_memory_pool_release_threshold,
@@ -21,17 +20,31 @@ import logging
 import warnings
 
 from cuda.core import system, Device, LegacyPinnedMemoryResource
-
-_is_pinned_memory_pool_supported = None
 from cuda.core import PinnedMemoryResource, PinnedMemoryResourceOptions
 
 
 from nvmath.internal._device_utils import get_device
 
 
+# The kinds of host memory pool a device may support. The OS-managed pool
+# (CU_MEM_LOCATION_TYPE_HOST) is preferred, but it only exists from CUDA 13.0.
+# NUMA host pools (CU_MEM_LOCATION_TYPE_HOST_NUMA) were added in CUDA 12.6 (see
+# cuMemPoolCreate docs), but the device attribute reporting NUMA support first appears
+# in CUDA 12.9. Rather than using a try/catch to check for NUMA support, we ask users
+# to upgrade to the CUDA 12.9 driver.
+cdef enum PoolKind:
+    _POOL_KIND_NONE
+    _POOL_KIND_HOST
+    _POOL_KIND_NUMA
+
+
+# Distinguishes "not yet queried" from "queried, no pool available" (None).
+cdef object _UNINITIALIZED = object()
+
 _thread_local = threading.local()
 _pinned_pool_lock = threading.Lock()
 _pinned_memory_pools = []
+_pinned_pool_disabled: bool | None = None
 
 
 cdef inline _get_local_mrs():
@@ -47,51 +60,135 @@ cdef inline _get_local_mrs():
         return mrs
 
 
-cdef bint is_pinned_memory_pool_supported() except? -1:
-    global _is_pinned_memory_pool_supported
-    if _is_pinned_memory_pool_supported is not None:
-        return _is_pinned_memory_pool_supported
+cdef bint _is_pinned_memory_pool_disabled() except? -1:
+    """
+    Whether the user opted out of pinned memory pools with the
+    NVMATH_DISABLE_PINNED_MEMORY_POOL environment variable.
+    """
+    global _pinned_pool_disabled
+    if _pinned_pool_disabled is not None:
+        return _pinned_pool_disabled
     cdef str env_flag = os.environ.get('NVMATH_DISABLE_PINNED_MEMORY_POOL')
-    if env_flag and env_flag.lower()[:1] not in ['0', 'f']:
-        _is_pinned_memory_pool_supported = False
+    _pinned_pool_disabled = bool(env_flag) and env_flag.lower()[:1] not in ['0', 'f']
+    if _pinned_pool_disabled:
         warnings.warn(
             "Pinned memory pool was disabled with the "
             "NVMATH_DISABLE_PINNED_MEMORY_POOL environment variable. "
             "Memory transfers between host and device may unnecessarily block."
         )
-        return False
-    _is_pinned_memory_pool_supported = (
-        get_runtime_version() >= 12060
-        and get_driver_version() >= 12060
-    )
-    if not _is_pinned_memory_pool_supported:
-        warnings.warn(
-            "Pinned memory pool support is not available. "
-            "Memory transfers between host and device may unnecessarily block. "
-            "Please upgrade the CUDA driver and runtime to at least 12.6."
-        )
-    return _is_pinned_memory_pool_supported
+    return _pinned_pool_disabled
 
 
-cdef object _get_pinned_async_memory_resource(int device_id):
+cdef tuple _query_pinned_memory_pool_spec(int device_id):
     """
-    We create separate private pinned memory resource pools per device,
-    reused across threads.
+    Ask the device which kind of host memory pool it supports, returning the
+    kind together with the NUMA node to place it on (-1 when not applicable),
+    and warning when it supports none. The warning names the specific cause -
+    an old driver, an old cuda-bindings, or a genuinely incapable device -
+    because only the first two are worth telling the user to upgrade over.
+    """
+    cdef int driver_version = get_driver_version()
+    cdef object props
+    cdef object host_supported
+    cdef object numa_supported
+    cdef object numa_id
+
+    if driver_version < 12090:
+        warnings.warn(
+            "Host memory pools require a CUDA 12.9 driver (r575) or newer, but this "
+            f"system reports {driver_version // 1000}.{driver_version % 1000 // 10}. "
+            "Memory transfers between host and device may unnecessarily block. "
+            "Please upgrade the CUDA driver."
+        )
+        return (_POOL_KIND_NONE, -1)
+
+    props = get_device(device_id).properties
+    host_supported = getattr(props, "host_memory_pools_supported", None)
+    numa_supported = getattr(props, "host_numa_memory_pools_supported", None)
+
+    if host_supported:
+        logging.getLogger().debug("Using an OS-managed host memory pool for device %d.", device_id)
+        return (_POOL_KIND_HOST, -1)
+
+    if numa_supported:
+        numa_id = getattr(props, "host_numa_id", None)
+        if numa_id is not None and numa_id >= 0:
+            logging.getLogger().debug(
+                "Using a NUMA host memory pool (node %d) for device %d; "
+                "the OS-managed host memory pool is unsupported.",
+                numa_id,
+                device_id,
+            )
+            return (_POOL_KIND_NUMA, numa_id)
+        warnings.warn(
+            f"Device {device_id} supports only NUMA host memory pools, but the system "
+            f"reports no host NUMA node for it (host_numa_id = {numa_id}). "
+            "Memory transfers between host and device may unnecessarily block."
+        )
+    elif numa_supported is None:
+        # The driver is new enough to report the attribute, so failing to read it
+        # means the installed cuda-bindings predates it.
+        warnings.warn(
+            f"Could not query host memory pool support on device {device_id}: the "
+            "installed cuda-bindings package is too old to report it. Memory transfers "
+            "between host and device may unnecessarily block. Please upgrade "
+            "cuda-bindings to a CUDA 12.9 (r575) or newer release."
+        )
+    else:
+        warnings.warn(
+            f"Device {device_id} does not support host memory pools. "
+            "Memory transfers between host and device may unnecessarily block."
+        )
+    return (_POOL_KIND_NONE, -1)
+
+
+cdef object _init_pinned_async_memory_resource(int device_id):
+    """
+    Query the device and create its private pinned memory resource, caching the
+    outcome in _pinned_memory_pools: the resource itself, or None when no pool
+    is available. Runs at most once per device; every later call is served by
+    the lock-free fast path in get_pinned_async_memory_resource.
     """
     cdef object mr
-    cdef object current_device = Device()
-    cdef object new_device = Device(device_id)
+    cdef PoolKind kind
+    cdef int numa_id
+
     with _pinned_pool_lock:
+        if len(_pinned_memory_pools) == 0:
+            _pinned_memory_pools.extend([_UNINITIALIZED] * system.get_num_devices())
+
+        # Another thread may have initialized this device while we waited for the lock
+        mr = _pinned_memory_pools[device_id]
+        if mr is not _UNINITIALIZED:
+            return mr
+
+        if _is_pinned_memory_pool_disabled():
+            # The environment variable applies to the whole process, so set
+            # every device at once instead of making each one repeat this query.
+            _pinned_memory_pools[:] = [None] * len(_pinned_memory_pools)
+            return None
+
+        kind, numa_id = _query_pinned_memory_pool_spec(device_id)
+        if kind == _POOL_KIND_NONE:
+            _pinned_memory_pools[device_id] = None
+            return None
+
+        if kind == _POOL_KIND_NUMA:
+            try:
+                options = PinnedMemoryResourceOptions(numa_id=numa_id)
+            except TypeError:
+                # cuda.core versions without the numa_id option already place
+                # the pinned pool on the device's host NUMA node.
+                options = PinnedMemoryResourceOptions()
+        else:
+            options = PinnedMemoryResourceOptions()
+
+        current_device = Device()
+        new_device = Device(device_id)
         try:
             new_device.set_current()
-            if len(_pinned_memory_pools) == 0:
-                _pinned_memory_pools.extend([None] * system.get_num_devices())
-            mr = _pinned_memory_pools[device_id]
-            if mr is not None:
-                return mr
-
-            # pass dummy empty options to force creation of a new memory resource
-            mr = PinnedMemoryResource(options=PinnedMemoryResourceOptions())
+            # pass options (rather than None) to force creation of a new memory resource
+            mr = PinnedMemoryResource(options=options)
             # Neither cuda async memory pools nor the cuda.core wrappers
             # by default ensure that the memory is visible to devices.
             # We need to manually set it, otherwise:
@@ -119,19 +216,21 @@ cpdef object get_pinned_async_memory_resource(int device_id):
         across devices, threads, or packages).
 
     .. note::
-        The function may return None if pinned mem pool is not supported
-        or if the environment variable NVMATH_DISABLE_PINNED_MEMORY_POOL is set.
-        Pinned memory pool support was added in CUDA 12.6 and requires cuda.core >= 0.5.0.
+        The function returns None if the device does not support host memory
+        pools or if the environment variable NVMATH_DISABLE_PINNED_MEMORY_POOL
+        is set. Callers that can use non-stream-ordered pinned memory should
+        fall back to :func:`get_legacy_pinned_memory_resource`.
 
     """
     cdef object mr
     try:
         mr = _pinned_memory_pools[device_id]
     except IndexError:
-        mr = None
-    if mr is not None or not is_pinned_memory_pool_supported():
+        mr = _UNINITIALIZED
+    if mr is not _UNINITIALIZED:
+        # A memory resource, or None when the device has no usable pool.
         return mr
-    return _get_pinned_async_memory_resource(device_id)
+    return _init_pinned_async_memory_resource(device_id)
 
 
 cpdef object get_legacy_pinned_memory_resource(int device_id):
@@ -292,9 +391,12 @@ cpdef free_reserved_memory(bint sync = True):
     packages, so this call may affect other packages'.
     """
     for device_id, mr in enumerate(_get_local_mrs()):
-        if mr is not None:
-            # the driver seems to be very conservative in identifying
-            # unused memory, doing a full device sync helps
-            if sync:
-                get_device(device_id).sync()
-            _free_memory_pool_reserved_memory(mr.handle)
+        # cuda.core.LegacyPinnedMemoryResource has no handle
+        handle = getattr(mr, "handle", None) if mr is not None else None
+        if handle is None:
+            continue
+        # the driver seems to be very conservative in identifying
+        # unused memory, doing a full device sync helps
+        if sync:
+            get_device(device_id).sync()
+        _free_memory_pool_reserved_memory(handle)
