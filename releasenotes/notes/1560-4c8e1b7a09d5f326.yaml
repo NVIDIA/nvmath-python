@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Fixed an issue with redundant handlers in an internal logger used in
+    :class:`nvmath.fft.FFT`. A ``logging.NullHandler`` was appended to the
+    logger each time an operation that involved checking the operand layout
+    without an explicit logger was called, such as :meth:`nvmath.fft.FFT.create_key`,
+    :meth:`nvmath.fft.FFT.create_key_from_metadata`,
+    :meth:`nvmath.fft.FFT.reset_operand`, etc. These handlers persisted for the
+    lifetime of the process and made each such call progressively slower.

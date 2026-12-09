@@ -15,6 +15,7 @@ that is compatible with the BLAS API.
 from __future__ import annotations
 
 import itertools
+import logging
 import typing
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -201,7 +202,8 @@ class BLASMatrixTraits:
             is_transpose=not self.is_transpose,
             is_lower=not self.is_lower,
         )
-        logger.debug("The matrix was transposed and reordered from %s to %s.", self.order.name, new.order.name)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("The matrix was transposed and reordered from %s to %s.", self.order.name, new.order.name)
         return new
 
     def flip_transpose_flag(self, logger: LoggerLike) -> BLASMatrixTraits:
@@ -214,7 +216,8 @@ class BLASMatrixTraits:
             is_transpose=not self.is_transpose,
             is_lower=self.is_lower,
         )
-        logger.debug("The matrix was transposed.")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("The matrix was transposed.")
         return new
 
     def promote_left(self, logger: LoggerLike, ndim: int = 2) -> BLASMatrixTraits:
@@ -229,7 +232,7 @@ class BLASMatrixTraits:
             is_transpose=self.is_transpose,
             is_lower=self.is_lower,
         )
-        if add > 0:
+        if add > 0 and logger.isEnabledFor(logging.DEBUG):
             logger.debug("The matrix was promoted from shape %s to shape %s", self.shape, promoted.shape)
         return promoted
 
@@ -245,7 +248,7 @@ class BLASMatrixTraits:
             is_transpose=self.is_transpose,
             is_lower=self.is_lower,
         )
-        if add > 0:
+        if add > 0 and logger.isEnabledFor(logging.DEBUG):
             logger.debug("The matrix was promoted from shape %s to shape %s", self.shape, promoted.shape)
         return promoted
 
@@ -312,7 +315,9 @@ class InputMMTraits:
         See nvmath.linalg.advanced.matmulmod semantics docstring for matrix promotion and
         broadcasting rules.
         """
-        logger.debug("Checking Matmul operands for layout compatibility.")
+        log_debug = logger.isEnabledFor(logging.DEBUG)
+        if log_debug:
+            logger.debug("Checking Matmul operands for layout compatibility.")
         match len(a_layout.shape):
             case 0:
                 M0, K0 = None, None
@@ -360,7 +365,8 @@ class InputMMTraits:
                 is_conjugate=False,
                 is_lower=True,
             )
-            logger.debug("Out-of-place result has traits of %s", d_layout)
+            if log_debug:
+                logger.debug("Out-of-place result has traits of %s", d_layout)
         if c_layout is None:
             c_layout = d_layout
         match len(c_layout.shape):
@@ -400,7 +406,8 @@ class InputMMTraits:
                 raise ValueError(
                     f"The 'N' extent must match for the operands: N={N0} in operand B is not equal to N={N1} in operand C."
                 )
-        logger.debug("Matmul operands are layout compatible.")
+        if log_debug:
+            logger.debug("Matmul operands are layout compatible.")
 
         if not (a_layout.has_singleton_dim or a_layout.has_a_contiguous_dim):
             raise ValueError("Unsupported layout: Operand A is not contiguous.")
@@ -463,7 +470,9 @@ class BLASMMTraitsView:
         logger: LoggerLike,
         lookup_table_table: dict[MMLayoutChecker, MMLayoutCheckerLookupTable] | None = None,
     ) -> BLASMMTraitsView:
-        logger.debug("Creating a BLAS compatible view of Matmul operands.")
+        log_debug = logger.isEnabledFor(logging.DEBUG)
+        if log_debug:
+            logger.debug("Creating a BLAS compatible view of Matmul operands.")
 
         a_layout_traits = input_traits.a_layout_traits.promote_left(logger)
         b_layout_traits = input_traits.b_layout_traits.promote_right(logger)
@@ -487,12 +496,14 @@ class BLASMMTraitsView:
             c_layout_traits=c_layout_traits,
             is_swapped_AB=False,
         ).lookup_supported_layout(layout_checker, lookup_table_table, logger)
-        logger.debug("A BLAS compatible view of the operands was created.")
+        if log_debug:
+            logger.debug("A BLAS compatible view of the operands was created.")
         return supported_layout  # type: ignore[return-value]
 
     def swap_AB_and_transpose_ABC(self, logger: LoggerLike) -> BLASMMTraitsView:
         """Return a new :class:`BLASMMTraits` with operands A and B swapped."""
-        logger.debug("Operands A, B will be swapped and transposed in order to transpose C.")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Operands A, B will be swapped and transposed in order to transpose C.")
         return BLASMMTraitsView(
             M=self.N,
             N=self.M,
@@ -505,7 +516,8 @@ class BLASMMTraitsView:
 
     def transpose_and_reorder_A(self, logger: LoggerLike) -> BLASMMTraitsView:
         """Return a new :class:`BLASMMTraits` with operand A transposed and reordered."""
-        logger.debug("Operand A was transposed and reordered.")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Operand A was transposed and reordered.")
         return BLASMMTraitsView(
             M=self.M,
             N=self.N,
@@ -518,7 +530,8 @@ class BLASMMTraitsView:
 
     def transpose_and_reorder_B(self, logger: LoggerLike) -> BLASMMTraitsView:
         """Return a new :class:`BLASMMTraits` with operand B transposed and reordered."""
-        logger.debug("Operand B was transposed and reordered.")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Operand B was transposed and reordered.")
         return BLASMMTraitsView(
             M=self.M,
             N=self.N,
@@ -531,7 +544,8 @@ class BLASMMTraitsView:
 
     def transpose_and_reorder_C(self, logger: LoggerLike) -> BLASMMTraitsView:
         """Return a new :class:`BLASMMTraits` with operand C transposed and reordered."""
-        logger.debug("Operand C was transposed and reordered.")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Operand C was transposed and reordered.")
         return BLASMMTraitsView(
             M=self.M,
             N=self.N,
@@ -567,12 +581,14 @@ class BLASMMTraitsView:
             "transpose_and_reorder_C",
             "swap_AB_and_transpose_ABC",
         ]
+        log_debug = logger.isEnabledFor(logging.DEBUG)
         # Prioritize the simplest cases: when operands are all COL (apply no operations) or
         # all are ROW (apply all operations)
         for search_depth in [0, 4, 1, 2, 3]:
             for combination in itertools.combinations(allowed_operations, search_depth):
                 new_traits = self
-                logger.debug("Trying combination: %s", combination)
+                if log_debug:
+                    logger.debug("Trying combination: %s", combination)
                 for operation in combination:
                     new_traits = getattr(new_traits, operation)(logger)
                 if layout_checker(new_traits):
@@ -586,7 +602,8 @@ class BLASMMTraitsView:
         logger: LoggerLike,
     ) -> BLASMMTraitsView:
         if lookup_table_table is None or layout_checker not in lookup_table_table:
-            logger.debug("No cached layout lookup table found for layout checker; performing exhaustive search.")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("No cached layout lookup table found for layout checker; performing exhaustive search.")
             return self.find_supported_layout(layout_checker, logger)
         lookup_table = lookup_table_table[layout_checker]
         key = (
@@ -602,11 +619,13 @@ class BLASMMTraitsView:
         assert not self.c_layout_traits.is_transpose, "Internal Error: C must be non-transpose."
         try:
             operations = lookup_table[key]
-            logger.debug("Layout lookup table contains a mapping.")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Layout lookup table contains a mapping.")
         except KeyError:
             # We have to fall back to the exhaustive search because ambigously ordered
             # matrices (vectors/scalars) miss the cache
-            logger.debug("Layout lookup table does not contain a mapping; performing exhaustive search.")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Layout lookup table does not contain a mapping; performing exhaustive search.")
             return self.find_supported_layout(layout_checker, logger)
         new_traits = self
         for operation in operations:

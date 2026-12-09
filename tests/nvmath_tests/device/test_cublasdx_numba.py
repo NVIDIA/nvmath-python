@@ -4,14 +4,15 @@
 
 import os
 import re
-import shutil
 import subprocess
-import sys
 import time
+import warnings
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 import pytest
+from cuda import pathfinder
 
 from nvmath.device import (
     Dim3,
@@ -31,7 +32,6 @@ from nvmath.device import (
 from nvmath.device.common_cuda import ComputeCapability
 from nvmath.device.cublasdx import DevicePipeline
 from nvmath.device.cublasdx_backend import MAX_ALIGNMENT, Arrangement, Precision
-from nvmath.device.cublasdx_numba import pipeline_extensions
 
 from .helpers import (
     _TOLERANCE,
@@ -45,9 +45,10 @@ from .helpers import (
     skip_nvbug_5218000,
     time_this,
 )
-from .utils.common_axes import Compiler, all_compiler_params, xfail_mlir_fp16
+from .utils.common_axes import Compiler, all_compiler_params
+from .utils.seeding import seeder  # noqa: F401
 
-_MLIR_XFAIL = {Compiler.numba_cuda_mlir: "cublasdx is not yet supported by numba-cuda-mlir"}
+pytestmark = pytest.mark.usefixtures("seeder")
 
 
 def flip_if(shape, trans):
@@ -291,7 +292,6 @@ def flip_if(shape, trans):
 )
 @pytest.mark.parametrize("compiler", all_compiler_params())
 def test_matmul(
-    request,
     compiler,
     shape,
     block_size,
@@ -305,7 +305,6 @@ def test_matmul(
     explicit_ld,
 ):
     cuda = compiler.runtime
-    xfail_mlir_fp16(request, compiler, precision)
     skip_nvbug_5218000(precision, size=shape, dynamic_ld=explicit_ld)
 
     a_precision = precision[0] if isinstance(precision, Sequence) else precision
@@ -498,7 +497,9 @@ def test_matmul(
     print("Output test: ", c_test)
     print("Output ref: ", c_ref)
 
-    error = np.linalg.norm(c_test - c_ref) / np.linalg.norm(c_ref)
+    # https://github.com/NVIDIA/CUDALibrarySamples/blob/main/cuBLAS/Emulation/gemm_grading/grade_blas3.cpp
+    bound = abs(alpha) * (np.abs(a_ref.astype(c.dtype)) @ np.abs(b_ref.astype(c.dtype))) + abs(beta) * np.abs(c)
+    error = np.max(np.abs(c_test - c_ref) / np.where(bound > 0, bound, 1))
     assert np.linalg.norm(c_test) > 0 and np.linalg.norm(c_ref) > 0
     max_error = (
         0
@@ -542,7 +543,7 @@ def test_valid():
         ("suggested_smem_a", "suggested_smem_b", "suggested_rmem_c"),
     ],
 )
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize("compiler", all_compiler_params())
 def test_opaque_tensor(compiler, tensor_types):
     cuda = compiler.runtime
     m, n, k = 4, 2, 8
@@ -643,7 +644,7 @@ def test_opaque_tensor(compiler, tensor_types):
     assert error < 1e-2
 
 
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize("compiler", all_compiler_params())
 def test_copy_negative_cases(compiler):
     """Test error handling in copy and copy_fragment functions"""
     cuda = compiler.runtime
@@ -695,7 +696,7 @@ def test_copy_negative_cases(compiler):
 
 
 @pytest.mark.skip("Blas partition_like_C is not yet implemented")
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize("compiler", all_compiler_params())
 def test_make_fragment_like_C(compiler):
     cuda = compiler.runtime
     MM = Matmul(
@@ -726,7 +727,7 @@ def test_make_fragment_like_C(compiler):
     assert np.allclose(a, expected)
 
 
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize("compiler", all_compiler_params())
 def test_lto_symbol_duplicate(compiler):
     """
     Test that two different MM(...) function overloads points to the same LTO
@@ -770,25 +771,31 @@ def test_lto_symbol_duplicate(compiler):
     f[1, MM.block_size](a_d, b_d, c_d)
 
 
-# TODO: fix when numba-cuda starts using cuda-pathfinder for nvdisasm
-# (once https://github.com/NVIDIA/cuda-python/pull/1846 released)
-def _ensure_nvdisasm_on_path() -> None:
-    if shutil.which("nvdisasm"):
+def _inspect_sass_str(specialization) -> str:
+    sass = specialization.inspect_sass()
+    if not isinstance(sass, str):
+        assert len(sass) == 1
+        sass = list(sass.values())[0]
+    assert isinstance(sass, str) and sass.strip()
+    return sass
+
+
+def _ensure_no_calls(sass_str: str, tmp_path, name: str) -> None:
+    calls = [line.strip() for line in sass_str.splitlines() if re.search(r"\bCALL\b", line)]
+    if not calls:
         return
-    name = "nvdisasm.exe" if sys.platform == "win32" else "nvdisasm"
-    for root in sys.path:
-        if not root or not os.path.isdir(root):
-            continue
-        path = os.path.join(root, "nvidia", "cu13", "bin", name)
-        if os.path.isfile(path) and (sys.platform == "win32" or os.access(path, os.X_OK)):
-            bindir = os.path.dirname(path)
-            os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
-            return
+
+    dump = tmp_path / f"{name}.sass"
+    dump.write_text(sass_str)
+
+    shown = "\n".join(calls[:10])
+    omitted = f"\n... and {len(calls) - 10} more" if len(calls) > 10 else ""
+    raise AssertionError(f"SASS contains {len(calls)} CALL instruction(s):\n{shown}{omitted}\nFull SASS: {dump}")
 
 
 def _is_nvdisasm_from_ctk13() -> bool:
-    _ensure_nvdisasm_on_path()
-    nvdisasm_path = shutil.which("nvdisasm")
+    nvdisasm_path = pathfinder.find_nvidia_binary_utility("nvdisasm")
+
     if not nvdisasm_path:
         return False
     try:
@@ -805,8 +812,8 @@ skip_pre_sm75_nvdisasm13 = pytest.mark.skipif(
 
 
 @skip_pre_sm75_nvdisasm13
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
-def test_ensure_proper_linking(compiler):
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_ensure_proper_linking(compiler, tmp_path, monkeypatch):
     cuda = compiler.runtime
     # We validate LLVM declarations for cublasDx device symbols
     # and require no CALLs in SASS,  because even small
@@ -865,67 +872,122 @@ def test_ensure_proper_linking(compiler):
     c = random_real(MM.c_dim, np.float64, order="C")
 
     specialization = f.specialize(a, b, c)
-    llvm_modules = specialization.inspect_llvm()
-    assert len(llvm_modules) == 1
 
     # 1. Verify proper void return types and argument names
 
-    ir_str = list(llvm_modules.values())[0]
-    assert isinstance(ir_str, str) and ir_str.strip()
+    if compiler == Compiler.numba_cuda:
+        llvm_modules = specialization.inspect_llvm()
+        assert len(llvm_modules) == 1
 
-    # declare void @"cublasdx_axpby_a4af1ab167eb098"(
-    #                                               i8* %".1",
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".2",
-    #                                               i8* %".3",
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".4",
-    #                                               )
-    m = re.search(r'declare void @"cublasdx_axpby[^"]+"\([^)]*\)', ir_str)
-    assert m and m.group(0).count("i8*") == 2 and m.group(0).count("libmathdx_tensor_0s_0s") == 2
+        ir_str = list(llvm_modules.values())[0]
+        assert isinstance(ir_str, str) and ir_str.strip()
 
-    # declare void @"cublasdx_copy_wait_7326a7c2a36b8197"()
-    assert re.search(r'declare void @"cublasdx_copy_wait[^"]+"\(\)', ir_str)
+        # declare void @"cublasdx_axpby_a4af1ab167eb098"(
+        #     i8* %".1",
+        #     %"struct.libmathdx_tensor_0s_0s" %".2",
+        #     i8* %".3",
+        #     %"struct.libmathdx_tensor_0s_0s" %".4",
+        #     )
+        m = re.search(r'declare void @"cublasdx_axpby[^"]+"\([^)]*\)', ir_str)
+        assert m and m.group(0).count("i8*") == 2 and m.group(0).count("libmathdx_tensor_0s_0s") == 2
 
-    # declare void @"cublasdx_execute_34096a650c58ab3a"(
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".1",
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".2",
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".3",
-    #                                                  )
-    m = re.search(r'declare void @"cublasdx_execute[^"]+"\([^)]*\)', ir_str)
-    assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 3
+        # declare void @"cublasdx_copy_wait_7326a7c2a36b8197"()
+        assert re.search(r'declare void @"cublasdx_copy_wait[^"]+"\(\)', ir_str)
 
-    # declare void @"cublasdx_create_c6f1a3210d6192d"(
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".1",
-    #                                               )
-    m = re.search(r'declare void @"cublasdx_create[^"]+"\([^)]*\)', ir_str)
-    assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 1
+        # declare void @"cublasdx_execute_34096a650c58ab3a"(
+        #     %"struct.libmathdx_tensor_0s_0s" %".1",
+        #     %"struct.libmathdx_tensor_0s_0s" %".2",
+        #     %"struct.libmathdx_tensor_0s_0s" %".3",
+        #     )
+        m = re.search(r'declare void @"cublasdx_execute[^"]+"\([^)]*\)', ir_str)
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 3
 
-    # declare void @"cublasdx_zero_f322503a3b2529e4"(%"struct.libmathdx_tensor_0s_0s" %".1")
-    m = re.search(r'declare void @"cublasdx_zero[^"]+"\([^)]*\)', ir_str)
-    assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 1
+        # declare void @"cublasdx_create_c6f1a3210d6192d"(
+        #     %"struct.libmathdx_tensor_0s_0s" %".1",
+        #     )
+        m = re.search(r'declare void @"cublasdx_create[^"]+"\([^)]*\)', ir_str)
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 1
 
-    # declare void @"cublasdx_copy_f92c23388277eb6e"(
-    #                                           %"struct.libmathdx_tensor_0s_0s" %".1",
-    #                                           %"struct.libmathdx_tensor_0s_0s" %".2",
-    #                                               )
-    assert re.search(
-        r'declare void @"cublasdx_copy_(?!wait)[^"]+"\(%"struct\.libmathdx_tensor_0s_0s" %"\.1", '
-        r'%"struct\.libmathdx_tensor_0s_0s" %"\.2"\)',
-        ir_str,
-    )
+        # declare void @"cublasdx_zero_f322503a3b2529e4"(
+        #     %"struct.libmathdx_tensor_0s_0s" %".1")
+        m = re.search(r'declare void @"cublasdx_zero[^"]+"\([^)]*\)', ir_str)
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 1
+
+        # declare void @"cublasdx_copy_f92c23388277eb6e"(
+        #     %"struct.libmathdx_tensor_0s_0s" %".1",
+        #     %"struct.libmathdx_tensor_0s_0s" %".2",
+        #     )
+        assert re.search(
+            r'declare void @"cublasdx_copy_(?!wait)[^"]+"\(%"struct\.libmathdx_tensor_0s_0s" %"\.1", '
+            r'%"struct\.libmathdx_tensor_0s_0s" %"\.2"\)',
+            ir_str,
+        )
+    else:
+        llvm_modules = specialization.inspect_llvm()
+        assert len(llvm_modules) == 1
+
+        ir_str = list(llvm_modules.values())[0]
+        assert isinstance(ir_str, str) and ir_str.strip()
+
+        # declare void @cublasdx_axpby_a4af1ab167eb098(
+        #     i8*,
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     i8*,
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     )
+        # pointers are i8* below sm_100 and opaque (ptr) on sm_100+
+        m = re.search(r"declare void @cublasdx_axpby[^(]+\([^)]*\)", ir_str)
+        assert m and len(re.findall(r"i8\*|\bptr\b", m.group(0))) == 2
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 2
+
+        # declare void @cublasdx_copy_wait_7326a7c2a36b8197()
+        assert re.search(r"declare void @cublasdx_copy_wait[^(]+\(\)", ir_str)
+
+        # declare void @cublasdx_execute_34096a650c58ab3a(
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     )
+        m = re.search(r"declare void @cublasdx_execute[^(]+\([^)]*\)", ir_str)
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 3
+
+        # declare void @cublasdx_create_c6f1a3210d6192d(
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     )
+        m = re.search(r"declare void @cublasdx_create[^(]+\([^)]*\)", ir_str)
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 1
+
+        # declare void @cublasdx_zero_f322503a3b2529e4(
+        #     %struct.libmathdx_tensor_0s_0s)
+        m = re.search(r"declare void @cublasdx_zero[^(]+\([^)]*\)", ir_str)
+        assert m and m.group(0).count("libmathdx_tensor_0s_0s") == 1
+
+        # declare void @cublasdx_copy_f92c23388277eb6e(
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     %struct.libmathdx_tensor_0s_0s,
+        #     )
+        assert re.search(
+            r"declare void @cublasdx_copy_(?!wait)[^(]+\(%struct\.libmathdx_tensor_0s_0s, "
+            r"%struct\.libmathdx_tensor_0s_0s\)",
+            ir_str,
+        )
 
     # 2. Ensure everything was properly inlined:
-    _ensure_nvdisasm_on_path()
-    sass = specialization.inspect_sass()
-    assert len(sass) == 1
-    sass_str = list(sass.values())[0]
-    assert isinstance(sass_str, str) and sass_str.strip()
-    assert not re.search(r"\bCALL\b", sass_str), "SASS contains CALL instruction(s)"
+    # TODO(numba-cuda-mlir): REMOVE once inspect_sass resolves
+    # nvdisasm via cuda.pathfinder instead of bare $PATH.
+    nvdisasm_path = pathfinder.find_nvidia_binary_utility("nvdisasm")
+    if nvdisasm_path is not None:
+        monkeypatch.setenv("PATH", f"{Path(nvdisasm_path).parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    _ensure_no_calls(_inspect_sass_str(specialization), tmp_path, f"linking_{compiler.name}")
 
 
 @requires_pipeline()
 @skip_pre_sm75_nvdisasm13
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
-def test_ensure_proper_linking_pipeline(compiler):
+@pytest.mark.parametrize(
+    "compiler",
+    all_compiler_params(),
+)
+def test_ensure_proper_linking_pipeline(compiler, tmp_path):
     cuda = compiler.runtime
     m, n, k = 256, 256, 64
     tile_m, tile_n, tile_k = 128, 128, 32
@@ -946,7 +1008,7 @@ def test_ensure_proper_linking_pipeline(compiler):
         enable_input_streaming=True,
     )
 
-    @cuda.jit(extensions=pipeline_extensions, launch_bounds=[MM.block_size, 1])
+    @cuda.jit(extensions=compiler.pipeline_extensions, launch_bounds=(MM.block_size, 1))
     def matmul_kernel(alpha, beta, c, device_pipeline: DevicePipeline):
         smem = cuda.shared.array(shape=(0,), dtype=np.byte, alignment=device_pipeline.buffer_alignment)
 
@@ -978,40 +1040,80 @@ def test_ensure_proper_linking_pipeline(compiler):
     device_pipeline = MM.suggest_device_pipeline(pipeline_depth, a_d, b_d)
 
     specialization = matmul_kernel.specialize(alpha, beta, c_d, device_pipeline)
-    llvm_modules = specialization.inspect_llvm()
-    assert len(llvm_modules) == 1
 
-    ir_str = list(llvm_modules.values())[0]
-    assert isinstance(ir_str, str) and ir_str.strip()
+    if compiler == Compiler.numba_cuda:
+        llvm_modules = specialization.inspect_llvm()
+        assert len(llvm_modules) == 1
 
-    # declare void @"cublasdx_init_pipeline_..."(
-    #                                               %"struct.libmathdx_pipeline" %".1",
-    #                                               %"struct.libmathdx_pipeline" %".2",
-    #                                               i8* %".3",
-    #                                               i32* %".4",
-    #                                               i32* %".5"
-    #                                               )
-    m_creates = re.findall(r'declare void @"cublasdx_create[^"]+"\([^)]*\)', ir_str)
-    assert [m for m in m_creates if m.count("libmathdx_pipeline") == 2 and "libmathdx_tensor" not in m]
+        ir_str = list(llvm_modules.values())[0]
+        assert isinstance(ir_str, str) and ir_str.strip()
 
-    # Accumulator from tile_pipeline.get_accumulator():
-    # declare void @"cublasdx_create_..."(
-    #                                               %"struct.libmathdx_pipeline" %".1",
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".2"
-    #                                               )
-    assert [m for m in m_creates if m.count("libmathdx_pipeline") == 1 and m.count("libmathdx_tensor_0s_0s") == 1]
+        # declare void @"cublasdx_init_pipeline_..."(
+        #     %"struct.libmathdx_pipeline" %".1",
+        #     %"struct.libmathdx_pipeline" %".2",
+        #     i8* %".3",
+        #     i32* %".4",
+        #     i32* %".5"
+        #     )
+        m_creates = re.findall(r'declare void @"cublasdx_create[^"]+"\([^)]*\)', ir_str)
+        assert [m for m in m_creates if m.count("libmathdx_pipeline") == 2 and "libmathdx_tensor" not in m]
 
-    # declare void @"cublasdx_tile_pipeline_execute_..."(
-    #                                               %"struct.libmathdx_pipeline" %".1",
-    #                                               %"struct.libmathdx_tensor_0s_0s" %".2"
-    #                                               )
-    m_exec = [m for m in re.findall(r'declare void @"cublasdx_execute[^"]+"\([^)]*\)', ir_str) if "libmathdx_pipeline" in m][0]
-    assert m_exec and m_exec.count("libmathdx_pipeline") == 1
-    assert m_exec and m_exec.count("libmathdx_tensor_0s_0s") == 1
+        # Accumulator from tile_pipeline.get_accumulator():
+        # declare void @"cublasdx_create_..."(
+        #     %"struct.libmathdx_pipeline" %".1",
+        #     %"struct.libmathdx_tensor_0s_0s" %".2"
+        #     )
+        assert [m for m in m_creates if m.count("libmathdx_pipeline") == 1 and m.count("libmathdx_tensor_0s_0s") == 1]
+
+        # declare void @"cublasdx_tile_pipeline_execute_..."(
+        #     %"struct.libmathdx_pipeline" %".1",
+        #     %"struct.libmathdx_tensor_0s_0s" %".2"
+        #     )
+        m_exec = [
+            m for m in re.findall(r'declare void @"cublasdx_execute[^"]+"\([^)]*\)', ir_str) if "libmathdx_pipeline" in m
+        ][0]
+        assert m_exec and m_exec.count("libmathdx_pipeline") == 1
+        assert m_exec and m_exec.count("libmathdx_tensor_0s_0s") == 1
+    else:
+        llvm_modules = specialization.inspect_llvm()
+        assert len(llvm_modules) == 1
+
+        ir_str = list(llvm_modules.values())[0]
+        assert isinstance(ir_str, str) and ir_str.strip()
+
+        # declare void @cublasdx_init_pipeline_...(
+        #     %struct.libmathdx_pipeline,
+        #     %struct.libmathdx_pipeline,
+        #     i8* / ptr,
+        #     i8* / ptr,
+        #     i8* / ptr
+        #     )
+        m_creates = re.findall(r"declare void @cublasdx_create[^(]+\([^)]*\)", ir_str)
+        assert [m for m in m_creates if m.count("libmathdx_pipeline") == 2 and "libmathdx_tensor" not in m]
+
+        # Accumulator from tile_pipeline.get_accumulator():
+        # declare void @cublasdx_create_...(
+        #     %struct.libmathdx_pipeline,
+        #     %struct.libmathdx_tensor_0s_0s
+        #     )
+        assert [m for m in m_creates if m.count("libmathdx_pipeline") == 1 and m.count("libmathdx_tensor_0s_0s") == 1]
+
+        # declare void @cublasdx_tile_pipeline_execute_...(
+        #     %struct.libmathdx_pipeline,
+        #     %struct.libmathdx_tensor_0s_0s
+        #     )
+        m_exec = [m for m in re.findall(r"declare void @cublasdx_execute[^(]+\([^)]*\)", ir_str) if "libmathdx_pipeline" in m][
+            0
+        ]
+        assert m_exec and m_exec.count("libmathdx_pipeline") == 1
+        assert m_exec and m_exec.count("libmathdx_tensor_0s_0s") == 1
 
 
 @requires_pipeline()
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize(
+    "compiler",
+    all_compiler_params(),
+)
 @pytest.mark.parametrize("container", ["cupy", "torch", "numba"])
 def test_device_pipeline_dlpack(compiler, container):
     cuda = compiler.runtime
@@ -1053,7 +1155,7 @@ def test_device_pipeline_dlpack(compiler, container):
         enable_input_streaming=True,
     )
 
-    @cuda.jit(extensions=pipeline_extensions, launch_bounds=[MM.block_size, 1])
+    @cuda.jit(extensions=compiler.pipeline_extensions, launch_bounds=(MM.block_size, 1))
     def matmul_kernel(alpha, beta, c, device_pipeline: DevicePipeline):
         smem = cuda.shared.array(shape=(0,), dtype=np.byte, alignment=device_pipeline.buffer_alignment)
 
@@ -1089,7 +1191,7 @@ def test_device_pipeline_dlpack(compiler, container):
 
 
 @requires_pipeline()
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize("compiler", all_compiler_params())
 def test_pipeline_suggest_accumulator_negative(compiler):
     """Pipelined Matmul must source its accumulator from the tile pipeline."""
     cuda = compiler.runtime
@@ -1116,7 +1218,10 @@ def test_pipeline_suggest_accumulator_negative(compiler):
 
 
 @requires_pipeline()
-@pytest.mark.parametrize("compiler", all_compiler_params(_MLIR_XFAIL))
+@pytest.mark.parametrize(
+    "compiler",
+    all_compiler_params(),
+)
 def test_pipeline_accumulator_partitioner(compiler):
     """Partitioner queries on a pipelined accumulator are answered by the accumulator
     instance from tile_pipeline.get_accumulator(), not by the BLAS."""
@@ -1141,7 +1246,7 @@ def test_pipeline_accumulator_partitioner(compiler):
     )
     frag_size = MM.suggest_layout_rmem_c().size
 
-    @cuda.jit(extensions=pipeline_extensions, launch_bounds=[MM.block_size, 1])
+    @cuda.jit(extensions=compiler.pipeline_extensions, launch_bounds=(MM.block_size, 1))
     def matmul_kernel(alpha, beta, c, device_pipeline: DevicePipeline):
         smem = cuda.shared.array(shape=(0,), dtype=np.byte, alignment=device_pipeline.buffer_alignment)
 
@@ -1177,3 +1282,127 @@ def test_pipeline_accumulator_partitioner(compiler):
     cuda.synchronize()
 
     np.testing.assert_allclose(c_d.copy_to_host(), reference, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_blas_type_does_not_trigger_transpose_mode_deprecation(compiler):
+    """Building the Numba type for a Matmul must not read deprecated transpose_mode."""
+    # Import lazily: each backend module requires its own compiler to be installed.
+    if compiler == Compiler.numba_cuda:
+        from nvmath.device.cublasdx_numba import BlasType
+    else:
+        from nvmath.device.cublasdx_numba_cuda_mlir import BlasType
+
+    MM = Matmul(
+        size=(24, 8, 48),
+        precision=np.float32,
+        data_type="real",
+        arrangement=("col_major", "col_major", "col_major"),
+        execution="Block",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        BlasType(MM)
+
+
+# ==============================================
+# Regressions
+# ==============================================
+
+
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_execute_rejects_tensors_from_other_matmul(compiler):
+    cuda = compiler.runtime
+    kwargs = {"precision": np.float32, "data_type": "real", "arrangement": ("col_major",) * 3, "block_size": 32}
+    MM = Matmul(size=(8, 8, 8), **kwargs)
+    other = Matmul(size=(16, 8, 8), **kwargs)
+
+    @cuda.jit
+    def kernel(a, b, c):
+        smem_a = make_tensor(cuda.shared.array(shape=(other.a_size,), dtype=np.float32), other.get_layout_smem_a())
+        smem_b = make_tensor(cuda.shared.array(shape=(other.b_size,), dtype=np.float32), other.get_layout_smem_b())
+        smem_c = make_tensor(cuda.shared.array(shape=(other.c_size,), dtype=np.float32), other.get_layout_smem_c())
+        gmem_c = make_tensor(c, other.get_layout_gmem_c())
+
+        copy(make_tensor(a, other.get_layout_gmem_a()), smem_a)
+        copy(make_tensor(b, other.get_layout_gmem_b()), smem_b)
+        copy(gmem_c, smem_c)
+        copy_wait()
+
+        MM.execute(1.0, smem_a, smem_b, 0.0, smem_c)
+        cuda.syncthreads()
+
+        copy(smem_c, gmem_c)
+        copy_wait()
+
+    a = random_real(other.a_dim, np.float32, order="F")
+    b = random_real(other.b_dim, np.float32, order="F")
+    c_d = cuda.to_device(np.zeros(other.c_dim, dtype=np.float32, order="F"))
+
+    with pytest.raises(compiler.typing_error, match="same Matmul"):
+        kernel[1, other.block_dim](cuda.to_device(a), cuda.to_device(b), c_d)
+        np.testing.assert_allclose(c_d.copy_to_host(), a @ b, rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_get_accumulator_partitioner_matches_layout(compiler):
+    cuda = compiler.runtime
+    MM = Matmul(
+        size=(32, 32, 32),
+        precision=(np.float16, np.float16, np.float32),
+        data_type="real",
+        arrangement=("row_major", "col_major", "col_major"),
+        block_size=64,
+    )
+    frag_size = MM.get_layout_rmem_c().size
+
+    @cuda.jit
+    def kernel(c, out):
+        accumulator = MM.get_accumulator()
+        gmem_c = make_tensor(c, MM.get_layout_gmem_c())
+        frag = accumulator.make_partition_and_copy(gmem_c)
+
+        if accumulator.is_thread_active():
+            for i in range(frag_size):
+                if not accumulator.is_predicated() or accumulator.is_index_in_bounds(i):
+                    row, col = accumulator.map_fragment_index(i)
+                    out[row, col] = frag[i]
+
+    c = np.arange(MM.c_size, dtype=np.float32).reshape(MM.c_dim, order="F")
+    out_d = cuda.to_device(np.full(MM.c_dim, -1, dtype=np.float32, order="F"))
+
+    kernel[1, MM.block_dim](cuda.to_device(c), out_d)
+
+    np.testing.assert_array_equal(out_d.copy_to_host(), c)
+
+
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_execute_rejects_swapped_operands(compiler):
+    cuda = compiler.runtime
+    MM = Matmul(size=(8, 8, 8), precision=np.float32, data_type="real", arrangement=("col_major",) * 3, block_size=32)
+
+    @cuda.jit
+    def kernel(a, b, c):
+        smem_a = make_tensor(cuda.shared.array(shape=(MM.a_size,), dtype=np.float32), MM.get_layout_smem_a())
+        smem_b = make_tensor(cuda.shared.array(shape=(MM.b_size,), dtype=np.float32), MM.get_layout_smem_b())
+        smem_c = make_tensor(cuda.shared.array(shape=(MM.c_size,), dtype=np.float32), MM.get_layout_smem_c())
+        gmem_c = make_tensor(c, MM.get_layout_gmem_c())
+
+        copy(make_tensor(a, MM.get_layout_gmem_a()), smem_a)
+        copy(make_tensor(b, MM.get_layout_gmem_b()), smem_b)
+        copy(gmem_c, smem_c)
+        copy_wait()
+
+        MM.execute(1.0, smem_b, smem_a, 0.0, smem_c)
+        cuda.syncthreads()
+
+        copy(smem_c, gmem_c)
+        copy_wait()
+
+    a = random_real(MM.a_dim, np.float32, order="F")
+    b = random_real(MM.b_dim, np.float32, order="F")
+    c_d = cuda.to_device(np.zeros(MM.c_dim, dtype=np.float32, order="F"))
+
+    with pytest.raises(compiler.typing_error, match="A, B, C order"):
+        kernel[1, MM.block_dim](cuda.to_device(a), cuda.to_device(b), c_d)
+        np.testing.assert_allclose(c_d.copy_to_host(), a @ b, rtol=1e-4, atol=1e-4)

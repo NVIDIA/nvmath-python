@@ -1,0 +1,9 @@
+---
+fixes:
+ - |
+   Made :meth:`nvmath.sparse.ust.Tensor.pos` and
+   :meth:`nvmath.sparse.ust.Tensor.crd` consistent for levels without such an
+   array. They return ``None`` for a UST created by
+   :meth:`~nvmath.sparse.ust.Tensor.convert`, as they already did for one
+   created by :meth:`~nvmath.sparse.ust.Tensor.from_package`, instead of an
+   empty array. The string form of the UST no longer lists these levels.

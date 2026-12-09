@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import math
 from itertools import accumulate
 
@@ -704,8 +705,8 @@ def intercept_default_allocations(monkeypatch):
     from nvmath.internal.tensor_wrapper import maybe_register_package
     from nvmath.memory import _MEMORY_MANAGER
 
-    def get_memalloc_wrapper(manager, alloc_key):
-        actual = manager.memalloc_async
+    def get_memalloc_wrapper(manager, alloc_key, method_name):
+        actual = getattr(manager, method_name)
 
         def wrapper(self, *args, **kwargs):
             allocations[alloc_key] += 1
@@ -732,14 +733,72 @@ def intercept_default_allocations(monkeypatch):
         ]
 
     for manager, alloc_key in managers:
-        monkeypatch.setattr(manager, "memalloc_async", get_memalloc_wrapper(manager, alloc_key))
+        method_names = ["memalloc_async"]
+        if alloc_key == "cupy":
+            # The shared-context workspace path uses native CuPy ownership directly.
+            method_names.append("_memalloc_native_assuming_contexts_set")
+        for method_name in method_names:
+            monkeypatch.setattr(manager, method_name, get_memalloc_wrapper(manager, alloc_key, method_name))
 
     return allocations
 
 
+def intercept_blocking_syncs(monkeypatch):
+    """Count the blocking synchronizations performed by a CUDA-execution FFT."""
+    from importlib import import_module
+
+    # `from nvmath.fft import fft` binds the public fft() function, which shadows the
+    # same-named submodule in the package namespace.
+    fft_module = import_module("nvmath.fft.fft")
+
+    counts = {"plan": 0, "execute": 0}
+    phase = ["execute"]
+
+    actual_plan = fft_module.FFT.plan
+
+    def counting_plan(self, *args, **kwargs):
+        phase[0] = "plan"
+        try:
+            return actual_plan(self, *args, **kwargs)
+        finally:
+            phase[0] = "execute"
+
+    monkeypatch.setattr(fft_module.FFT, "plan", counting_plan)
+
+    actual_scopes_class = fft_module.ThreadLocalCudaScopes
+
+    class CountingScopes:
+        def __init__(self, scopes, blocking):
+            self.device_scope = scopes.device_scope
+            self._scopes = scopes
+            self._blocking = blocking
+
+        @contextlib.contextmanager
+        def launch_scope(self, stream_holder, timing, blocking=-1):
+            key = phase[0]
+            blocked = self._blocking if blocking < 0 else bool(blocking)
+            with self._scopes.launch_scope(stream_holder, timing, blocking) as yielded:
+                yield yielded
+            if blocked:
+                counts[key] += 1
+
+    class CountingThreadLocalCudaScopes:
+        def __init__(self, device_id, blocking):
+            self._actual = actual_scopes_class(device_id, blocking)
+            self._blocking = blocking
+
+        @property
+        def local(self):
+            return CountingScopes(self._actual.local, self._blocking)
+
+    monkeypatch.setattr(fft_module, "ThreadLocalCudaScopes", CountingThreadLocalCudaScopes)
+
+    return counts
+
+
 def check_layout_fallback(data, axes, cb):
     try:
-        cb(data, axes)
+        return cb(data, axes)
     except nvmath.fft.UnsupportedLayoutError as e:
         # Note, there is a catch with repeated-strides tensors in torch:
         # using the `torch.permute` -> `copy`/`contiguous` is not enough,
@@ -751,8 +810,6 @@ def check_layout_fallback(data, axes, cb):
         assert is_decreasing(get_array_strides(data_transposed))
         res_transposed = cb(data_transposed, e.axes)
         return get_permuted_copy(res_transposed, get_rev_perm(e.permutation))
-    else:
-        raise AssertionError("The call was expected to raise unsupported layout error")
 
 
 def should_skip_3d_unsupported(exec_backend, shape, axes=None):

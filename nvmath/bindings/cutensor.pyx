@@ -2,7 +2,29 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 2.5.0 to 2.6.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 2.5.0 to 2.9.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+    uint64_t,
+)
+from libcpp.vector cimport vector as _cyb_vector
+from nvmath.bindings._internal.utils cimport (
+    get_resource_ptr as _cyb_get_resource_ptr,
+    get_resource_ptrs as _cyb_get_resource_ptrs,
+    nullable_unique_ptr as _cyb_nullable_unique_ptr,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
 cimport cpython
@@ -10,8 +32,6 @@ from libcpp.vector cimport vector
 from cuda.pathfinder import load_nvidia_dynamic_lib
 
 from ._internal.utils cimport get_resource_ptr, get_resource_ptrs, nullable_unique_ptr
-
-from enum import IntEnum as _IntEnum
 
 import ctypes
 import sys
@@ -30,6 +50,7 @@ _COMPUTE_DESC_64F = None
 _COMPUTE_DESC_4X16F = None
 _COMPUTE_DESC_9X16BF = None
 _COMPUTE_DESC_8XINT8 = None
+_COMPUTE_DESC_64F_FIXEDPOINT_EMULATED = None
 
 def _load_cutensor_compute_descriptors():
     global _COMPUTE_DESC_INIT
@@ -45,6 +66,7 @@ def _load_cutensor_compute_descriptors():
                 lib = ctypes.CDLL(lib_handle.abs_path)
             global _COMPUTE_DESC_16F, _COMPUTE_DESC_16BF, _COMPUTE_DESC_TF32, _COMPUTE_DESC_3XTF32, _COMPUTE_DESC_32F, _COMPUTE_DESC_64F
             global _COMPUTE_DESC_4X16F, _COMPUTE_DESC_9X16BF, _COMPUTE_DESC_8XINT8
+            global _COMPUTE_DESC_64F_FIXEDPOINT_EMULATED
             _COMPUTE_DESC_16F = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_16F").value
             _COMPUTE_DESC_16BF = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_16BF").value
             _COMPUTE_DESC_TF32 = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_TF32").value
@@ -54,6 +76,14 @@ def _load_cutensor_compute_descriptors():
             _COMPUTE_DESC_4X16F = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_4X16F").value
             _COMPUTE_DESC_9X16BF = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_9X16BF").value
             _COMPUTE_DESC_8XINT8 = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_8XINT8").value
+            # CUTENSOR_COMPUTE_DESC_64F_FIXEDPOINT_EMULATED was added in cuTENSOR 2.9.0. It stays
+            # unset with older libraries, which do not export it, and its accessor then raises.
+            # Don't abort the whole block if loading it fails, so that the older descriptors
+            # still work.
+            try:
+                _COMPUTE_DESC_64F_FIXEDPOINT_EMULATED = ctypes.c_void_p.in_dll(lib, "CUTENSOR_COMPUTE_DESC_64F_FIXEDPOINT_EMULATED").value
+            except Exception:
+                pass
             _COMPUTE_DESC_INIT = True
         except:
             raise ImportError("Failed to load cutensor library")
@@ -107,11 +137,22 @@ class ComputeDesc:
         _load_cutensor_compute_descriptors()
         return _COMPUTE_DESC_8XINT8
 
+    @classmethod
+    def COMPUTE_64F_FIXEDPOINT_EMULATED(cls):
+        _load_cutensor_compute_descriptors()
+        if _COMPUTE_DESC_64F_FIXEDPOINT_EMULATED is None:
+            raise RuntimeError(
+                "CUTENSOR_COMPUTE_DESC_64F_FIXEDPOINT_EMULATED is not exported by the loaded "
+                "cuTENSOR library; it requires cuTENSOR 2.9.0 or later. With older libraries, "
+                "COMPUTE_8XINT8 holds the same value."
+            )
+        return _COMPUTE_DESC_64F_FIXEDPOINT_EMULATED
+
 ###############################################################################
 # Enum
 ###############################################################################
 
-class Operator(_IntEnum):
+class Operator(_cyb_IntEnum):
     """
     See `cutensorOperator_t`.
     """
@@ -149,7 +190,7 @@ class Operator(_IntEnum):
     OP_MIN = CUTENSOR_OP_MIN
     OP_UNKNOWN = CUTENSOR_OP_UNKNOWN
 
-class Status(_IntEnum):
+class Status(_cyb_IntEnum):
     """
     See `cutensorStatus_t`.
     """
@@ -169,7 +210,7 @@ class Status(_IntEnum):
     INSUFFICIENT_DRIVER = CUTENSOR_STATUS_INSUFFICIENT_DRIVER
     IO_ERROR = CUTENSOR_STATUS_IO_ERROR
 
-class Algo(_IntEnum):
+class Algo(_cyb_IntEnum):
     """
     See `cutensorAlgo_t`.
     """
@@ -179,7 +220,7 @@ class Algo(_IntEnum):
     TTGT = CUTENSOR_ALGO_TTGT
     DEFAULT = CUTENSOR_ALGO_DEFAULT
 
-class WorksizePreference(_IntEnum):
+class WorksizePreference(_cyb_IntEnum):
     """
     See `cutensorWorksizePreference_t`.
     """
@@ -187,7 +228,7 @@ class WorksizePreference(_IntEnum):
     WORKSPACE_DEFAULT = CUTENSOR_WORKSPACE_DEFAULT
     WORKSPACE_MAX = CUTENSOR_WORKSPACE_MAX
 
-class OperationDescriptorAttribute(_IntEnum):
+class OperationDescriptorAttribute(_cyb_IntEnum):
     """
     See `cutensorOperationDescriptorAttribute_t`.
     """
@@ -198,8 +239,9 @@ class OperationDescriptorAttribute(_IntEnum):
     PADDING_LEFT = CUTENSOR_OPERATION_DESCRIPTOR_PADDING_LEFT
     PADDING_RIGHT = CUTENSOR_OPERATION_DESCRIPTOR_PADDING_RIGHT
     PADDING_VALUE = CUTENSOR_OPERATION_DESCRIPTOR_PADDING_VALUE
+    BLOCKSPARSE_REPRODUCIBLE = CUTENSOR_OPERATION_DESCRIPTOR_BLOCKSPARSE_REPRODUCIBLE
 
-class PlanPreferenceAttribute(_IntEnum):
+class PlanPreferenceAttribute(_cyb_IntEnum):
     """
     See `cutensorPlanPreferenceAttribute_t`.
     """
@@ -211,28 +253,28 @@ class PlanPreferenceAttribute(_IntEnum):
     JIT = CUTENSOR_PLAN_PREFERENCE_JIT
     GPU_ARCH = CUTENSOR_PLAN_PREFERENCE_GPU_ARCH
 
-class AutotuneMode(_IntEnum):
+class AutotuneMode(_cyb_IntEnum):
     """
     See `cutensorAutotuneMode_t`.
     """
     NONE = CUTENSOR_AUTOTUNE_MODE_NONE
     INCREMENTAL = CUTENSOR_AUTOTUNE_MODE_INCREMENTAL
 
-class JitMode(_IntEnum):
+class JitMode(_cyb_IntEnum):
     """
     See `cutensorJitMode_t`.
     """
     NONE = CUTENSOR_JIT_MODE_NONE
     DEFAULT = CUTENSOR_JIT_MODE_DEFAULT
 
-class CacheMode(_IntEnum):
+class CacheMode(_cyb_IntEnum):
     """
     See `cutensorCacheMode_t`.
     """
     NONE = CUTENSOR_CACHE_MODE_NONE
     PEDANTIC = CUTENSOR_CACHE_MODE_PEDANTIC
 
-class PlanAttribute(_IntEnum):
+class PlanAttribute(_cyb_IntEnum):
     """
     See `cutensorPlanAttribute_t`.
     """
@@ -336,10 +378,10 @@ cpdef read_kernel_cache_from_file(intptr_t handle, filename):
 
 cpdef intptr_t create_tensor_descriptor(intptr_t handle, uint32_t num_modes, extent, stride, int data_type, uint32_t alignment_requirement) except? 0:
     """See `cutensorCreateTensorDescriptor`."""
-    cdef nullable_unique_ptr[ vector[int64_t] ] _extent_
-    get_resource_ptr[int64_t](_extent_, extent, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _stride_
-    get_resource_ptr[int64_t](_stride_, stride, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _extent_
+    _cyb_get_resource_ptr[int64_t](_extent_, extent, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _stride_
+    _cyb_get_resource_ptr[int64_t](_stride_, stride, <int64_t*>NULL)
     cdef TensorDescriptor desc
     with nogil:
         __status__ = cutensorCreateTensorDescriptor(<const Handle>handle, &desc, <const uint32_t>num_modes, <const int64_t*>(_extent_.data()), <const int64_t*>(_stride_.data()), <DataType>data_type, alignment_requirement)
@@ -356,14 +398,14 @@ cpdef destroy_tensor_descriptor(intptr_t desc):
 
 cpdef intptr_t create_elementwise_trinary(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_b, mode_b, int op_b, intptr_t desc_c, mode_c, int op_c, intptr_t desc_d, mode_d, int op_ab, int op_abc, intptr_t desc_compute) except? 0:
     """See `cutensorCreateElementwiseTrinary`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_b_
-    get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_c_
-    get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_d_
-    get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_b_
+    _cyb_get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_c_
+    _cyb_get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_d_
+    _cyb_get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreateElementwiseTrinary(<const Handle>handle, &desc, <const TensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const TensorDescriptor>desc_b, <const int32_t*>(_mode_b_.data()), <_Operator>op_b, <const TensorDescriptor>desc_c, <const int32_t*>(_mode_c_.data()), <_Operator>op_c, <const TensorDescriptor>desc_d, <const int32_t*>(_mode_d_.data()), <_Operator>op_ab, <_Operator>op_abc, <const ComputeDescriptor>desc_compute)
@@ -380,12 +422,12 @@ cpdef elementwise_trinary_execute(intptr_t handle, intptr_t plan, intptr_t alpha
 
 cpdef intptr_t create_elementwise_binary(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_c, mode_c, int op_c, intptr_t desc_d, mode_d, int op_ac, intptr_t desc_compute) except? 0:
     """See `cutensorCreateElementwiseBinary`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_c_
-    get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_d_
-    get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_c_
+    _cyb_get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_d_
+    _cyb_get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreateElementwiseBinary(<const Handle>handle, &desc, <const TensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const TensorDescriptor>desc_c, <const int32_t*>(_mode_c_.data()), <_Operator>op_c, <const TensorDescriptor>desc_d, <const int32_t*>(_mode_d_.data()), <_Operator>op_ac, <const ComputeDescriptor>desc_compute)
@@ -402,10 +444,10 @@ cpdef elementwise_binary_execute(intptr_t handle, intptr_t plan, intptr_t alpha,
 
 cpdef intptr_t create_permutation(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_b, mode_b, intptr_t desc_compute) except? 0:
     """See `cutensorCreatePermutation`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_b_
-    get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_b_
+    _cyb_get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreatePermutation(<const Handle>handle, &desc, <const TensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const TensorDescriptor>desc_b, <const int32_t*>(_mode_b_.data()), <const ComputeDescriptor>desc_compute)
@@ -422,14 +464,14 @@ cpdef permute(intptr_t handle, intptr_t plan, intptr_t alpha, intptr_t a, intptr
 
 cpdef intptr_t create_contraction(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_b, mode_b, int op_b, intptr_t desc_c, mode_c, int op_c, intptr_t desc_d, mode_d, intptr_t desc_compute) except? 0:
     """See `cutensorCreateContraction`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_b_
-    get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_c_
-    get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_d_
-    get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_b_
+    _cyb_get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_c_
+    _cyb_get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_d_
+    _cyb_get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreateContraction(<const Handle>handle, &desc, <const TensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const TensorDescriptor>desc_b, <const int32_t*>(_mode_b_.data()), <_Operator>op_b, <const TensorDescriptor>desc_c, <const int32_t*>(_mode_c_.data()), <_Operator>op_c, <const TensorDescriptor>desc_d, <const int32_t*>(_mode_d_.data()), <const ComputeDescriptor>desc_compute)
@@ -454,13 +496,14 @@ cdef dict operation_descriptor_attribute_sizes = {
     CUTENSOR_OPERATION_DESCRIPTOR_PADDING_LEFT: _numpy.uint32,
     CUTENSOR_OPERATION_DESCRIPTOR_PADDING_RIGHT: _numpy.uint32,
     CUTENSOR_OPERATION_DESCRIPTOR_PADDING_VALUE: _numpy.uint64,
+    CUTENSOR_OPERATION_DESCRIPTOR_BLOCKSPARSE_REPRODUCIBLE: _numpy.int32,
 }
 
 cpdef get_operation_descriptor_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding OperationDescriptorAttribute attribute.
+    """Get the Python data type of the corresponding :class:`OperationDescriptorAttribute` attribute.
 
     Args:
-        attr (OperationDescriptorAttribute): The attribute to query.
+        attr (:class:`OperationDescriptorAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -515,10 +558,10 @@ cdef dict plan_preference_attribute_sizes = {
 }
 
 cpdef get_plan_preference_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding PlanPreferenceAttribute attribute.
+    """Get the Python data type of the corresponding :class:`PlanPreferenceAttribute` attribute.
 
     Args:
-        attr (PlanPreferenceAttribute): The attribute to query.
+        attr (:class:`PlanPreferenceAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -551,10 +594,10 @@ cdef dict plan_attribute_sizes = {
 }
 
 cpdef get_plan_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding PlanAttribute attribute.
+    """Get the Python data type of the corresponding :class:`PlanAttribute` attribute.
 
     Args:
-        attr (PlanAttribute): The attribute to query.
+        attr (:class:`PlanAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -607,12 +650,12 @@ cpdef contract(intptr_t handle, intptr_t plan, intptr_t alpha, intptr_t a, intpt
 
 cpdef intptr_t create_reduction(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_c, mode_c, int op_c, intptr_t desc_d, mode_d, int op_reduce, intptr_t desc_compute) except? 0:
     """See `cutensorCreateReduction`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_c_
-    get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_d_
-    get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_c_
+    _cyb_get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_d_
+    _cyb_get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreateReduction(<const Handle>handle, &desc, <const TensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const TensorDescriptor>desc_c, <const int32_t*>(_mode_c_.data()), <_Operator>op_c, <const TensorDescriptor>desc_d, <const int32_t*>(_mode_d_.data()), <_Operator>op_reduce, <const ComputeDescriptor>desc_compute)
@@ -629,16 +672,16 @@ cpdef reduce(intptr_t handle, intptr_t plan, intptr_t alpha, intptr_t a, intptr_
 
 cpdef intptr_t create_contraction_trinary(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_b, mode_b, int op_b, intptr_t desc_c, mode_c, int op_c, intptr_t desc_d, mode_d, int op_d, intptr_t desc_e, mode_e, intptr_t desc_compute) except? 0:
     """See `cutensorCreateContractionTrinary`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_b_
-    get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_c_
-    get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_d_
-    get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_e_
-    get_resource_ptr[int32_t](_mode_e_, mode_e, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_b_
+    _cyb_get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_c_
+    _cyb_get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_d_
+    _cyb_get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_e_
+    _cyb_get_resource_ptr[int32_t](_mode_e_, mode_e, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreateContractionTrinary(<const Handle>handle, &desc, <const TensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const TensorDescriptor>desc_b, <const int32_t*>(_mode_b_.data()), <_Operator>op_b, <const TensorDescriptor>desc_c, <const int32_t*>(_mode_c_.data()), <_Operator>op_c, <const TensorDescriptor>desc_d, <const int32_t*>(_mode_d_.data()), <_Operator>op_d, <const TensorDescriptor>desc_e, <const int32_t*>(_mode_e_.data()), <const ComputeDescriptor>desc_compute)
@@ -655,14 +698,14 @@ cpdef contract_trinary(intptr_t handle, intptr_t plan, intptr_t alpha, intptr_t 
 
 cpdef intptr_t create_block_sparse_tensor_descriptor(intptr_t handle, uint32_t num_modes, uint64_t num_non_zero_blocks, num_sections_per_mode, extent, non_zero_coordinates, stride, int data_type) except? 0:
     """See `cutensorCreateBlockSparseTensorDescriptor`."""
-    cdef nullable_unique_ptr[ vector[uint32_t] ] _num_sections_per_mode_
-    get_resource_ptr[uint32_t](_num_sections_per_mode_, num_sections_per_mode, <uint32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _extent_
-    get_resource_ptr[int64_t](_extent_, extent, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _non_zero_coordinates_
-    get_resource_ptr[int32_t](_non_zero_coordinates_, non_zero_coordinates, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _stride_
-    get_resource_ptr[int64_t](_stride_, stride, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[uint32_t] ] _num_sections_per_mode_
+    _cyb_get_resource_ptr[uint32_t](_num_sections_per_mode_, num_sections_per_mode, <uint32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _extent_
+    _cyb_get_resource_ptr[int64_t](_extent_, extent, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _non_zero_coordinates_
+    _cyb_get_resource_ptr[int32_t](_non_zero_coordinates_, non_zero_coordinates, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _stride_
+    _cyb_get_resource_ptr[int64_t](_stride_, stride, <int64_t*>NULL)
     cdef BlockSparseTensorDescriptor desc
     with nogil:
         __status__ = cutensorCreateBlockSparseTensorDescriptor(<Handle>handle, &desc, <const uint32_t>num_modes, <const uint64_t>num_non_zero_blocks, <const uint32_t*>(_num_sections_per_mode_.data()), <const int64_t*>(_extent_.data()), <const int32_t*>(_non_zero_coordinates_.data()), <const int64_t*>(_stride_.data()), <DataType>data_type)
@@ -679,14 +722,14 @@ cpdef destroy_block_sparse_tensor_descriptor(intptr_t desc):
 
 cpdef intptr_t create_block_sparse_contraction(intptr_t handle, intptr_t desc_a, mode_a, int op_a, intptr_t desc_b, mode_b, int op_b, intptr_t desc_c, mode_c, int op_c, intptr_t desc_d, mode_d, intptr_t desc_compute) except? 0:
     """See `cutensorCreateBlockSparseContraction`."""
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_a_
-    get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_b_
-    get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_c_
-    get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int32_t] ] _mode_d_
-    get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_a_
+    _cyb_get_resource_ptr[int32_t](_mode_a_, mode_a, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_b_
+    _cyb_get_resource_ptr[int32_t](_mode_b_, mode_b, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_c_
+    _cyb_get_resource_ptr[int32_t](_mode_c_, mode_c, <int32_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int32_t] ] _mode_d_
+    _cyb_get_resource_ptr[int32_t](_mode_d_, mode_d, <int32_t*>NULL)
     cdef OperationDescriptor desc
     with nogil:
         __status__ = cutensorCreateBlockSparseContraction(<const Handle>handle, &desc, <const BlockSparseTensorDescriptor>desc_a, <const int32_t*>(_mode_a_.data()), <_Operator>op_a, <const BlockSparseTensorDescriptor>desc_b, <const int32_t*>(_mode_b_.data()), <_Operator>op_b, <const BlockSparseTensorDescriptor>desc_c, <const int32_t*>(_mode_c_.data()), <_Operator>op_c, <const BlockSparseTensorDescriptor>desc_d, <const int32_t*>(_mode_d_.data()), <const ComputeDescriptor>desc_compute)
@@ -696,14 +739,14 @@ cpdef intptr_t create_block_sparse_contraction(intptr_t handle, intptr_t desc_a,
 
 cpdef block_sparse_contract(intptr_t handle, intptr_t plan, intptr_t alpha, a, b, intptr_t beta, c, d, intptr_t workspace, uint64_t workspace_size, intptr_t stream):
     """See `cutensorBlockSparseContract`."""
-    cdef nullable_unique_ptr[ vector[void*] ] _a_
-    get_resource_ptrs[void](_a_, a, <void*>NULL)
-    cdef nullable_unique_ptr[ vector[void*] ] _b_
-    get_resource_ptrs[void](_b_, b, <void*>NULL)
-    cdef nullable_unique_ptr[ vector[void*] ] _c_
-    get_resource_ptrs[void](_c_, c, <void*>NULL)
-    cdef nullable_unique_ptr[ vector[void*] ] _d_
-    get_resource_ptrs[void](_d_, d, <void*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _a_
+    _cyb_get_resource_ptrs[void](_a_, a, <void*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _b_
+    _cyb_get_resource_ptrs[void](_b_, b, <void*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _c_
+    _cyb_get_resource_ptrs[void](_c_, c, <void*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _d_
+    _cyb_get_resource_ptrs[void](_d_, d, <void*>NULL)
     with nogil:
         __status__ = cutensorBlockSparseContract(<const Handle>handle, <const Plan>plan, <const void*>alpha, <const void* const*>(_a_.data()), <const void* const*>(_b_.data()), <const void*>beta, <const void* const*>(_c_.data()), <void* const*>(_d_.data()), <void*>workspace, workspace_size, <Stream>stream)
     check_status(__status__)
@@ -711,19 +754,28 @@ cpdef block_sparse_contract(intptr_t handle, intptr_t plan, intptr_t alpha, a, b
 
 cpdef str get_error_string(int error):
     """See `cutensorGetErrorString`."""
+    cdef const char *_output_cstr_
     cdef bytes _output_
-    _output_ = cutensorGetErrorString(<const _Status>error)
+    with nogil:
+        _output_cstr_ = cutensorGetErrorString(<const _Status>error)
+    _output_ = _output_cstr_
     return _output_.decode()
 
 
 cpdef size_t get_version() except? 0:
     """See `cutensorGetVersion`."""
-    return cutensorGetVersion()
+    cdef size_t ret
+    with nogil:
+        ret = cutensorGetVersion()
+    return ret
 
 
 cpdef size_t get_cudart_version() except? 0:
     """See `cutensorGetCudartVersion`."""
-    return cutensorGetCudartVersion()
+    cdef size_t ret
+    with nogil:
+        ret = cutensorGetCudartVersion()
+    return ret
 
 
 cpdef logger_set_file(intptr_t file):
@@ -766,3 +818,4 @@ cpdef logger_force_disable():
 
 
 ###############################################################################
+del _cyb_IntEnum

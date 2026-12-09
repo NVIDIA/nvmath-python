@@ -11,6 +11,36 @@ import numpy as np
 LoggerLike: typing.TypeAlias = logging.Logger | logging.LoggerAdapter
 
 
+def lazy_conjugation_error(operands, *, name: str) -> ValueError | None:
+    """
+    Return a ``ValueError`` if any of the operands has the PyTorch lazy conjugation flag
+    set (e.g. the result of ``tensor.conj()``), else ``None``.
+
+    The flag defers the conjugation until the data is consumed, so it is lost when the
+    library reads the raw memory. This is for operations that can't fuse the conjugation
+    (e.g. as an operator qualifier); other lazy flags are the caller's responsibility.
+
+    The error is returned rather than raised so that distributed constructors can
+    contribute it to the collective problem spec reduction, which makes all processes
+    fail together instead of deadlocking.
+
+    Args:
+        operands: A ``TensorHolder`` or a sequence of them.
+        name: How to refer to the operand(s) in the error message.
+    """
+    if not isinstance(operands, Sequence):
+        operands = (operands,)
+    if any(operand.is_conjugate for operand in operands):
+        return ValueError(f"PyTorch lazy conjugation of {name} is not supported. Resolve it first with resolve_conj().")
+    return None
+
+
+def check_no_lazy_conjugation(operands, *, name: str) -> None:
+    """Raise the error of :func:`lazy_conjugation_error`, if any."""
+    if (error := lazy_conjugation_error(operands, name=name)) is not None:
+        raise error
+
+
 def get_addresses_of_elements(
     shape: Sequence[int],
     stride: Sequence[int],

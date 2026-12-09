@@ -1,8 +1,0 @@
----
-fixes:
-  - |
-    Fixed :class:`nvmath.device.CholeskySolver`, :class:`nvmath.device.LUSolver`, and
-    :class:`nvmath.device.LUPivotSolver` choosing the block dimension, batches per block,
-    and leading dimensions of the solve step independently of the factorization step.
-    The solve step now reuses the values of the factorization, so the two steps no longer
-    disagree when ``block_dim="suggested"`` or ``block_dim`` is not set.

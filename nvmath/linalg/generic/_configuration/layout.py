@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import typing
+
 from nvmath.bindings import cublasLt as cublaslt
 from nvmath.bindings.cublasLt import Order
 from nvmath.linalg._internal.layout import BLASMatrixTraits, BLASMMTraitsView, MMLayoutChecker, MMLayoutCheckerLookupTable
-
-from .qualifiers import MatrixQualifier
+from nvmath.linalg.qualifiers import DiagonalMatrixQualifier, MatrixQualifier
 
 
 def mm_layout_checker_getter(qualifiers: MatrixQualifier) -> MMLayoutChecker:
@@ -261,3 +262,20 @@ CACHED_LAYOUT_CHECKERS: dict[MMLayoutChecker, MMLayoutCheckerLookupTable] = {
     is_supported_trmm_layout_left: TRMM_LAYOUT_LOOKUP_TABLE_LEFT,
     is_supported_trmm_layout_right: TRMM_LAYOUT_LOOKUP_TABLE_RIGHT,
 }
+
+
+def vector_to_square(
+    shape: typing.Sequence[int], strides: typing.Sequence[int], qualifier: MatrixQualifier
+) -> tuple[typing.Sequence[int], typing.Sequence[int]]:
+    """If `qualifier` is a DiagonalMatrixQualifier, convert `shape` and `stride` from a
+    vector to the equivalent square matrix."""
+    if DiagonalMatrixQualifier.is_valid(qualifier):
+        if len(shape) != 1:
+            msg = f"The shape of a diagonal matrix must be 1D; not {shape}."
+            raise ValueError(msg)
+        shape = tuple(shape) * 2
+        if len(strides) != 1:
+            msg = f"The strides of a diagonal matrix must be 1D; not {strides}."
+            raise ValueError(msg)
+        strides = (0, *strides)
+    return shape, strides

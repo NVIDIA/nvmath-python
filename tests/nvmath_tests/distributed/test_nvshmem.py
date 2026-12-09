@@ -79,7 +79,15 @@ def test_nvshmem_malloc(nvmath_distributed):
         pytest.param("torch", marks=[pytest.mark.skipif(not torch_installed(), reason="torch not found")]),
     ],
 )
-def test_allocate_symmetric(package, nvmath_distributed, check_symmetric_memory_leaks):
+@pytest.mark.parametrize(
+    ("shape", "axis_order", "expected_strides"),
+    [
+        pytest.param(SHAPE, "C", (5, 1), id="C"),
+        pytest.param(SHAPE, "F", (1, 2), id="F"),
+        pytest.param((3, 4, 5), (2, 0, 1), (5, 15, 1), id="permuted-3d"),
+    ],
+)
+def test_allocate_symmetric(package, shape, axis_order, expected_strides, nvmath_distributed, check_symmetric_memory_leaks):
     if package == "torch":
         import torch as package
 
@@ -93,12 +101,13 @@ def test_allocate_symmetric(package, nvmath_distributed, check_symmetric_memory_
     device_id = nvmath.distributed.get_context().device_id
     with device_ctx(device_id):
         if package.__name__ == "torch":
-            expected = package.full(SHAPE, VALUE, dtype=dtype, device=f"cuda:{device_id}")
+            expected = package.full(shape, VALUE, dtype=dtype, device=f"cuda:{device_id}")
         else:
-            expected = package.full(SHAPE, VALUE, dtype=dtype)
+            expected = package.full(shape, VALUE, dtype=dtype)
 
-        tensor_sheap = nvmath.distributed.allocate_symmetric_memory(SHAPE, package, dtype=dtype)
+        tensor_sheap = nvmath.distributed.allocate_symmetric_memory(shape, package, dtype=dtype, axis_order=axis_order)
         assert Tensor(tensor_sheap).is_symmetric_memory
+        assert Tensor(tensor_sheap).strides == expected_strides
         tensor_sheap[:] = VALUE
         assert_close(Tensor(tensor_sheap), Tensor(expected))
 
@@ -109,8 +118,8 @@ def test_allocate_symmetric(package, nvmath_distributed, check_symmetric_memory_
     nvmath.distributed.free_symmetric_memory(tensor_sheap)
 
 
-def skip_invalid_params(package, device_id):
-    if package == "cupy" and device_id == "cpu":
+def skip_invalid_params(package, device):
+    if package == "cupy" and device == "cpu":
         # cupy allocation not possible on host memory
         return True
 
@@ -123,16 +132,19 @@ def skip_invalid_params(package, device_id):
         pytest.param("torch", marks=[pytest.mark.skipif(not torch_installed(), reason="torch not found")]),
     ],
 )
-@pytest.mark.parametrize("device_id", ["cpu", 0])
-def test_allocate_non_symmetric(package, device_id, nvmath_distributed, check_symmetric_memory_leaks):
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_allocate_non_symmetric(package, device, nvmath_distributed, check_symmetric_memory_leaks):
     if package == "torch":
         from nvmath.distributed._internal.tensor_ifc_torch import TorchDistributedTensor as Tensor
     elif package == "cupy":
         from nvmath.distributed._internal.tensor_ifc_cupy import CupyDistributedTensor as Tensor
 
     stream = None
-    if device_id != "cpu":
+    if device != "cpu":
+        device_id = nvmath.distributed.get_context().device_id
         stream = get_or_create_stream(device_id, stream=None, op_package=package)
+    else:
+        device_id = "cpu"
     tensor = Tensor.empty(
         SHAPE,
         dtype="int32",
@@ -190,8 +202,6 @@ def test_tensor_to(package, symmetric_memory, nvmath_distributed, check_symmetri
     assert tensor_device.is_symmetric_memory == (symmetric_memory == "nvshmem")
     if symmetric_memory:
         assert nvshmem.ptr(tensor_device.data_ptr, nvshmem.my_pe()) != 0
-        with device_ctx(device_id):
-            tensor_device.free_symmetric()
     else:
         assert nvshmem.ptr(tensor_device.data_ptr, nvshmem.my_pe()) == 0
 
@@ -200,6 +210,10 @@ def test_tensor_to(package, symmetric_memory, nvmath_distributed, check_symmetri
     assert not tensor_cpu_again.is_symmetric_memory
     assert tensor_cpu.data_ptr != tensor_cpu_again.data_ptr
     assert_close(tensor_cpu, tensor_cpu_again, allow_ndbuffer=package == "cupy")
+
+    if symmetric_memory:
+        with device_ctx(device_id):
+            tensor_device.free_symmetric()
 
 
 @pytest.mark.skipif(not cupy_installed(), reason="cupy not found")

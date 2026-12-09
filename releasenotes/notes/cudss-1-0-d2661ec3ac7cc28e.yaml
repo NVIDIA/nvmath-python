@@ -1,0 +1,4 @@
+---
+dependencies:
+  - |
+    Updated to cuDSS 1.0. cuDSS >= 1.0, < 2 is now required.

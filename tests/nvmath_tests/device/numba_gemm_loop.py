@@ -13,15 +13,17 @@ try:
     import cupy
 except ImportError:
     cupy = None
-from numba import cuda
 
 from .helpers_numba import run_and_time
+from .utils.common_axes import Compiler
 
 
 class NumbaGemmLoop:
-    def __init__(self, size, precision, data_type, transpose_mode, block_size, repeat):
+    def __init__(self, compiler: Compiler, size, precision, data_type, transpose_mode, block_size, repeat):
         assert precision == np.float32
         assert data_type == "real"
+
+        cuda = compiler.runtime
 
         MM = Matmul(
             size=size,
@@ -81,6 +83,7 @@ class NumbaGemmLoop:
                     for j in range(n):
                         c_global[i, j] = c_smem[j * ldc + i]
 
+        self._compiler = compiler
         self._precision = precision
         self._kernel = f
         self._size = size
@@ -97,6 +100,7 @@ class NumbaGemmLoop:
 
         if cupy is None:
             pytest.skip("cupy is not available")
+        cuda = self._compiler.runtime
         c = cuda.to_device(cupy.zeros((m, n), dtype=self._precision))
         a_d = cuda.to_device(a)
         b_d = cuda.to_device(b)
@@ -104,7 +108,7 @@ class NumbaGemmLoop:
 
         grid_dim = (1, 1, 1)
 
-        time_ms = run_and_time(self._kernel, grid_dim, self._block_dim, 0, ncycles, a_d, b_d, c_d)
+        time_ms = run_and_time(self._compiler, self._kernel, grid_dim, self._block_dim, 0, ncycles, a_d, b_d, c_d)
 
         output = cupy.array(c_d)
         error = l2error(test=output, ref=reference)

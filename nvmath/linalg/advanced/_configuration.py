@@ -21,20 +21,21 @@ from typing import Literal
 
 import numpy as _np
 
+from nvmath._internal.workspace import WorkspaceAllocator
 from nvmath._utils import CudaDataType
 from nvmath.bindings import cublas  # type: ignore
 from nvmath.bindings import cublasLt as cublaslt  # type: ignore
 from nvmath.internal import enum_utils
 from nvmath.internal.mem_limit import check_memory_str
 from nvmath.internal.tensor_ifc import AnyTensor
-from nvmath.internal.utils import check_or_create_options
-from nvmath.memory import BaseCUDAMemoryManager, BaseCUDAMemoryManagerAsync
+from nvmath.internal.utils import COMMON_SHARED_DOC_MAP, check_or_create_options, docstring_decorator
 
 MatmulEpilog = cublaslt.Epilogue
 MatmulInnerShape = cublaslt.MatmulInnerShape
 MatmulReductionScheme = cublaslt.ReductionScheme
 
 
+@docstring_decorator(COMMON_SHARED_DOC_MAP, skip_missing=True)
 @dataclasses.dataclass
 class MatmulOptions:
     """A data class for providing options to the :class:`Matmul` object and the wrapper
@@ -98,10 +99,7 @@ class MatmulOptions:
             to ensure that the user doesn't inadvertently use the result before it becomes
             available. The default is ``"auto"``.
 
-        allocator: An object that supports the :class:`BaseCUDAMemoryManager` protocol, used
-            to draw device memory. If an allocator is not provided, a memory allocator from
-            the library package will be used (:func:`torch.cuda.caching_allocator_alloc` for
-            PyTorch operands, :func:`cupy.cuda.alloc` otherwise).
+        allocator: {allocator}
 
     .. seealso::
        :class:`Matmul`, :func:`matmul`
@@ -120,7 +118,7 @@ class MatmulOptions:
     logger: Logger | None = None
     memory_limit: int | str | None = r"80%"
     blocking: Literal[True, "auto"] = "auto"
-    allocator: BaseCUDAMemoryManager | None = None
+    allocator: WorkspaceAllocator | None = None
 
     def __post_init__(self):
         #  Defer computing the memory limit till we know the device the network is on.
@@ -148,8 +146,11 @@ class MatmulOptions:
         if self.blocking not in (True, "auto"):
             raise ValueError("The value specified for blocking must be either True or 'auto'.")
 
-        if self.allocator is not None and not isinstance(self.allocator, BaseCUDAMemoryManager | BaseCUDAMemoryManagerAsync):
-            raise TypeError("The allocator must be an object of type that fulfills the BaseCUDAMemoryManager protocol.")
+        if self.allocator is not None and not isinstance(self.allocator, WorkspaceAllocator):
+            raise TypeError(
+                "The allocator must be an object of type that fulfills the BaseCUDAMemoryManager protocol, "
+                "or a cuda.core.MemoryResource."
+            )
 
 
 matrix_qualifiers_dtype = _np.dtype([("structure", object), ("is_conjugate", "<i4")])
@@ -297,12 +298,18 @@ class MatmulQuantizationScales:
     * Scale dtype: ``float8_e4m3fn`` (interpreted by cuBLAS as unsigned UE4M3 values,
       i.e. the bit sign is ignored).
     * FP4 only supports block scaling; ``block_scaling=False`` is not supported for FP4.
+    * For single-GPU FP4 output, ``d`` can optionally specify a scalar or single-element
+      ``float32`` tensor that normalizes the output before block quantization.
+      Its default value is 1. To update it through either reset method, explicitly
+      supply ``d`` during construction, even when its initial value is 1.
+      Reconstruct the result by multiplying the FP4 values by ``d_out_scale`` and
+      dividing by ``d``. Distributed matmul does not support this normalization.
 
     .. note::
        MXFP8 and NVFP4 use "block scaling" where each block of elements has its own
        scale factor, as opposed to FP8 which uses a single per-tensor scale.
-       When ``block_scaling=True``, tensor scales are required; scalar
-       scales are not allowed.
+       When ``block_scaling=True``, A and B require block-scale tensors. The optional
+       global D normalization for single-GPU FP4 output remains a scalar.
 
     .. note::
        When scales are provided as tensors, they must be from the same package

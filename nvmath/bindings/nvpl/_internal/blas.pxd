@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 25.5 to 26.5, generator version 0.3.1.dev1723+geb5f29ab4. Do not modify it directly.
+# This code was automatically generated across versions from 25.5 to 26.5. Do not modify it directly.
 
 from ..cyblas cimport *
 

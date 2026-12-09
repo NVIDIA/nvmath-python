@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Ownership of the output from torch injected matmuls is fully transferred
+    to the client by means of cloning the local buffer (this avoids overwriting
+    the input operand in a linear/mm chain). The torch injection cache is made
+    thread-local.

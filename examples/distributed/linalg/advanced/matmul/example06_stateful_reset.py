@@ -22,7 +22,7 @@ from cuda.core import system
 from mpi4py import MPI
 
 import nvmath.distributed
-from nvmath.distributed.distribution import BlockNonCyclic, ProcessGrid
+from nvmath.distributed.distribution import Slab
 
 # Initialize nvmath.distributed.
 comm = MPI.COMM_WORLD
@@ -41,8 +41,8 @@ m, n, k = 128, 512, 256
 # See example01 for details on matrix distribution and memory layout impact and
 # requirements.
 
-row_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)))  # partitioning on rows
-col_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(1, nranks)))  # partitioning on columns
+row_wise_distribution = Slab.X  # partitioning on rows
+col_wise_distribution = Slab.Y  # partitioning on columns
 
 a = np.random.rand(*row_wise_distribution.shape(rank, (k, m)))
 b = np.random.rand(*col_wise_distribution.shape(rank, (n, k)))
@@ -64,8 +64,8 @@ with nvmath.distributed.linalg.advanced.Matmul(a, b, distributions=distributions
     result = mm.execute()
 
     # Create new operands and bind them.
-    a_new = np.random.rand(*col_wise_distribution.shape(rank, (m, k)))
-    b_new = np.random.rand(*row_wise_distribution.shape(rank, (k, n)))
+    a_new = np.asfortranarray(np.random.rand(*col_wise_distribution.shape(rank, (m, k))))
+    b_new = np.asfortranarray(np.random.rand(*row_wise_distribution.shape(rank, (k, n))))
     mm.reset_operands(a=a_new, b=b_new)
 
     # Execute the new matrix multiplication.

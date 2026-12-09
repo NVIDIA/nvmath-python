@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    Single-GPU matmul now accepts an optional
+    ``quantization_scales.d`` scalar or single-element ``float32`` tensor for
+    block-scaled FP4 output. This tensor-wide normalization defaults to 1 and is
+    applied before generating the per-block output scales. Reconstruct the result
+    by multiplying the FP4 values by ``d_out_scale`` and dividing by the normalization.
+    Distributed matmul does not support this normalization.

@@ -8,14 +8,31 @@ Interface to seamlessly use tensors (or ndarray-like objects) from different lib
 
 from __future__ import annotations  # allows typehint of class methods to return the self class
 
+import functools
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from types import ModuleType
-from typing import Any, Generic, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
 
 from . import typemaps
-from .ndbuffer import NDBuffer
+from ._tensor_storage import TensorStorage
+from .ndbuffer import NDBuffer, StridedLayout
 from .package_ifc import StreamHolder
+
+if TYPE_CHECKING:
+    import numpy as np
+
+
+@functools.lru_cache(maxsize=32)
+def _numpy_dtype_name(dtype: np.dtype) -> str:
+    """Cached ``dtype.name``, which NumPy otherwise computes in Python on every access."""
+    return dtype.name
+
+
+def _check_dense(shape: Sequence[int], strides: Sequence[int]) -> None:
+    """Raise unless the layout (strides in elements) is contiguous in some axis order."""
+    if not StridedLayout(shape, strides, 1).is_contiguous_any:
+        raise ValueError(f"Expected a dense tensor, not shape {tuple(shape)} with strides {tuple(strides)}.")
 
 
 class AnyTensor(Protocol):
@@ -34,7 +51,7 @@ around.
 Tensor = TypeVar("Tensor")
 
 
-class TensorHolder(ABC, Generic[Tensor]):
+class TensorHolder(TensorStorage, ABC, Generic[Tensor]):
     """
     A simple wrapper type for tensors to make the API package-agnostic.
 
@@ -46,12 +63,14 @@ class TensorHolder(ABC, Generic[Tensor]):
     remain wrapped until just before returning to the user.
     """
 
+    __slots__ = ()
+
     name: str
     module: ModuleType
     name_to_dtype: dict[str, Any]
-
-    def __init__(self, tensor: Tensor):
-        self.tensor: Tensor = tensor
+    # The holder classes of the same package for host and for device tensors.
+    host_tensor_class: type[TensorHolder]
+    device_tensor_class: type[TensorHolder]
 
     @property
     @abstractmethod
@@ -122,6 +141,17 @@ class TensorHolder(ABC, Generic[Tensor]):
     @abstractmethod
     def copy_(self, src: TensorHolder, stream_holder: StreamHolder | None) -> None:
         """Overwrite self.tensor (in-place) with a copy of src."""
+        raise NotImplementedError
+
+    def _dense_copy_assuming_contexts_set(self) -> TensorHolder[Tensor]:
+        """
+        Return a copy of self as a new tensor of the same class, device, shape and strides.
+
+        self must be dense, i.e. with no gaps or overlaps in any axis order (the strides of
+        axes of extent 1 are ignored); otherwise, ValueError is raised. For a GPU tensor,
+        the caller must make the device of self current and enter the stream context; the
+        copy is ordered on the current stream of the framework.
+        """
         raise NotImplementedError
 
     @staticmethod

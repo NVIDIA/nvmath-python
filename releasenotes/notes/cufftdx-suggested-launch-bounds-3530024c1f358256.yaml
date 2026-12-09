@@ -1,9 +1,0 @@
----
-issues:
-  - |
-    Kernels using :class:`nvmath.device.FFT` should declare launch bounds when they push
-    GPU resources to the limit, otherwise they may fail to launch with
-    ``CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES``. ``FFT.max_threads_per_block`` is not available
-    yet; as a workaround, compute
-    ``max_threads_per_block = FFT.block_dim.x * FFT.block_dim.y * FFT.block_dim.z`` and
-    pass it as ``@cuda.jit(launch_bounds=(max_threads_per_block, 1))``.

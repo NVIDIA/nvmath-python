@@ -7,9 +7,10 @@ import logging
 import numpy as np
 import pytest
 
+import nvmath
 import nvmath.sparse.ust as ust
 from nvmath.internal.tensor_wrapper import maybe_register_package
-from nvmath.sparse import ComputeType, MatmulOptions, matmul, matmul_matrix_qualifiers_dtype
+from nvmath.sparse import ComputeType, Matmul, MatmulOptions, matmul, matmul_matrix_qualifiers_dtype
 
 from ....linalg.utils import assert_tensors_equal
 from ...utils.common_axes import (
@@ -30,7 +31,6 @@ from ...utils.utils import (
     allow_unsupported_conversion,
     cusparse_may_reject,
     idfn,
-    is_known_linker_error,
 )
 from .utils.data_helpers import (
     calculate_reference,
@@ -38,6 +38,7 @@ from .utils.data_helpers import (
     compare_results,
     create_random_dense_matrix,
     create_random_sparse_matrix,
+    small_torch_operands,
 )
 from .utils.support_matrix import (
     batched_named_formats,
@@ -129,10 +130,6 @@ def run_matmul(
         result = matmul(a, b, c=c, options=options, alpha=alpha, beta=beta, qualifiers=qualifiers)
     except NotImplementedError as e:
         pytest.skip(f"Unable to perform matmul: {e}")
-    except Exception as e:
-        if is_known_linker_error(str(e)):
-            pytest.skip("CUDA linker error: duplicate __half/__nv_bfloat16 symbol (CTK 12.x issue).")
-        raise
 
     check_meta_data(
         a_ref, b_ref, c_ref, framework, operand_placement, None, dtype, (*batch_a, m, k), (*batch_b, k, n), (*batch_c, m, n)
@@ -457,6 +454,30 @@ def test_batching(operand_placement, sparse_array_type, use_ust, batch_dims, bro
 
 
 @pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.xfail(reason="Batch layout check rejects singleton batch axes with stride 0.", raises=ValueError, strict=True)
+def test_singleton_batch_axis_zero_stride():
+    """
+    A singleton batch axis with stride 0 does not change the batch layout and should be
+    accepted.
+    """
+    import torch
+
+    batch, m, n, k = 4, 3, 5, 4
+    a = torch.randn(m, k, device="cuda") * (torch.rand(m, k, device="cuda") > 0.5)
+    b = torch.randn(batch, k, n, device="cuda")
+    c = torch.randn(batch, m, n, device="cuda")
+
+    def add_singleton(t):
+        return t.as_strided((1, batch, *t.shape[1:]), (0, *t.stride()))
+
+    b_singleton, c_singleton = add_singleton(b), add_singleton(c)
+    reference = a @ b_singleton + 0.5 * c_singleton
+
+    result = matmul(a.to_sparse_csr(), b_singleton, c_singleton, beta=0.5)
+    assert_tensors_equal(result, reference)
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
 @pytest.mark.parametrize(
     (
         "operand_placement",
@@ -748,15 +769,18 @@ def test_memory_limit(operand_placement):
 
 
 @pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
-def test_logger():
+@pytest.mark.parametrize("use_ust", [False, True])
+def test_logger(use_ust):
     from io import StringIO
 
     log_stream = StringIO()
     logger = logging.Logger("test_logger", level=logging.DEBUG)
     logger.addHandler(logging.StreamHandler(log_stream))
     options = MatmulOptions(logger=logger)
-    run_options_check(options)
+    run_options_check(options, use_ust=use_ust)
     assert len(log_stream.getvalue()) > 0
+    if use_ust:
+        assert "with the dense representation package" in log_stream.getvalue()
 
 
 @pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
@@ -1240,9 +1264,101 @@ def test_qualifiers_wrong_dtype():
         matmul(a, b, c=c, qualifiers=qualifiers)
 
 
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize(
+    "bad_qualifiers",
+    [
+        [False, False, False],
+        np.zeros((2,), dtype=matmul_matrix_qualifiers_dtype),
+        np.zeros((4,), dtype=matmul_matrix_qualifiers_dtype),
+        np.zeros((3, 1), dtype=matmul_matrix_qualifiers_dtype),
+    ],
+    ids=["list", "short", "long", "multidimensional"],
+)
+def test_qualifiers_invalid_type_and_shape(bad_qualifiers):
+    a = create_random_sparse_matrix(
+        Framework.torch,
+        OperandPlacement.device,
+        SparseArrayType.CSR,
+        8,
+        8,
+        0.5,
+        DType.float32,
+        seed=RNG_SEED,
+        index_dtype=DType.int32,
+    )
+    b = create_random_dense_matrix(Framework.torch, OperandPlacement.device, 8, 8, DType.float32, seed=RNG_SEED)
+    c = create_random_dense_matrix(Framework.torch, OperandPlacement.device, 8, 8, DType.float32, seed=RNG_SEED)
+    with pytest.raises(ValueError, match="qualifiers must be specified as a NumPy array of length 3"):
+        matmul(a, b, c=c, beta=1.0, qualifiers=bad_qualifiers)
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize("b_conj", [False, True])
+@pytest.mark.parametrize("read_only", [False, True])
+def test_qualifiers_preserved_with_lazy_conjugation(b_conj, read_only):
+    a = create_random_sparse_matrix(
+        Framework.torch,
+        OperandPlacement.device,
+        SparseArrayType.CSR,
+        8,
+        8,
+        0.5,
+        DType.complex64,
+        seed=RNG_SEED,
+        index_dtype=DType.int32,
+    )
+    b = create_random_dense_matrix(Framework.torch, OperandPlacement.device, 8, 8, DType.complex64, seed=RNG_SEED).conj()
+    c_init = create_random_dense_matrix(Framework.torch, OperandPlacement.device, 8, 8, DType.complex64, seed=RNG_SEED)
+
+    qualifiers = np.zeros((3,), dtype=matmul_matrix_qualifiers_dtype)
+    qualifiers[1]["is_transpose"] = True
+    qualifiers[1]["is_conjugate"] = b_conj
+    original_qualifiers = qualifiers.copy()
+    qualifiers.flags.writeable = not read_only
+
+    reference = a.to_dense() @ (b.conj().T if b_conj else b.T) + c_init
+    with allow_cusparse_unsupported(enabled=cusparse_may_reject(SparseArrayType.CSR, DType.complex64)):
+        for _ in range(2):
+            c = c_init.clone()
+            result = matmul(a, b, c=c, beta=1.0, qualifiers=qualifiers)
+            assert_tensors_equal(result, reference)
+            np.testing.assert_array_equal(qualifiers, original_qualifiers)
+
+
 def test_invalid_allocator():
     with pytest.raises(TypeError):
         MatmulOptions(allocator="Hello, I'm a real allocator!")
+
+
+def test_matmul_options_normalizes_none_and_rejects_invalid_blocking():
+    options = MatmulOptions(memory_limit=None)
+    assert options.memory_limit == MatmulOptions().memory_limit
+
+    with pytest.raises(ValueError, match="blocking must be either True or 'auto'"):
+        MatmulOptions(blocking=False)
+
+
+@pytest.mark.parametrize(
+    ("helper", "kwargs"),
+    [
+        (nvmath.sparse.compile_matmul_prolog, {"operand_label": "a"}),
+        (nvmath.sparse.compile_matmul_epilog, {}),
+        (nvmath.sparse.compile_matmul_add, {}),
+        (nvmath.sparse.compile_matmul_atomic_add, {}),
+        (nvmath.sparse.compile_matmul_mul, {}),
+    ],
+    ids=lambda v: getattr(v, "__name__", ""),
+)
+def test_compile_helpers_reject_invalid_dtype(helper, kwargs):
+    # Argument validation happens before JIT compilation, so numba is not required.
+    with pytest.raises(ValueError, match="dtype 'int32' is invalid"):
+        helper(lambda value: value, dtype="int32", **kwargs)
+
+
+def test_compile_prolog_rejects_invalid_operand_label():
+    with pytest.raises(ValueError, match="operand label 'invalid' is invalid"):
+        nvmath.sparse.compile_matmul_prolog(lambda value: value, operand_label="invalid", dtype="float32")
 
 
 @pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
@@ -1366,13 +1482,23 @@ def test_layout_mismatch(operand_placement, bad_operand):
     b = create_random_dense_matrix(Framework.torch, operand_placement, k, n, dtype, seed=RNG_SEED)
     c = create_random_dense_matrix(Framework.torch, operand_placement, m, n, dtype, seed=RNG_SEED)
 
+    # No unit stride in either dimension, so no leading dimension describes the layout.
+    # The row stride keeps the rows from overlapping, which matters when c is written.
+    strides = (2 * n, 2)
     if bad_operand == "b":
-        b = torch.empty_strided((k, n), (64, 2), dtype=torch.float32, device=b.device)
+        b = torch.empty_strided((k, n), strides, dtype=torch.float32, device=b.device)
+        b.copy_(torch.rand((k, n)))
     else:
-        c = torch.empty_strided((m, n), (64, 2), dtype=torch.float32, device=c.device)
+        c = torch.empty_strided((m, n), strides, dtype=torch.float32, device=c.device)
+        c.copy_(torch.rand((m, n)))
 
-    with pytest.raises(ValueError, match="Unsupported layout"):
-        matmul(a, b, c=c)
+    if operand_placement == OperandPlacement.host:
+        # A host operand is copied into a dense device mirror, which absorbs its layout.
+        reference = calculate_reference(a, b, c, dtype)
+        compare_results(matmul(a, b, c=c), reference, dtype)
+    else:
+        with pytest.raises(ValueError, match="Unsupported layout"):
+            matmul(a, b, c=c)
 
 
 @pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
@@ -1565,3 +1691,133 @@ def test_unsupported_index_dtype(index_dtype):
 
     with pytest.raises(TypeError, match="is not supported"):
         matmul(a, b, c=c)
+
+
+@pytest.mark.parametrize(
+    "reset, release",
+    [
+        (None, False),
+        ("reset_operands", False),
+        ("reset_operands", True),
+        ("reset_operands_unchecked", False),
+        ("reset_operands_unchecked", True),
+    ],
+    ids=("no_reset", "checked", "checked_after_release", "unchecked", "unchecked_after_release"),
+)
+def test_padded_host_dense_operands(reset, release):
+    """
+    Padded host B and C are copied into dense device mirrors, so the cuSPARSE descriptors
+    must describe the mirrors rather than the host layout, and a checked reset must compare
+    the replacements with the caller's original layout rather than with the mirrors. With A
+    the identity the in-place result is B + C, written back into the caller's padded C
+    without touching its padding.
+    """
+    scipy_sparse = pytest.importorskip("scipy.sparse")
+
+    def padded(values):
+        # The left half of a 4 x 4 array: row stride 4 on the host,
+        # 2 in the dense device mirror.
+        base = np.full((4, 4), -1, dtype=np.float32)
+        base[:, :2] = values
+        return base, base[:, :2]
+
+    a = scipy_sparse.identity(4, dtype=np.float32, format="csr")
+    _, b = padded([[1, 2], [3, 4], [5, 6], [7, 8]])
+    c_base, c = padded([[10, 20], [30, 40], [50, 60], [70, 80]])
+    with Matmul(a, b, c) as mm:
+        mm.plan()
+        if reset is not None:
+            if release:
+                mm.release_operands()
+            _, b = padded([[8, 7], [6, 5], [4, 3], [2, 1]])
+            c_base, c = padded([[80, 70], [60, 50], [40, 30], [20, 10]])
+            getattr(mm, reset)(a=a if release else None, b=b, c=c)
+        c_before = c_base.copy()
+        result = mm.execute()
+
+    assert result is c
+    np.testing.assert_array_equal(c, b + c_before[:, :2])  # beta defaults to 1 for the in-place update
+    np.testing.assert_array_equal(c_base[:, 2:], c_before[:, 2:])
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize("scalar", ["alpha", "beta"])
+def test_scalar_not_convertible(scalar):
+    a, b, c = small_torch_operands()
+    with pytest.raises(ValueError, match=f"The value provided for {scalar} .* is not convertible"):
+        Matmul(a, b, c=c, **{scalar: "not a number"})
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+def test_sparse_tensor_elements_not_supported():
+    import torch
+
+    # A hybrid CSR tensor whose elements are vectors (one dense dimension).
+    a = torch.ones(4, 4, 2, device="cuda").to_sparse_csr(dense_dim=1)
+    b = torch.ones(4, 4, device="cuda")
+    c = torch.zeros(4, 4, device="cuda")
+    with pytest.raises(ValueError, match="contains tensor elements"):
+        Matmul(a, b, c=c)
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+def test_plan_prologs_must_be_a_mapping():
+    a, b, c = small_torch_operands()
+    with Matmul(a, b, c=c) as mm, pytest.raises(TypeError, match="prologs argument must be a mapping"):
+        mm.plan(prologs=[b"ltoir"])
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+def test_plan_empty_prologs_are_ignored(caplog):
+    a, b, c = small_torch_operands()
+    reference = calculate_reference(a, b, c, DType.float32)
+    with caplog.at_level(logging.WARNING), Matmul(a, b, c=c) as mm:
+        mm.plan(prologs={})
+        result = mm.execute()
+    assert "is ignored since it is an empty mapping" in caplog.text
+    compare_results(result, reference, DType.float32)
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize(
+    ("dtype", "alpha", "conjugate_b", "message"),
+    [
+        (DType.float32, 2.0, False, "alpha and/or beta cannot be specified"),
+        (DType.complex64, 1.0, True, "conjugate operation cannot be specified"),
+    ],
+    ids=["scalar", "conjugate"],
+)
+def test_codegen_with_prologs_rejects_scalars_and_conjugation(dtype, alpha, conjugate_b, message):
+    a, b, c = small_torch_operands(dtype)
+    qualifiers = np.zeros((3,), dtype=matmul_matrix_qualifiers_dtype)
+    qualifiers[1]["is_conjugate"] = conjugate_b
+    qualifiers[1]["is_transpose"] = conjugate_b
+    a, b, c = (ust.Tensor.from_package(o) for o in (a, b, c))
+    options = MatmulOptions(codegen=True)
+    # The check happens before the prolog is compiled, so its content is irrelevant.
+    with (
+        Matmul(a, b, c=c, alpha=alpha, qualifiers=qualifiers, options=options) as mm,
+        pytest.raises(NotImplementedError, match=message),
+    ):
+        mm.plan(prologs={"a": b"ltoir"})
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize("degenerate", ["row", "column"])
+def test_degenerate_dense_operands_without_unit_stride(degenerate):
+    import torch
+
+    # Single-row C or single-column B and C, sliced so that neither stride is 1.
+    if degenerate == "column":
+        a, _, _ = small_torch_operands()
+        b = torch.rand(8, 4, device="cuda")[:, ::2][:, :1]
+        c = torch.rand(8, 4, device="cuda")[:, ::2][:, :1]
+    else:
+        a = torch.rand(1, 8, device="cuda").to_sparse_csr()
+        b = torch.rand(8, 8, device="cuda")
+        c = torch.rand(4, 16, device="cuda")[::2, ::2][:1]
+    assert 1 not in c.stride()
+
+    reference = calculate_reference(a, b, c, DType.float32)
+    result = matmul(a, b, c=c, beta=1.0)
+    compare_results(result, reference, DType.float32)

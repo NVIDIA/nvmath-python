@@ -19,8 +19,6 @@ from numba_cuda_mlir.models import PrimitiveModel
 from numba_cuda_mlir.models import register_model as numba_cuda_mlir_register_model
 from numba_cuda_mlir.numba_cuda import types
 from numba_cuda_mlir.numba_cuda.extending import typeof_impl
-from numba_cuda_mlir.numba_cuda.np import numpy_support
-from numba_cuda_mlir.type_defs.vector_types import VectorType
 
 from .types import Complex, Vector
 
@@ -61,11 +59,7 @@ def get_value_ptr(value: Any) -> int:
 
 @overload(get_value_ptr, strict=False, inline="always", typing_registry=typing_registry)
 def ol_get_value_ptr(value):
-    # TODO(numba-cuda-mlir): Known complex types work correctly,
-    # but types.Complex("complex32",types.float16) currently fails.
-    # For now, handle all complex types here explicitly.
-    # Ideally, all of this should be replaced by a generic as_dtype path.
-    dtype = value if isinstance(value, (VectorType, types.Complex)) else numpy_support.as_dtype(value).type
+    dtype = value
 
     def impl(value):
         local = cuda.local.array(shape=(1,), dtype=dtype)
@@ -94,12 +88,18 @@ class HostDescriptorBase(types.Type):
     ) -> None:
         self._host_descriptor = host_descriptor
 
-        attributes = [
-            f"{attr}={getattr(host_descriptor, attr)}" for attr in definition_args if getattr(host_descriptor, attr, None)
-        ]
+        values = {attr: self._definition_value(attr) for attr in definition_args}
+        attributes = [f"{attr}={value}" for attr, value in values.items() if value]
         attributes.sort()
 
         super().__init__(f"{type_kind}({','.join(attributes)})")
+
+    def _definition_value(self, attr: str):
+        """
+        Value of the definition argument ``attr`` used to build the type name. Subclasses
+        may override it, e.g. to avoid reading deprecated public properties.
+        """
+        return getattr(self._host_descriptor, attr, None)
 
     @property
     def host_descriptor(self):
@@ -184,15 +184,14 @@ def register_dummy_type(
 
 @to_numba_type.register(Vector)
 def _(val: Vector) -> types.Type:
-    return getattr(vector_types, f"{np.dtype(val.real_dtype).name}x{val.size}")
+    return getattr(vector_types, f"{to_numba_type(val.real_dtype).name}x{val.size}")
 
 
 @to_numba_type.register(Complex)
 def _(val: Complex) -> types.Type:
-    # real_type = to_numba_type(val.real_dtype)
-    real_type = to_numba_type(np.dtype(val.real_dtype))
+    real_type = to_numba_type(val.real_dtype)
     assert isinstance(real_type, types.Float)
-    return types.Complex(f"complex{real_type.bitwidth * 2}", real_type)
+    return getattr(types, f"complex{real_type.bitwidth * 2}")
 
 
 # TODO: do we need both to_numba_type and typeof_impl for Vector and Complex?

@@ -14,6 +14,7 @@ from typing import TypeAlias
 
 import numpy as np
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath.bindings import cudss
 from nvmath.internal import utils
 
@@ -30,7 +31,13 @@ def _get_scalar_attribute(config_ptr, name, attribute):
     name      = cudss enumerator for the attribute.
     attribute = numpy ndarray object into which the value is stored.
     """
-    cudss.config_get(config_ptr, name, attribute.ctypes.data, attribute.dtype.itemsize, _tls.size_written.ctypes.data)
+    cudss.config_get(
+        config_ptr,
+        name,
+        get_numpy_ndarray_ptr(attribute),
+        attribute.dtype.itemsize,
+        get_numpy_ndarray_ptr(_tls.size_written),
+    )
     assert _tls.size_written[0] <= attribute.dtype.itemsize, "Internal error."
 
 
@@ -41,7 +48,7 @@ def _set_scalar_attribute(config_ptr, name, attribute, value):
     value     = the value to set the attribute to.
     """
     attribute[0] = value
-    cudss.config_set(config_ptr, name, attribute.ctypes.data, attribute.dtype.itemsize)
+    cudss.config_set(config_ptr, name, get_numpy_ndarray_ptr(attribute), attribute.dtype.itemsize)
 
 
 def _check_valid_solver(config):
@@ -75,6 +82,7 @@ class PlanConfig:
         "_matching_alg",
         "_nd_nlevels",
         "_use_superpanels",
+        "_force_nonsymmetric_matching",
     )
 
     def __init__(self, solver):
@@ -95,6 +103,7 @@ class PlanConfig:
         self._matching_alg = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.MATCHING_ALG))
         self._nd_nlevels = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.ND_NLEVELS))
         self._use_superpanels = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.USE_SUPERPANELS))
+        self._force_nonsymmetric_matching = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.FORCE_NONSYMMETRIC_MATCHING))
 
     def _check_valid_solver_wrapper(self, *args, **kwargs):
         _check_valid_solver(self)
@@ -337,6 +346,37 @@ specification."
         """
         _set_scalar_attribute(self._config_ptr, ConfigParamEnum.USE_SUPERPANELS, self._use_superpanels, superpanels_flag)
 
+    @property
+    @utils.precondition(_check_valid_solver_wrapper)
+    def force_nonsymmetric_matching(self):
+        """
+        Query or set the option to force non-symmetric matching for symmetric, Hermitian,
+        SPD and HPD matrices. See the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_
+        for more information.
+        """
+        _get_scalar_attribute(self._config_ptr, ConfigParamEnum.FORCE_NONSYMMETRIC_MATCHING, self._force_nonsymmetric_matching)
+
+        return self._force_nonsymmetric_matching.item()
+
+    @force_nonsymmetric_matching.setter
+    @utils.precondition(_check_valid_solver_wrapper)
+    def force_nonsymmetric_matching(self, value):
+        """
+        Set the option to force non-symmetric matching for symmetric, Hermitian, SPD and
+        HPD matrices. See the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_
+        for more information.
+
+        Args:
+            value: The flag to force non-symmetric matching (Python `int` or `bool`, 0 to
+                preserve symmetry).
+
+        """
+        _set_scalar_attribute(
+            self._config_ptr, ConfigParamEnum.FORCE_NONSYMMETRIC_MATCHING, self._force_nonsymmetric_matching, value
+        )
+
 
 class FactorizationConfig:
     """
@@ -350,6 +390,9 @@ class FactorizationConfig:
         "_factorization_alg",
         "_pivot_epsilon_alg",
         "_pivot_epsilon",
+        "_emulation_mantissa_bit_count",
+        "_downcast_factors",
+        "_memory_optimization",
     )
 
     def __init__(self, solver):
@@ -365,6 +408,9 @@ class FactorizationConfig:
         self._factorization_alg = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.FACTORIZATION_ALG))
         self._pivot_epsilon_alg = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.PIVOT_EPSILON_ALG))
         self._pivot_epsilon = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.PIVOT_EPSILON))
+        self._emulation_mantissa_bit_count = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.EMULATION_MANTISSA_BIT_COUNT))
+        self._downcast_factors = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.DOWNCAST_FACTORS))
+        self._memory_optimization = np.zeros((1,), dtype=get_dtype(ConfigParamEnum.MEMORY_OPTIMIZATION_SETTING))
 
     def _check_valid_solver_wrapper(self, *args, **kwargs):
         _check_valid_solver(self)
@@ -456,6 +502,100 @@ class FactorizationConfig:
 
         """
         _set_scalar_attribute(self._config_ptr, ConfigParamEnum.PIVOT_EPSILON, self._pivot_epsilon, epsilon)
+
+    @property
+    @utils.precondition(_check_valid_solver_wrapper)
+    def emulation_mantissa_bit_count(self):
+        """
+        Query or set the minimum number of mantissa bits preserved by emulated
+        factorization kernels (0 disables emulation). See the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_
+        for more information.
+        """
+        _get_scalar_attribute(
+            self._config_ptr, ConfigParamEnum.EMULATION_MANTISSA_BIT_COUNT, self._emulation_mantissa_bit_count
+        )
+
+        return self._emulation_mantissa_bit_count.item()
+
+    @emulation_mantissa_bit_count.setter
+    @utils.precondition(_check_valid_solver_wrapper)
+    def emulation_mantissa_bit_count(self, value):
+        """
+        Set the minimum number of mantissa bits preserved by emulated factorization
+        kernels (0 disables emulation). See the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_
+        for more information.
+
+        Args:
+            value: The number of mantissa bits as a Python `int`.
+
+        """
+        _set_scalar_attribute(
+            self._config_ptr, ConfigParamEnum.EMULATION_MANTISSA_BIT_COUNT, self._emulation_mantissa_bit_count, value
+        )
+
+    @property
+    @utils.precondition(_check_valid_solver_wrapper)
+    def downcast_factors(self):
+        """
+        Query or set the mode for storing double-precision factors in single precision
+        after factorization. See :class:`nvmath.bindings.cudss.DowncastFactorsMode` and
+        the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_ for more
+        information.
+        """
+        _get_scalar_attribute(self._config_ptr, ConfigParamEnum.DOWNCAST_FACTORS, self._downcast_factors)
+
+        return cudss.DowncastFactorsMode(self._downcast_factors.item())
+
+    @downcast_factors.setter
+    @utils.precondition(_check_valid_solver_wrapper)
+    def downcast_factors(self, value):
+        """
+        Set the mode for storing double-precision factors in single precision after
+        factorization. See :class:`nvmath.bindings.cudss.DowncastFactorsMode` and the
+        `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_ for more
+        information.
+
+        Args:
+            value: The downcast factors mode of type
+            :class:`nvmath.bindings.cudss.DowncastFactorsMode` or Python `int`.
+
+        """
+        value = cudss.DowncastFactorsMode(value)
+        _set_scalar_attribute(self._config_ptr, ConfigParamEnum.DOWNCAST_FACTORS, self._downcast_factors, value)
+
+    @property
+    @utils.precondition(_check_valid_solver_wrapper)
+    def memory_optimization(self):
+        """
+        Query or set the memory optimizations that cuDSS may apply during factorization. See
+        :class:`nvmath.bindings.cudss.MemoryOptimizationFlags` and the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_ for more
+        information.
+        """
+        _get_scalar_attribute(self._config_ptr, ConfigParamEnum.MEMORY_OPTIMIZATION_SETTING, self._memory_optimization)
+
+        return cudss.MemoryOptimizationFlags(self._memory_optimization.item())
+
+    @memory_optimization.setter
+    @utils.precondition(_check_valid_solver_wrapper)
+    def memory_optimization(self, value):
+        """
+        Set the memory optimizations that cuDSS may apply during factorization. See
+        :class:`nvmath.bindings.cudss.MemoryOptimizationFlags` and the `cuDSS documentation
+        <https://docs.nvidia.com/cuda/cudss/types.html#cudssconfigparam-t>`_ for more
+        information.
+
+        Args:
+            value: The memory optimization setting of type
+            :class:`nvmath.bindings.cudss.MemoryOptimizationFlags` or Python `int`.
+
+        """
+        value = cudss.MemoryOptimizationFlags(value)
+        _set_scalar_attribute(self._config_ptr, ConfigParamEnum.MEMORY_OPTIMIZATION_SETTING, self._memory_optimization, value)
 
 
 class SolutionConfig:

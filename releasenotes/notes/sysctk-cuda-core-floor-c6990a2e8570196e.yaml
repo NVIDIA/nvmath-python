@@ -1,0 +1,8 @@
+---
+dependencies:
+  - >
+    The ``sysctk12`` and ``sysctk13`` extras now require ``cuda-core[minimal-sysctk12]``
+    and ``cuda-core[minimal-sysctk13]``. cuda-core 1.3.1 and newer declare their
+    cuda-bindings minimum only in these extras and check it when ``cuda.core`` is
+    imported, so pip and uv no longer install a cuda-core that rejects the installed
+    cuda-bindings.

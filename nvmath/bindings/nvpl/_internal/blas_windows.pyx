@@ -2,32 +2,75 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 25.5 to 26.5, generator version 0.3.1.dev1725+ge72d09d68.d20260601. Do not modify it directly.
+# This code was automatically generated across versions from 25.5 to 26.5. Do not modify it directly.
 
-cimport cython
-from libc.stdint cimport intptr_t
+
+# <<<< PREAMBLE CONTENT >>>>
+
+cimport cython as _cyb_cython
+from libc.stdint cimport (
+    intptr_t,
+    uintptr_t,
+)
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<windows.h>":
+    ctypedef void* HMODULE
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_nvpl_blas_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stddef cimport wchar_t
+from libc.stdint cimport intptr_t, uintptr_t
+from cpython cimport PyMem_Free, PyUnicode_AsWideCharString
 
 import os
 import site
-import threading
 
 from ..._internal.utils import FunctionNotFoundError, NotSupportedError
-
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
-
-# You must 'from .utils import NotSupportedError' before using this template
-
 cdef extern from "windows.h" nogil:
     ctypedef void* HMODULE
     ctypedef void* HANDLE
-    ctypedef void* FARPROC
     ctypedef unsigned long DWORD
     ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
 
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
     cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
     cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
 
@@ -37,7 +80,6 @@ cdef extern from "windows.h" nogil:
         DWORD dwFlags
     )
 
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
 
 cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
     cdef uintptr_t result
@@ -51,32 +93,10 @@ cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
     PyMem_Free(wpath)
     return result
 
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
-    if handle == 0:
-        raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
-
 ###############################################################################
 # Wrapper init
 ###############################################################################
 
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_nvpl_blas_init = False
 cdef str __current_dll_name = ""
 # From MKL 2026.0.0 onward, only mkl_rt.3.dll is shipped; keep mkl_rt.2.dll in the probe order for older installs.
 cdef tuple __lib_dll_names = ("mkl_rt.3.dll", "mkl_rt.2.dll",  "openblas.dll",)
@@ -307,783 +327,704 @@ cdef void* __cblas_dgemm_batch_strided_64 = NULL
 cdef void* __cblas_cgemm_batch_strided_64 = NULL
 cdef void* __cblas_zgemm_batch_strided_64 = NULL
 
+cdef int _init_nvpl_blas() except -1 nogil:
+    global _cyb___py_nvpl_blas_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_nvpl_blas_init: return 0
 
-
-cdef void* load_library() except* with gil:
-    handle = 0
-    cdef str env_lib_dll_name = os.getenv(__env_dll_override_name, "")
-
-    if env_lib_dll_name != "":
-        handle = LoadLibraryExW(env_lib_dll_name, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
-        if handle == 0:
-            raise RuntimeError(
-                f"Failed to dlopen {__env_dll_override_name}={env_lib_dll_name}. "
-                f"Please check that {__env_dll_override_name} is the name of a DLL on the PATH."
-            )
-        else:
-            global __current_dll_name
-            __current_dll_name = env_lib_dll_name
-            return <void*><intptr_t>handle
-
-    if len(__lib_dll_names) == 0:
-        raise RuntimeError("Cannot load a BLAS-compatible library. No DLL names were specified.")
-
-    for dll_name in __lib_dll_names:
-
-        # First, try default search
-        handle = LoadLibraryExW(dll_name, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
-        if handle != 0:
-            global __current_dll_name
-            __current_dll_name = dll_name
-            return <void*><intptr_t>handle
-
-        # Next, check if DLLs are installed via pip
-        for sp in get_site_packages():
-            mod_path = os.path.join(sp, "..", "..", "Library", "bin")
-            if not os.path.isdir(mod_path):
-                continue
-            handle = LoadLibraryExW(
-                # NOTE: LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR needs an abs path.
-                os.path.join(mod_path, dll_name),
-                NULL,
-                # NOTE: Combine default and dll_load so that dependencies of the named DLL
-                # may be found on the default path
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
-            if handle != 0:
-                global __current_dll_name
-                __current_dll_name = dll_name
-                return <void*><intptr_t>handle
-    else:
-        all_libs = ", ".join(__lib_dll_names)
-        raise RuntimeError(
-            f"Failed to dlopen all of the following libraries: {all_libs}. "
-            "Install/add one of these libraries to the PATH or "
-            f"use environment variable {__env_dll_override_name} to name a DLL on the PATH."
-        )
-
-    assert handle != 0
-    return <void*><intptr_t>handle
-
-
-cdef int _check_or_init_nvpl_blas() except -1 nogil:
-    global __py_nvpl_blas_init
-    if __py_nvpl_blas_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_nvpl_blas_init:
-            return 0
-
-        # Load library
-        handle = <intptr_t>load_library()
-
-        # Load function
+        handle = load_library()
         global __MKL_Set_Num_Threads_Local
-        __MKL_Set_Num_Threads_Local = GetProcAddress(handle, 'MKL_Set_Num_Threads_Local')
+        __MKL_Set_Num_Threads_Local = _cyb_GetProcAddress(<HMODULE>handle, 'MKL_Set_Num_Threads_Local')
 
         global __MKL_Set_Num_Threads
-        __MKL_Set_Num_Threads = GetProcAddress(handle, 'MKL_Set_Num_Threads')
+        __MKL_Set_Num_Threads = _cyb_GetProcAddress(<HMODULE>handle, 'MKL_Set_Num_Threads')
 
         global __openblas_set_num_threads
-        __openblas_set_num_threads = GetProcAddress(handle, 'openblas_set_num_threads')
+        __openblas_set_num_threads = _cyb_GetProcAddress(<HMODULE>handle, 'openblas_set_num_threads')
 
         global __openblas_set_num_threads_local
-        __openblas_set_num_threads_local = GetProcAddress(handle, 'openblas_set_num_threads_local')
+        __openblas_set_num_threads_local = _cyb_GetProcAddress(<HMODULE>handle, 'openblas_set_num_threads_local')
 
         global __nvpl_blas_get_version
-        __nvpl_blas_get_version = GetProcAddress(handle, 'nvpl_blas_get_version')
+        __nvpl_blas_get_version = _cyb_GetProcAddress(<HMODULE>handle, 'nvpl_blas_get_version')
 
         global __nvpl_blas_get_max_threads
-        __nvpl_blas_get_max_threads = GetProcAddress(handle, 'nvpl_blas_get_max_threads')
+        __nvpl_blas_get_max_threads = _cyb_GetProcAddress(<HMODULE>handle, 'nvpl_blas_get_max_threads')
 
         global __nvpl_blas_set_num_threads
-        __nvpl_blas_set_num_threads = GetProcAddress(handle, 'nvpl_blas_set_num_threads')
+        __nvpl_blas_set_num_threads = _cyb_GetProcAddress(<HMODULE>handle, 'nvpl_blas_set_num_threads')
 
         global __nvpl_blas_set_num_threads_local
-        __nvpl_blas_set_num_threads_local = GetProcAddress(handle, 'nvpl_blas_set_num_threads_local')
+        __nvpl_blas_set_num_threads_local = _cyb_GetProcAddress(<HMODULE>handle, 'nvpl_blas_set_num_threads_local')
 
         global __cblas_sgemv
-        __cblas_sgemv = GetProcAddress(handle, 'cblas_sgemv')
+        __cblas_sgemv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemv')
 
         global __cblas_sgbmv
-        __cblas_sgbmv = GetProcAddress(handle, 'cblas_sgbmv')
+        __cblas_sgbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgbmv')
 
         global __cblas_strmv
-        __cblas_strmv = GetProcAddress(handle, 'cblas_strmv')
+        __cblas_strmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strmv')
 
         global __cblas_stbmv
-        __cblas_stbmv = GetProcAddress(handle, 'cblas_stbmv')
+        __cblas_stbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stbmv')
 
         global __cblas_stpmv
-        __cblas_stpmv = GetProcAddress(handle, 'cblas_stpmv')
+        __cblas_stpmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stpmv')
 
         global __cblas_strsv
-        __cblas_strsv = GetProcAddress(handle, 'cblas_strsv')
+        __cblas_strsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strsv')
 
         global __cblas_stbsv
-        __cblas_stbsv = GetProcAddress(handle, 'cblas_stbsv')
+        __cblas_stbsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stbsv')
 
         global __cblas_stpsv
-        __cblas_stpsv = GetProcAddress(handle, 'cblas_stpsv')
+        __cblas_stpsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stpsv')
 
         global __cblas_dgemv
-        __cblas_dgemv = GetProcAddress(handle, 'cblas_dgemv')
+        __cblas_dgemv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemv')
 
         global __cblas_dgbmv
-        __cblas_dgbmv = GetProcAddress(handle, 'cblas_dgbmv')
+        __cblas_dgbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgbmv')
 
         global __cblas_dtrmv
-        __cblas_dtrmv = GetProcAddress(handle, 'cblas_dtrmv')
+        __cblas_dtrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrmv')
 
         global __cblas_dtbmv
-        __cblas_dtbmv = GetProcAddress(handle, 'cblas_dtbmv')
+        __cblas_dtbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtbmv')
 
         global __cblas_dtpmv
-        __cblas_dtpmv = GetProcAddress(handle, 'cblas_dtpmv')
+        __cblas_dtpmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtpmv')
 
         global __cblas_dtrsv
-        __cblas_dtrsv = GetProcAddress(handle, 'cblas_dtrsv')
+        __cblas_dtrsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrsv')
 
         global __cblas_dtbsv
-        __cblas_dtbsv = GetProcAddress(handle, 'cblas_dtbsv')
+        __cblas_dtbsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtbsv')
 
         global __cblas_dtpsv
-        __cblas_dtpsv = GetProcAddress(handle, 'cblas_dtpsv')
+        __cblas_dtpsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtpsv')
 
         global __cblas_cgemv
-        __cblas_cgemv = GetProcAddress(handle, 'cblas_cgemv')
+        __cblas_cgemv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemv')
 
         global __cblas_cgbmv
-        __cblas_cgbmv = GetProcAddress(handle, 'cblas_cgbmv')
+        __cblas_cgbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgbmv')
 
         global __cblas_ctrmv
-        __cblas_ctrmv = GetProcAddress(handle, 'cblas_ctrmv')
+        __cblas_ctrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrmv')
 
         global __cblas_ctbmv
-        __cblas_ctbmv = GetProcAddress(handle, 'cblas_ctbmv')
+        __cblas_ctbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctbmv')
 
         global __cblas_ctpmv
-        __cblas_ctpmv = GetProcAddress(handle, 'cblas_ctpmv')
+        __cblas_ctpmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctpmv')
 
         global __cblas_ctrsv
-        __cblas_ctrsv = GetProcAddress(handle, 'cblas_ctrsv')
+        __cblas_ctrsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrsv')
 
         global __cblas_ctbsv
-        __cblas_ctbsv = GetProcAddress(handle, 'cblas_ctbsv')
+        __cblas_ctbsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctbsv')
 
         global __cblas_ctpsv
-        __cblas_ctpsv = GetProcAddress(handle, 'cblas_ctpsv')
+        __cblas_ctpsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctpsv')
 
         global __cblas_zgemv
-        __cblas_zgemv = GetProcAddress(handle, 'cblas_zgemv')
+        __cblas_zgemv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemv')
 
         global __cblas_zgbmv
-        __cblas_zgbmv = GetProcAddress(handle, 'cblas_zgbmv')
+        __cblas_zgbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgbmv')
 
         global __cblas_ztrmv
-        __cblas_ztrmv = GetProcAddress(handle, 'cblas_ztrmv')
+        __cblas_ztrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrmv')
 
         global __cblas_ztbmv
-        __cblas_ztbmv = GetProcAddress(handle, 'cblas_ztbmv')
+        __cblas_ztbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztbmv')
 
         global __cblas_ztpmv
-        __cblas_ztpmv = GetProcAddress(handle, 'cblas_ztpmv')
+        __cblas_ztpmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztpmv')
 
         global __cblas_ztrsv
-        __cblas_ztrsv = GetProcAddress(handle, 'cblas_ztrsv')
+        __cblas_ztrsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrsv')
 
         global __cblas_ztbsv
-        __cblas_ztbsv = GetProcAddress(handle, 'cblas_ztbsv')
+        __cblas_ztbsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztbsv')
 
         global __cblas_ztpsv
-        __cblas_ztpsv = GetProcAddress(handle, 'cblas_ztpsv')
+        __cblas_ztpsv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztpsv')
 
         global __cblas_ssymv
-        __cblas_ssymv = GetProcAddress(handle, 'cblas_ssymv')
+        __cblas_ssymv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssymv')
 
         global __cblas_ssbmv
-        __cblas_ssbmv = GetProcAddress(handle, 'cblas_ssbmv')
+        __cblas_ssbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssbmv')
 
         global __cblas_sspmv
-        __cblas_sspmv = GetProcAddress(handle, 'cblas_sspmv')
+        __cblas_sspmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sspmv')
 
         global __cblas_sger
-        __cblas_sger = GetProcAddress(handle, 'cblas_sger')
+        __cblas_sger = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sger')
 
         global __cblas_ssyr
-        __cblas_ssyr = GetProcAddress(handle, 'cblas_ssyr')
+        __cblas_ssyr = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyr')
 
         global __cblas_sspr
-        __cblas_sspr = GetProcAddress(handle, 'cblas_sspr')
+        __cblas_sspr = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sspr')
 
         global __cblas_ssyr2
-        __cblas_ssyr2 = GetProcAddress(handle, 'cblas_ssyr2')
+        __cblas_ssyr2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyr2')
 
         global __cblas_sspr2
-        __cblas_sspr2 = GetProcAddress(handle, 'cblas_sspr2')
+        __cblas_sspr2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sspr2')
 
         global __cblas_dsymv
-        __cblas_dsymv = GetProcAddress(handle, 'cblas_dsymv')
+        __cblas_dsymv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsymv')
 
         global __cblas_dsbmv
-        __cblas_dsbmv = GetProcAddress(handle, 'cblas_dsbmv')
+        __cblas_dsbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsbmv')
 
         global __cblas_dspmv
-        __cblas_dspmv = GetProcAddress(handle, 'cblas_dspmv')
+        __cblas_dspmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dspmv')
 
         global __cblas_dger
-        __cblas_dger = GetProcAddress(handle, 'cblas_dger')
+        __cblas_dger = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dger')
 
         global __cblas_dsyr
-        __cblas_dsyr = GetProcAddress(handle, 'cblas_dsyr')
+        __cblas_dsyr = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyr')
 
         global __cblas_dspr
-        __cblas_dspr = GetProcAddress(handle, 'cblas_dspr')
+        __cblas_dspr = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dspr')
 
         global __cblas_dsyr2
-        __cblas_dsyr2 = GetProcAddress(handle, 'cblas_dsyr2')
+        __cblas_dsyr2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyr2')
 
         global __cblas_dspr2
-        __cblas_dspr2 = GetProcAddress(handle, 'cblas_dspr2')
+        __cblas_dspr2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dspr2')
 
         global __cblas_chemv
-        __cblas_chemv = GetProcAddress(handle, 'cblas_chemv')
+        __cblas_chemv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chemv')
 
         global __cblas_chbmv
-        __cblas_chbmv = GetProcAddress(handle, 'cblas_chbmv')
+        __cblas_chbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chbmv')
 
         global __cblas_chpmv
-        __cblas_chpmv = GetProcAddress(handle, 'cblas_chpmv')
+        __cblas_chpmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chpmv')
 
         global __cblas_cgeru
-        __cblas_cgeru = GetProcAddress(handle, 'cblas_cgeru')
+        __cblas_cgeru = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgeru')
 
         global __cblas_cgerc
-        __cblas_cgerc = GetProcAddress(handle, 'cblas_cgerc')
+        __cblas_cgerc = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgerc')
 
         global __cblas_cher
-        __cblas_cher = GetProcAddress(handle, 'cblas_cher')
+        __cblas_cher = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cher')
 
         global __cblas_chpr
-        __cblas_chpr = GetProcAddress(handle, 'cblas_chpr')
+        __cblas_chpr = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chpr')
 
         global __cblas_cher2
-        __cblas_cher2 = GetProcAddress(handle, 'cblas_cher2')
+        __cblas_cher2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cher2')
 
         global __cblas_chpr2
-        __cblas_chpr2 = GetProcAddress(handle, 'cblas_chpr2')
+        __cblas_chpr2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chpr2')
 
         global __cblas_zhemv
-        __cblas_zhemv = GetProcAddress(handle, 'cblas_zhemv')
+        __cblas_zhemv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhemv')
 
         global __cblas_zhbmv
-        __cblas_zhbmv = GetProcAddress(handle, 'cblas_zhbmv')
+        __cblas_zhbmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhbmv')
 
         global __cblas_zhpmv
-        __cblas_zhpmv = GetProcAddress(handle, 'cblas_zhpmv')
+        __cblas_zhpmv = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhpmv')
 
         global __cblas_zgeru
-        __cblas_zgeru = GetProcAddress(handle, 'cblas_zgeru')
+        __cblas_zgeru = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgeru')
 
         global __cblas_zgerc
-        __cblas_zgerc = GetProcAddress(handle, 'cblas_zgerc')
+        __cblas_zgerc = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgerc')
 
         global __cblas_zher
-        __cblas_zher = GetProcAddress(handle, 'cblas_zher')
+        __cblas_zher = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zher')
 
         global __cblas_zhpr
-        __cblas_zhpr = GetProcAddress(handle, 'cblas_zhpr')
+        __cblas_zhpr = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhpr')
 
         global __cblas_zher2
-        __cblas_zher2 = GetProcAddress(handle, 'cblas_zher2')
+        __cblas_zher2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zher2')
 
         global __cblas_zhpr2
-        __cblas_zhpr2 = GetProcAddress(handle, 'cblas_zhpr2')
+        __cblas_zhpr2 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhpr2')
 
         global __cblas_sgemm
-        __cblas_sgemm = GetProcAddress(handle, 'cblas_sgemm')
+        __cblas_sgemm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemm')
 
         global __cblas_ssymm
-        __cblas_ssymm = GetProcAddress(handle, 'cblas_ssymm')
+        __cblas_ssymm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssymm')
 
         global __cblas_ssyrk
-        __cblas_ssyrk = GetProcAddress(handle, 'cblas_ssyrk')
+        __cblas_ssyrk = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyrk')
 
         global __cblas_ssyr2k
-        __cblas_ssyr2k = GetProcAddress(handle, 'cblas_ssyr2k')
+        __cblas_ssyr2k = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyr2k')
 
         global __cblas_strmm
-        __cblas_strmm = GetProcAddress(handle, 'cblas_strmm')
+        __cblas_strmm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strmm')
 
         global __cblas_strsm
-        __cblas_strsm = GetProcAddress(handle, 'cblas_strsm')
+        __cblas_strsm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strsm')
 
         global __cblas_dgemm
-        __cblas_dgemm = GetProcAddress(handle, 'cblas_dgemm')
+        __cblas_dgemm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemm')
 
         global __cblas_dsymm
-        __cblas_dsymm = GetProcAddress(handle, 'cblas_dsymm')
+        __cblas_dsymm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsymm')
 
         global __cblas_dsyrk
-        __cblas_dsyrk = GetProcAddress(handle, 'cblas_dsyrk')
+        __cblas_dsyrk = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyrk')
 
         global __cblas_dsyr2k
-        __cblas_dsyr2k = GetProcAddress(handle, 'cblas_dsyr2k')
+        __cblas_dsyr2k = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyr2k')
 
         global __cblas_dtrmm
-        __cblas_dtrmm = GetProcAddress(handle, 'cblas_dtrmm')
+        __cblas_dtrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrmm')
 
         global __cblas_dtrsm
-        __cblas_dtrsm = GetProcAddress(handle, 'cblas_dtrsm')
+        __cblas_dtrsm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrsm')
 
         global __cblas_cgemm
-        __cblas_cgemm = GetProcAddress(handle, 'cblas_cgemm')
+        __cblas_cgemm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemm')
 
         global __cblas_csymm
-        __cblas_csymm = GetProcAddress(handle, 'cblas_csymm')
+        __cblas_csymm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_csymm')
 
         global __cblas_csyrk
-        __cblas_csyrk = GetProcAddress(handle, 'cblas_csyrk')
+        __cblas_csyrk = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_csyrk')
 
         global __cblas_csyr2k
-        __cblas_csyr2k = GetProcAddress(handle, 'cblas_csyr2k')
+        __cblas_csyr2k = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_csyr2k')
 
         global __cblas_ctrmm
-        __cblas_ctrmm = GetProcAddress(handle, 'cblas_ctrmm')
+        __cblas_ctrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrmm')
 
         global __cblas_ctrsm
-        __cblas_ctrsm = GetProcAddress(handle, 'cblas_ctrsm')
+        __cblas_ctrsm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrsm')
 
         global __cblas_zgemm
-        __cblas_zgemm = GetProcAddress(handle, 'cblas_zgemm')
+        __cblas_zgemm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemm')
 
         global __cblas_zsymm
-        __cblas_zsymm = GetProcAddress(handle, 'cblas_zsymm')
+        __cblas_zsymm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zsymm')
 
         global __cblas_zsyrk
-        __cblas_zsyrk = GetProcAddress(handle, 'cblas_zsyrk')
+        __cblas_zsyrk = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zsyrk')
 
         global __cblas_zsyr2k
-        __cblas_zsyr2k = GetProcAddress(handle, 'cblas_zsyr2k')
+        __cblas_zsyr2k = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zsyr2k')
 
         global __cblas_ztrmm
-        __cblas_ztrmm = GetProcAddress(handle, 'cblas_ztrmm')
+        __cblas_ztrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrmm')
 
         global __cblas_ztrsm
-        __cblas_ztrsm = GetProcAddress(handle, 'cblas_ztrsm')
+        __cblas_ztrsm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrsm')
 
         global __cblas_chemm
-        __cblas_chemm = GetProcAddress(handle, 'cblas_chemm')
+        __cblas_chemm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chemm')
 
         global __cblas_cherk
-        __cblas_cherk = GetProcAddress(handle, 'cblas_cherk')
+        __cblas_cherk = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cherk')
 
         global __cblas_cher2k
-        __cblas_cher2k = GetProcAddress(handle, 'cblas_cher2k')
+        __cblas_cher2k = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cher2k')
 
         global __cblas_zhemm
-        __cblas_zhemm = GetProcAddress(handle, 'cblas_zhemm')
+        __cblas_zhemm = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhemm')
 
         global __cblas_zherk
-        __cblas_zherk = GetProcAddress(handle, 'cblas_zherk')
+        __cblas_zherk = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zherk')
 
         global __cblas_zher2k
-        __cblas_zher2k = GetProcAddress(handle, 'cblas_zher2k')
+        __cblas_zher2k = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zher2k')
 
         global __cblas_sgemm_batch
-        __cblas_sgemm_batch = GetProcAddress(handle, 'cblas_sgemm_batch')
+        __cblas_sgemm_batch = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemm_batch')
 
         global __cblas_dgemm_batch
-        __cblas_dgemm_batch = GetProcAddress(handle, 'cblas_dgemm_batch')
+        __cblas_dgemm_batch = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemm_batch')
 
         global __cblas_cgemm_batch
-        __cblas_cgemm_batch = GetProcAddress(handle, 'cblas_cgemm_batch')
+        __cblas_cgemm_batch = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemm_batch')
 
         global __cblas_zgemm_batch
-        __cblas_zgemm_batch = GetProcAddress(handle, 'cblas_zgemm_batch')
+        __cblas_zgemm_batch = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemm_batch')
 
         global __cblas_sgemm_batch_strided
-        __cblas_sgemm_batch_strided = GetProcAddress(handle, 'cblas_sgemm_batch_strided')
+        __cblas_sgemm_batch_strided = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemm_batch_strided')
 
         global __cblas_dgemm_batch_strided
-        __cblas_dgemm_batch_strided = GetProcAddress(handle, 'cblas_dgemm_batch_strided')
+        __cblas_dgemm_batch_strided = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemm_batch_strided')
 
         global __cblas_cgemm_batch_strided
-        __cblas_cgemm_batch_strided = GetProcAddress(handle, 'cblas_cgemm_batch_strided')
+        __cblas_cgemm_batch_strided = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemm_batch_strided')
 
         global __cblas_zgemm_batch_strided
-        __cblas_zgemm_batch_strided = GetProcAddress(handle, 'cblas_zgemm_batch_strided')
+        __cblas_zgemm_batch_strided = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemm_batch_strided')
 
         global __cblas_sgemmt
-        __cblas_sgemmt = GetProcAddress(handle, 'cblas_sgemmt')
+        __cblas_sgemmt = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemmt')
 
         global __cblas_dgemmt
-        __cblas_dgemmt = GetProcAddress(handle, 'cblas_dgemmt')
+        __cblas_dgemmt = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemmt')
 
         global __cblas_cgemmt
-        __cblas_cgemmt = GetProcAddress(handle, 'cblas_cgemmt')
+        __cblas_cgemmt = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemmt')
 
         global __cblas_zgemmt
-        __cblas_zgemmt = GetProcAddress(handle, 'cblas_zgemmt')
+        __cblas_zgemmt = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemmt')
 
         global __cblas_sgemv_64
-        __cblas_sgemv_64 = GetProcAddress(handle, 'cblas_sgemv_64')
+        __cblas_sgemv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemv_64')
 
         global __cblas_sgbmv_64
-        __cblas_sgbmv_64 = GetProcAddress(handle, 'cblas_sgbmv_64')
+        __cblas_sgbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgbmv_64')
 
         global __cblas_strmv_64
-        __cblas_strmv_64 = GetProcAddress(handle, 'cblas_strmv_64')
+        __cblas_strmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strmv_64')
 
         global __cblas_stbmv_64
-        __cblas_stbmv_64 = GetProcAddress(handle, 'cblas_stbmv_64')
+        __cblas_stbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stbmv_64')
 
         global __cblas_stpmv_64
-        __cblas_stpmv_64 = GetProcAddress(handle, 'cblas_stpmv_64')
+        __cblas_stpmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stpmv_64')
 
         global __cblas_strsv_64
-        __cblas_strsv_64 = GetProcAddress(handle, 'cblas_strsv_64')
+        __cblas_strsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strsv_64')
 
         global __cblas_stbsv_64
-        __cblas_stbsv_64 = GetProcAddress(handle, 'cblas_stbsv_64')
+        __cblas_stbsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stbsv_64')
 
         global __cblas_stpsv_64
-        __cblas_stpsv_64 = GetProcAddress(handle, 'cblas_stpsv_64')
+        __cblas_stpsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_stpsv_64')
 
         global __cblas_dgemv_64
-        __cblas_dgemv_64 = GetProcAddress(handle, 'cblas_dgemv_64')
+        __cblas_dgemv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemv_64')
 
         global __cblas_dgbmv_64
-        __cblas_dgbmv_64 = GetProcAddress(handle, 'cblas_dgbmv_64')
+        __cblas_dgbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgbmv_64')
 
         global __cblas_dtrmv_64
-        __cblas_dtrmv_64 = GetProcAddress(handle, 'cblas_dtrmv_64')
+        __cblas_dtrmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrmv_64')
 
         global __cblas_dtbmv_64
-        __cblas_dtbmv_64 = GetProcAddress(handle, 'cblas_dtbmv_64')
+        __cblas_dtbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtbmv_64')
 
         global __cblas_dtpmv_64
-        __cblas_dtpmv_64 = GetProcAddress(handle, 'cblas_dtpmv_64')
+        __cblas_dtpmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtpmv_64')
 
         global __cblas_dtrsv_64
-        __cblas_dtrsv_64 = GetProcAddress(handle, 'cblas_dtrsv_64')
+        __cblas_dtrsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrsv_64')
 
         global __cblas_dtbsv_64
-        __cblas_dtbsv_64 = GetProcAddress(handle, 'cblas_dtbsv_64')
+        __cblas_dtbsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtbsv_64')
 
         global __cblas_dtpsv_64
-        __cblas_dtpsv_64 = GetProcAddress(handle, 'cblas_dtpsv_64')
+        __cblas_dtpsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtpsv_64')
 
         global __cblas_cgemv_64
-        __cblas_cgemv_64 = GetProcAddress(handle, 'cblas_cgemv_64')
+        __cblas_cgemv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemv_64')
 
         global __cblas_cgbmv_64
-        __cblas_cgbmv_64 = GetProcAddress(handle, 'cblas_cgbmv_64')
+        __cblas_cgbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgbmv_64')
 
         global __cblas_ctrmv_64
-        __cblas_ctrmv_64 = GetProcAddress(handle, 'cblas_ctrmv_64')
+        __cblas_ctrmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrmv_64')
 
         global __cblas_ctbmv_64
-        __cblas_ctbmv_64 = GetProcAddress(handle, 'cblas_ctbmv_64')
+        __cblas_ctbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctbmv_64')
 
         global __cblas_ctpmv_64
-        __cblas_ctpmv_64 = GetProcAddress(handle, 'cblas_ctpmv_64')
+        __cblas_ctpmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctpmv_64')
 
         global __cblas_ctrsv_64
-        __cblas_ctrsv_64 = GetProcAddress(handle, 'cblas_ctrsv_64')
+        __cblas_ctrsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrsv_64')
 
         global __cblas_ctbsv_64
-        __cblas_ctbsv_64 = GetProcAddress(handle, 'cblas_ctbsv_64')
+        __cblas_ctbsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctbsv_64')
 
         global __cblas_ctpsv_64
-        __cblas_ctpsv_64 = GetProcAddress(handle, 'cblas_ctpsv_64')
+        __cblas_ctpsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctpsv_64')
 
         global __cblas_zgemv_64
-        __cblas_zgemv_64 = GetProcAddress(handle, 'cblas_zgemv_64')
+        __cblas_zgemv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemv_64')
 
         global __cblas_zgbmv_64
-        __cblas_zgbmv_64 = GetProcAddress(handle, 'cblas_zgbmv_64')
+        __cblas_zgbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgbmv_64')
 
         global __cblas_ztrmv_64
-        __cblas_ztrmv_64 = GetProcAddress(handle, 'cblas_ztrmv_64')
+        __cblas_ztrmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrmv_64')
 
         global __cblas_ztbmv_64
-        __cblas_ztbmv_64 = GetProcAddress(handle, 'cblas_ztbmv_64')
+        __cblas_ztbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztbmv_64')
 
         global __cblas_ztpmv_64
-        __cblas_ztpmv_64 = GetProcAddress(handle, 'cblas_ztpmv_64')
+        __cblas_ztpmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztpmv_64')
 
         global __cblas_ztrsv_64
-        __cblas_ztrsv_64 = GetProcAddress(handle, 'cblas_ztrsv_64')
+        __cblas_ztrsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrsv_64')
 
         global __cblas_ztbsv_64
-        __cblas_ztbsv_64 = GetProcAddress(handle, 'cblas_ztbsv_64')
+        __cblas_ztbsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztbsv_64')
 
         global __cblas_ztpsv_64
-        __cblas_ztpsv_64 = GetProcAddress(handle, 'cblas_ztpsv_64')
+        __cblas_ztpsv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztpsv_64')
 
         global __cblas_ssymv_64
-        __cblas_ssymv_64 = GetProcAddress(handle, 'cblas_ssymv_64')
+        __cblas_ssymv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssymv_64')
 
         global __cblas_ssbmv_64
-        __cblas_ssbmv_64 = GetProcAddress(handle, 'cblas_ssbmv_64')
+        __cblas_ssbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssbmv_64')
 
         global __cblas_sspmv_64
-        __cblas_sspmv_64 = GetProcAddress(handle, 'cblas_sspmv_64')
+        __cblas_sspmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sspmv_64')
 
         global __cblas_sger_64
-        __cblas_sger_64 = GetProcAddress(handle, 'cblas_sger_64')
+        __cblas_sger_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sger_64')
 
         global __cblas_ssyr_64
-        __cblas_ssyr_64 = GetProcAddress(handle, 'cblas_ssyr_64')
+        __cblas_ssyr_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyr_64')
 
         global __cblas_sspr_64
-        __cblas_sspr_64 = GetProcAddress(handle, 'cblas_sspr_64')
+        __cblas_sspr_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sspr_64')
 
         global __cblas_ssyr2_64
-        __cblas_ssyr2_64 = GetProcAddress(handle, 'cblas_ssyr2_64')
+        __cblas_ssyr2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyr2_64')
 
         global __cblas_sspr2_64
-        __cblas_sspr2_64 = GetProcAddress(handle, 'cblas_sspr2_64')
+        __cblas_sspr2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sspr2_64')
 
         global __cblas_dsymv_64
-        __cblas_dsymv_64 = GetProcAddress(handle, 'cblas_dsymv_64')
+        __cblas_dsymv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsymv_64')
 
         global __cblas_dsbmv_64
-        __cblas_dsbmv_64 = GetProcAddress(handle, 'cblas_dsbmv_64')
+        __cblas_dsbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsbmv_64')
 
         global __cblas_dspmv_64
-        __cblas_dspmv_64 = GetProcAddress(handle, 'cblas_dspmv_64')
+        __cblas_dspmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dspmv_64')
 
         global __cblas_dger_64
-        __cblas_dger_64 = GetProcAddress(handle, 'cblas_dger_64')
+        __cblas_dger_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dger_64')
 
         global __cblas_dsyr_64
-        __cblas_dsyr_64 = GetProcAddress(handle, 'cblas_dsyr_64')
+        __cblas_dsyr_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyr_64')
 
         global __cblas_dspr_64
-        __cblas_dspr_64 = GetProcAddress(handle, 'cblas_dspr_64')
+        __cblas_dspr_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dspr_64')
 
         global __cblas_dsyr2_64
-        __cblas_dsyr2_64 = GetProcAddress(handle, 'cblas_dsyr2_64')
+        __cblas_dsyr2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyr2_64')
 
         global __cblas_dspr2_64
-        __cblas_dspr2_64 = GetProcAddress(handle, 'cblas_dspr2_64')
+        __cblas_dspr2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dspr2_64')
 
         global __cblas_chemv_64
-        __cblas_chemv_64 = GetProcAddress(handle, 'cblas_chemv_64')
+        __cblas_chemv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chemv_64')
 
         global __cblas_chbmv_64
-        __cblas_chbmv_64 = GetProcAddress(handle, 'cblas_chbmv_64')
+        __cblas_chbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chbmv_64')
 
         global __cblas_chpmv_64
-        __cblas_chpmv_64 = GetProcAddress(handle, 'cblas_chpmv_64')
+        __cblas_chpmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chpmv_64')
 
         global __cblas_cgeru_64
-        __cblas_cgeru_64 = GetProcAddress(handle, 'cblas_cgeru_64')
+        __cblas_cgeru_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgeru_64')
 
         global __cblas_cgerc_64
-        __cblas_cgerc_64 = GetProcAddress(handle, 'cblas_cgerc_64')
+        __cblas_cgerc_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgerc_64')
 
         global __cblas_cher_64
-        __cblas_cher_64 = GetProcAddress(handle, 'cblas_cher_64')
+        __cblas_cher_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cher_64')
 
         global __cblas_chpr_64
-        __cblas_chpr_64 = GetProcAddress(handle, 'cblas_chpr_64')
+        __cblas_chpr_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chpr_64')
 
         global __cblas_cher2_64
-        __cblas_cher2_64 = GetProcAddress(handle, 'cblas_cher2_64')
+        __cblas_cher2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cher2_64')
 
         global __cblas_chpr2_64
-        __cblas_chpr2_64 = GetProcAddress(handle, 'cblas_chpr2_64')
+        __cblas_chpr2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chpr2_64')
 
         global __cblas_zhemv_64
-        __cblas_zhemv_64 = GetProcAddress(handle, 'cblas_zhemv_64')
+        __cblas_zhemv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhemv_64')
 
         global __cblas_zhbmv_64
-        __cblas_zhbmv_64 = GetProcAddress(handle, 'cblas_zhbmv_64')
+        __cblas_zhbmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhbmv_64')
 
         global __cblas_zhpmv_64
-        __cblas_zhpmv_64 = GetProcAddress(handle, 'cblas_zhpmv_64')
+        __cblas_zhpmv_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhpmv_64')
 
         global __cblas_zgeru_64
-        __cblas_zgeru_64 = GetProcAddress(handle, 'cblas_zgeru_64')
+        __cblas_zgeru_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgeru_64')
 
         global __cblas_zgerc_64
-        __cblas_zgerc_64 = GetProcAddress(handle, 'cblas_zgerc_64')
+        __cblas_zgerc_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgerc_64')
 
         global __cblas_zher_64
-        __cblas_zher_64 = GetProcAddress(handle, 'cblas_zher_64')
+        __cblas_zher_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zher_64')
 
         global __cblas_zhpr_64
-        __cblas_zhpr_64 = GetProcAddress(handle, 'cblas_zhpr_64')
+        __cblas_zhpr_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhpr_64')
 
         global __cblas_zher2_64
-        __cblas_zher2_64 = GetProcAddress(handle, 'cblas_zher2_64')
+        __cblas_zher2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zher2_64')
 
         global __cblas_zhpr2_64
-        __cblas_zhpr2_64 = GetProcAddress(handle, 'cblas_zhpr2_64')
+        __cblas_zhpr2_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhpr2_64')
 
         global __cblas_sgemm_64
-        __cblas_sgemm_64 = GetProcAddress(handle, 'cblas_sgemm_64')
+        __cblas_sgemm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemm_64')
 
         global __cblas_ssymm_64
-        __cblas_ssymm_64 = GetProcAddress(handle, 'cblas_ssymm_64')
+        __cblas_ssymm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssymm_64')
 
         global __cblas_ssyrk_64
-        __cblas_ssyrk_64 = GetProcAddress(handle, 'cblas_ssyrk_64')
+        __cblas_ssyrk_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyrk_64')
 
         global __cblas_ssyr2k_64
-        __cblas_ssyr2k_64 = GetProcAddress(handle, 'cblas_ssyr2k_64')
+        __cblas_ssyr2k_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ssyr2k_64')
 
         global __cblas_strmm_64
-        __cblas_strmm_64 = GetProcAddress(handle, 'cblas_strmm_64')
+        __cblas_strmm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strmm_64')
 
         global __cblas_strsm_64
-        __cblas_strsm_64 = GetProcAddress(handle, 'cblas_strsm_64')
+        __cblas_strsm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_strsm_64')
 
         global __cblas_dgemm_64
-        __cblas_dgemm_64 = GetProcAddress(handle, 'cblas_dgemm_64')
+        __cblas_dgemm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemm_64')
 
         global __cblas_dsymm_64
-        __cblas_dsymm_64 = GetProcAddress(handle, 'cblas_dsymm_64')
+        __cblas_dsymm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsymm_64')
 
         global __cblas_dsyrk_64
-        __cblas_dsyrk_64 = GetProcAddress(handle, 'cblas_dsyrk_64')
+        __cblas_dsyrk_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyrk_64')
 
         global __cblas_dsyr2k_64
-        __cblas_dsyr2k_64 = GetProcAddress(handle, 'cblas_dsyr2k_64')
+        __cblas_dsyr2k_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dsyr2k_64')
 
         global __cblas_dtrmm_64
-        __cblas_dtrmm_64 = GetProcAddress(handle, 'cblas_dtrmm_64')
+        __cblas_dtrmm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrmm_64')
 
         global __cblas_dtrsm_64
-        __cblas_dtrsm_64 = GetProcAddress(handle, 'cblas_dtrsm_64')
+        __cblas_dtrsm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dtrsm_64')
 
         global __cblas_cgemm_64
-        __cblas_cgemm_64 = GetProcAddress(handle, 'cblas_cgemm_64')
+        __cblas_cgemm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemm_64')
 
         global __cblas_csymm_64
-        __cblas_csymm_64 = GetProcAddress(handle, 'cblas_csymm_64')
+        __cblas_csymm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_csymm_64')
 
         global __cblas_csyrk_64
-        __cblas_csyrk_64 = GetProcAddress(handle, 'cblas_csyrk_64')
+        __cblas_csyrk_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_csyrk_64')
 
         global __cblas_csyr2k_64
-        __cblas_csyr2k_64 = GetProcAddress(handle, 'cblas_csyr2k_64')
+        __cblas_csyr2k_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_csyr2k_64')
 
         global __cblas_ctrmm_64
-        __cblas_ctrmm_64 = GetProcAddress(handle, 'cblas_ctrmm_64')
+        __cblas_ctrmm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrmm_64')
 
         global __cblas_ctrsm_64
-        __cblas_ctrsm_64 = GetProcAddress(handle, 'cblas_ctrsm_64')
+        __cblas_ctrsm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ctrsm_64')
 
         global __cblas_zgemm_64
-        __cblas_zgemm_64 = GetProcAddress(handle, 'cblas_zgemm_64')
+        __cblas_zgemm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemm_64')
 
         global __cblas_zsymm_64
-        __cblas_zsymm_64 = GetProcAddress(handle, 'cblas_zsymm_64')
+        __cblas_zsymm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zsymm_64')
 
         global __cblas_zsyrk_64
-        __cblas_zsyrk_64 = GetProcAddress(handle, 'cblas_zsyrk_64')
+        __cblas_zsyrk_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zsyrk_64')
 
         global __cblas_zsyr2k_64
-        __cblas_zsyr2k_64 = GetProcAddress(handle, 'cblas_zsyr2k_64')
+        __cblas_zsyr2k_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zsyr2k_64')
 
         global __cblas_ztrmm_64
-        __cblas_ztrmm_64 = GetProcAddress(handle, 'cblas_ztrmm_64')
+        __cblas_ztrmm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrmm_64')
 
         global __cblas_ztrsm_64
-        __cblas_ztrsm_64 = GetProcAddress(handle, 'cblas_ztrsm_64')
+        __cblas_ztrsm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_ztrsm_64')
 
         global __cblas_chemm_64
-        __cblas_chemm_64 = GetProcAddress(handle, 'cblas_chemm_64')
+        __cblas_chemm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_chemm_64')
 
         global __cblas_cherk_64
-        __cblas_cherk_64 = GetProcAddress(handle, 'cblas_cherk_64')
+        __cblas_cherk_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cherk_64')
 
         global __cblas_cher2k_64
-        __cblas_cher2k_64 = GetProcAddress(handle, 'cblas_cher2k_64')
+        __cblas_cher2k_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cher2k_64')
 
         global __cblas_zhemm_64
-        __cblas_zhemm_64 = GetProcAddress(handle, 'cblas_zhemm_64')
+        __cblas_zhemm_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zhemm_64')
 
         global __cblas_zherk_64
-        __cblas_zherk_64 = GetProcAddress(handle, 'cblas_zherk_64')
+        __cblas_zherk_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zherk_64')
 
         global __cblas_zher2k_64
-        __cblas_zher2k_64 = GetProcAddress(handle, 'cblas_zher2k_64')
+        __cblas_zher2k_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zher2k_64')
 
         global __cblas_sgemmt_64
-        __cblas_sgemmt_64 = GetProcAddress(handle, 'cblas_sgemmt_64')
+        __cblas_sgemmt_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemmt_64')
 
         global __cblas_dgemmt_64
-        __cblas_dgemmt_64 = GetProcAddress(handle, 'cblas_dgemmt_64')
+        __cblas_dgemmt_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemmt_64')
 
         global __cblas_cgemmt_64
-        __cblas_cgemmt_64 = GetProcAddress(handle, 'cblas_cgemmt_64')
+        __cblas_cgemmt_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemmt_64')
 
         global __cblas_zgemmt_64
-        __cblas_zgemmt_64 = GetProcAddress(handle, 'cblas_zgemmt_64')
+        __cblas_zgemmt_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemmt_64')
 
         global __cblas_sgemm_batch_64
-        __cblas_sgemm_batch_64 = GetProcAddress(handle, 'cblas_sgemm_batch_64')
+        __cblas_sgemm_batch_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemm_batch_64')
 
         global __cblas_dgemm_batch_64
-        __cblas_dgemm_batch_64 = GetProcAddress(handle, 'cblas_dgemm_batch_64')
+        __cblas_dgemm_batch_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemm_batch_64')
 
         global __cblas_cgemm_batch_64
-        __cblas_cgemm_batch_64 = GetProcAddress(handle, 'cblas_cgemm_batch_64')
+        __cblas_cgemm_batch_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemm_batch_64')
 
         global __cblas_zgemm_batch_64
-        __cblas_zgemm_batch_64 = GetProcAddress(handle, 'cblas_zgemm_batch_64')
+        __cblas_zgemm_batch_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemm_batch_64')
 
         global __cblas_sgemm_batch_strided_64
-        __cblas_sgemm_batch_strided_64 = GetProcAddress(handle, 'cblas_sgemm_batch_strided_64')
+        __cblas_sgemm_batch_strided_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_sgemm_batch_strided_64')
 
         global __cblas_dgemm_batch_strided_64
-        __cblas_dgemm_batch_strided_64 = GetProcAddress(handle, 'cblas_dgemm_batch_strided_64')
+        __cblas_dgemm_batch_strided_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_dgemm_batch_strided_64')
 
         global __cblas_cgemm_batch_strided_64
-        __cblas_cgemm_batch_strided_64 = GetProcAddress(handle, 'cblas_cgemm_batch_strided_64')
+        __cblas_cgemm_batch_strided_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_cgemm_batch_strided_64')
 
         global __cblas_zgemm_batch_strided_64
-        __cblas_zgemm_batch_strided_64 = GetProcAddress(handle, 'cblas_zgemm_batch_strided_64')
+        __cblas_zgemm_batch_strided_64 = _cyb_GetProcAddress(<HMODULE>handle, 'cblas_zgemm_batch_strided_64')
 
-    __py_nvpl_blas_init = True
-    return 0
+        _cyb_atomic_int_store(<int *>&_cyb___py_nvpl_blas_init, 1)
+        return 0
 
+cdef inline int _check_or_init_nvpl_blas() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_nvpl_blas_init):
+        return 0
 
-cdef dict func_ptrs = None
-
-
-cpdef void _set_lib_so_names(tuple lib_so_names):
-    global __lib_dll_names
-    __lib_dll_names = lib_so_names
-
-
-cpdef tuple _get_lib_so_names():
-    global __lib_dll_names
-    return __lib_dll_names
-
-
-cpdef str _get_current_lib_so_name():
-    global __current_dll_name
-    return __current_dll_name
+    return _init_nvpl_blas()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_nvpl_blas()
     cdef dict data = {}
-
     global __MKL_Set_Num_Threads_Local
     data["__MKL_Set_Num_Threads_Local"] = <intptr_t>__MKL_Set_Num_Threads_Local
 
@@ -1755,16 +1696,92 @@ cpdef dict _inspect_function_pointers():
 
     global __cblas_zgemm_batch_strided_64
     data["__cblas_zgemm_batch_strided_64"] = <intptr_t>__cblas_zgemm_batch_strided_64
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef inline list get_site_packages():
+    return [site.getusersitepackages()] + site.getsitepackages()
+
+
+cdef uintptr_t load_library() except* with gil:
+    handle = 0
+    cdef str env_lib_dll_name = os.getenv(__env_dll_override_name, "")
+
+    if env_lib_dll_name != "":
+        handle = LoadLibraryExW(env_lib_dll_name, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+        if handle == 0:
+            raise RuntimeError(
+                f"Failed to dlopen {__env_dll_override_name}={env_lib_dll_name}. "
+                f"Please check that {__env_dll_override_name} is the name of a DLL on the PATH."
+            )
+        else:
+            global __current_dll_name
+            __current_dll_name = env_lib_dll_name
+            return <uintptr_t>handle
+
+    if len(__lib_dll_names) == 0:
+        raise RuntimeError("Cannot load a BLAS-compatible library. No DLL names were specified.")
+
+    for dll_name in __lib_dll_names:
+
+        # First, try default search
+        handle = LoadLibraryExW(dll_name, NULL, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+        if handle != 0:
+            global __current_dll_name
+            __current_dll_name = dll_name
+            return <uintptr_t>handle
+
+        # Next, check if DLLs are installed via pip
+        for sp in get_site_packages():
+            mod_path = os.path.join(sp, "..", "..", "Library", "bin")
+            if not os.path.isdir(mod_path):
+                continue
+            handle = LoadLibraryExW(
+                # NOTE: LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR needs an abs path.
+                os.path.join(mod_path, dll_name),
+                NULL,
+                # NOTE: Combine default and dll_load so that dependencies of the named DLL
+                # may be found on the default path
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+            if handle != 0:
+                global __current_dll_name
+                __current_dll_name = dll_name
+                return <uintptr_t>handle
+    else:
+        all_libs = ", ".join(__lib_dll_names)
+        raise RuntimeError(
+            f"Failed to dlopen all of the following libraries: {all_libs}. "
+            "Install/add one of these libraries to the PATH or "
+            f"use environment variable {__env_dll_override_name} to name a DLL on the PATH."
+        )
+
+    assert handle != 0
+    return <uintptr_t>handle
+
+
+cpdef void _set_lib_so_names(tuple lib_so_names):
+    global __lib_dll_names
+    __lib_dll_names = lib_so_names
+
+
+cpdef tuple _get_lib_so_names():
+    global __lib_dll_names
+    return __lib_dll_names
+
+
+cpdef str _get_current_lib_so_name():
+    global __current_dll_name
+    return __current_dll_name
 
 
 ###############################################################################
@@ -1781,7 +1798,7 @@ cdef int _MKL_mkl_set_num_threads_local(int nth) except?-42 nogil:
         nth)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _MKL_mkl_set_num_threads(int nth) except* nogil:
     global __MKL_Set_Num_Threads
     _check_or_init_nvpl_blas()
@@ -1792,7 +1809,7 @@ cdef void _MKL_mkl_set_num_threads(int nth) except* nogil:
         nth)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _openblas_openblas_set_num_threads(int num_threads) except* nogil:
     global __openblas_set_num_threads
     _check_or_init_nvpl_blas()
@@ -1833,7 +1850,7 @@ cdef int _nvpl_blas_get_max_threads() except?-42 nogil:
         )
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _nvpl_blas_set_num_threads(int nthr) except* nogil:
     global __nvpl_blas_set_num_threads
     _check_or_init_nvpl_blas()
@@ -1854,7 +1871,7 @@ cdef int _nvpl_blas_set_num_threads_local(int nthr_local) except?-42 nogil:
         nthr_local)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const float alpha, const float* A, const nvpl_int_t lda, const float* X, const nvpl_int_t incX, const float beta, float* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_sgemv
     _check_or_init_nvpl_blas()
@@ -1865,7 +1882,7 @@ cdef void _cblas_sgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t KL, const nvpl_int_t KU, const float alpha, const float* A, const nvpl_int_t lda, const float* X, const nvpl_int_t incX, const float beta, float* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_sgbmv
     _check_or_init_nvpl_blas()
@@ -1876,7 +1893,7 @@ cdef void _cblas_sgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const float* A, const nvpl_int_t lda, float* X, const nvpl_int_t incX) except* nogil:
     global __cblas_strmv
     _check_or_init_nvpl_blas()
@@ -1887,7 +1904,7 @@ cdef void _cblas_strmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const float* A, const nvpl_int_t lda, float* X, const nvpl_int_t incX) except* nogil:
     global __cblas_stbmv
     _check_or_init_nvpl_blas()
@@ -1898,7 +1915,7 @@ cdef void _cblas_stbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const float* Ap, float* X, const nvpl_int_t incX) except* nogil:
     global __cblas_stpmv
     _check_or_init_nvpl_blas()
@@ -1909,7 +1926,7 @@ cdef void _cblas_stpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const float* A, const nvpl_int_t lda, float* X, const nvpl_int_t incX) except* nogil:
     global __cblas_strsv
     _check_or_init_nvpl_blas()
@@ -1920,7 +1937,7 @@ cdef void _cblas_strsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const float* A, const nvpl_int_t lda, float* X, const nvpl_int_t incX) except* nogil:
     global __cblas_stbsv
     _check_or_init_nvpl_blas()
@@ -1931,7 +1948,7 @@ cdef void _cblas_stbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const float* Ap, float* X, const nvpl_int_t incX) except* nogil:
     global __cblas_stpsv
     _check_or_init_nvpl_blas()
@@ -1942,7 +1959,7 @@ cdef void _cblas_stpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const double alpha, const double* A, const nvpl_int_t lda, const double* X, const nvpl_int_t incX, const double beta, double* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_dgemv
     _check_or_init_nvpl_blas()
@@ -1953,7 +1970,7 @@ cdef void _cblas_dgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t KL, const nvpl_int_t KU, const double alpha, const double* A, const nvpl_int_t lda, const double* X, const nvpl_int_t incX, const double beta, double* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_dgbmv
     _check_or_init_nvpl_blas()
@@ -1964,7 +1981,7 @@ cdef void _cblas_dgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const double* A, const nvpl_int_t lda, double* X, const nvpl_int_t incX) except* nogil:
     global __cblas_dtrmv
     _check_or_init_nvpl_blas()
@@ -1975,7 +1992,7 @@ cdef void _cblas_dtrmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const double* A, const nvpl_int_t lda, double* X, const nvpl_int_t incX) except* nogil:
     global __cblas_dtbmv
     _check_or_init_nvpl_blas()
@@ -1986,7 +2003,7 @@ cdef void _cblas_dtbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const double* Ap, double* X, const nvpl_int_t incX) except* nogil:
     global __cblas_dtpmv
     _check_or_init_nvpl_blas()
@@ -1997,7 +2014,7 @@ cdef void _cblas_dtpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const double* A, const nvpl_int_t lda, double* X, const nvpl_int_t incX) except* nogil:
     global __cblas_dtrsv
     _check_or_init_nvpl_blas()
@@ -2008,7 +2025,7 @@ cdef void _cblas_dtrsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const double* A, const nvpl_int_t lda, double* X, const nvpl_int_t incX) except* nogil:
     global __cblas_dtbsv
     _check_or_init_nvpl_blas()
@@ -2019,7 +2036,7 @@ cdef void _cblas_dtbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const double* Ap, double* X, const nvpl_int_t incX) except* nogil:
     global __cblas_dtpsv
     _check_or_init_nvpl_blas()
@@ -2030,7 +2047,7 @@ cdef void _cblas_dtpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_cgemv
     _check_or_init_nvpl_blas()
@@ -2041,7 +2058,7 @@ cdef void _cblas_cgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t KL, const nvpl_int_t KU, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_cgbmv
     _check_or_init_nvpl_blas()
@@ -2052,7 +2069,7 @@ cdef void _cblas_cgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ctrmv
     _check_or_init_nvpl_blas()
@@ -2063,7 +2080,7 @@ cdef void _cblas_ctrmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ctbmv
     _check_or_init_nvpl_blas()
@@ -2074,7 +2091,7 @@ cdef void _cblas_ctbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* Ap, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ctpmv
     _check_or_init_nvpl_blas()
@@ -2085,7 +2102,7 @@ cdef void _cblas_ctpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ctrsv
     _check_or_init_nvpl_blas()
@@ -2096,7 +2113,7 @@ cdef void _cblas_ctrsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ctbsv
     _check_or_init_nvpl_blas()
@@ -2107,7 +2124,7 @@ cdef void _cblas_ctbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* Ap, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ctpsv
     _check_or_init_nvpl_blas()
@@ -2118,7 +2135,7 @@ cdef void _cblas_ctpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_zgemv
     _check_or_init_nvpl_blas()
@@ -2129,7 +2146,7 @@ cdef void _cblas_zgemv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t KL, const nvpl_int_t KU, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_zgbmv
     _check_or_init_nvpl_blas()
@@ -2140,7 +2157,7 @@ cdef void _cblas_zgbmv(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, co
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ztrmv
     _check_or_init_nvpl_blas()
@@ -2151,7 +2168,7 @@ cdef void _cblas_ztrmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ztbmv
     _check_or_init_nvpl_blas()
@@ -2162,7 +2179,7 @@ cdef void _cblas_ztbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* Ap, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ztpmv
     _check_or_init_nvpl_blas()
@@ -2173,7 +2190,7 @@ cdef void _cblas_ztpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ztrsv
     _check_or_init_nvpl_blas()
@@ -2184,7 +2201,7 @@ cdef void _cblas_ztrsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const nvpl_int_t K, const void* A, const nvpl_int_t lda, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ztbsv
     _check_or_init_nvpl_blas()
@@ -2195,7 +2212,7 @@ cdef void _cblas_ztbsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t N, const void* Ap, void* X, const nvpl_int_t incX) except* nogil:
     global __cblas_ztpsv
     _check_or_init_nvpl_blas()
@@ -2206,7 +2223,7 @@ cdef void _cblas_ztpsv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBL
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssymv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const float* A, const nvpl_int_t lda, const float* X, const nvpl_int_t incX, const float beta, float* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_ssymv
     _check_or_init_nvpl_blas()
@@ -2217,7 +2234,7 @@ cdef void _cblas_ssymv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const float* A, const nvpl_int_t lda, const float* X, const nvpl_int_t incX, const float beta, float* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_ssbmv
     _check_or_init_nvpl_blas()
@@ -2228,7 +2245,7 @@ cdef void _cblas_ssbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sspmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const float* Ap, const float* X, const nvpl_int_t incX, const float beta, float* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_sspmv
     _check_or_init_nvpl_blas()
@@ -2239,7 +2256,7 @@ cdef void _cblas_sspmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sger(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_int_t N, const float alpha, const float* X, const nvpl_int_t incX, const float* Y, const nvpl_int_t incY, float* A, const nvpl_int_t lda) except* nogil:
     global __cblas_sger
     _check_or_init_nvpl_blas()
@@ -2250,7 +2267,7 @@ cdef void _cblas_sger(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_in
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const float* X, const nvpl_int_t incX, float* A, const nvpl_int_t lda) except* nogil:
     global __cblas_ssyr
     _check_or_init_nvpl_blas()
@@ -2261,7 +2278,7 @@ cdef void _cblas_ssyr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sspr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const float* X, const nvpl_int_t incX, float* Ap) except* nogil:
     global __cblas_sspr
     _check_or_init_nvpl_blas()
@@ -2272,7 +2289,7 @@ cdef void _cblas_sspr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const float* X, const nvpl_int_t incX, const float* Y, const nvpl_int_t incY, float* A, const nvpl_int_t lda) except* nogil:
     global __cblas_ssyr2
     _check_or_init_nvpl_blas()
@@ -2283,7 +2300,7 @@ cdef void _cblas_ssyr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sspr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const float* X, const nvpl_int_t incX, const float* Y, const nvpl_int_t incY, float* A) except* nogil:
     global __cblas_sspr2
     _check_or_init_nvpl_blas()
@@ -2294,7 +2311,7 @@ cdef void _cblas_sspr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsymv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const double* A, const nvpl_int_t lda, const double* X, const nvpl_int_t incX, const double beta, double* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_dsymv
     _check_or_init_nvpl_blas()
@@ -2305,7 +2322,7 @@ cdef void _cblas_dsymv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const double* A, const nvpl_int_t lda, const double* X, const nvpl_int_t incX, const double beta, double* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_dsbmv
     _check_or_init_nvpl_blas()
@@ -2316,7 +2333,7 @@ cdef void _cblas_dsbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dspmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const double* Ap, const double* X, const nvpl_int_t incX, const double beta, double* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_dspmv
     _check_or_init_nvpl_blas()
@@ -2327,7 +2344,7 @@ cdef void _cblas_dspmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dger(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_int_t N, const double alpha, const double* X, const nvpl_int_t incX, const double* Y, const nvpl_int_t incY, double* A, const nvpl_int_t lda) except* nogil:
     global __cblas_dger
     _check_or_init_nvpl_blas()
@@ -2338,7 +2355,7 @@ cdef void _cblas_dger(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_in
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const double* X, const nvpl_int_t incX, double* A, const nvpl_int_t lda) except* nogil:
     global __cblas_dsyr
     _check_or_init_nvpl_blas()
@@ -2349,7 +2366,7 @@ cdef void _cblas_dsyr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dspr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const double* X, const nvpl_int_t incX, double* Ap) except* nogil:
     global __cblas_dspr
     _check_or_init_nvpl_blas()
@@ -2360,7 +2377,7 @@ cdef void _cblas_dspr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const double* X, const nvpl_int_t incX, const double* Y, const nvpl_int_t incY, double* A, const nvpl_int_t lda) except* nogil:
     global __cblas_dsyr2
     _check_or_init_nvpl_blas()
@@ -2371,7 +2388,7 @@ cdef void _cblas_dsyr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dspr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const double* X, const nvpl_int_t incX, const double* Y, const nvpl_int_t incY, double* A) except* nogil:
     global __cblas_dspr2
     _check_or_init_nvpl_blas()
@@ -2382,7 +2399,7 @@ cdef void _cblas_dspr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chemv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_chemv
     _check_or_init_nvpl_blas()
@@ -2393,7 +2410,7 @@ cdef void _cblas_chemv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_chbmv
     _check_or_init_nvpl_blas()
@@ -2404,7 +2421,7 @@ cdef void _cblas_chbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* Ap, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_chpmv
     _check_or_init_nvpl_blas()
@@ -2415,7 +2432,7 @@ cdef void _cblas_chpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgeru(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_cgeru
     _check_or_init_nvpl_blas()
@@ -2426,7 +2443,7 @@ cdef void _cblas_cgeru(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_i
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgerc(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_cgerc
     _check_or_init_nvpl_blas()
@@ -2437,7 +2454,7 @@ cdef void _cblas_cgerc(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_i
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cher(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const void* X, const nvpl_int_t incX, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_cher
     _check_or_init_nvpl_blas()
@@ -2448,7 +2465,7 @@ cdef void _cblas_cher(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chpr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const float alpha, const void* X, const nvpl_int_t incX, void* A) except* nogil:
     global __cblas_chpr
     _check_or_init_nvpl_blas()
@@ -2459,7 +2476,7 @@ cdef void _cblas_chpr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cher2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_cher2
     _check_or_init_nvpl_blas()
@@ -2470,7 +2487,7 @@ cdef void _cblas_cher2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chpr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* Ap) except* nogil:
     global __cblas_chpr2
     _check_or_init_nvpl_blas()
@@ -2481,7 +2498,7 @@ cdef void _cblas_chpr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhemv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_zhemv
     _check_or_init_nvpl_blas()
@@ -2492,7 +2509,7 @@ cdef void _cblas_zhemv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_zhbmv
     _check_or_init_nvpl_blas()
@@ -2503,7 +2520,7 @@ cdef void _cblas_zhbmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* Ap, const void* X, const nvpl_int_t incX, const void* beta, void* Y, const nvpl_int_t incY) except* nogil:
     global __cblas_zhpmv
     _check_or_init_nvpl_blas()
@@ -2514,7 +2531,7 @@ cdef void _cblas_zhpmv(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgeru(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_zgeru
     _check_or_init_nvpl_blas()
@@ -2525,7 +2542,7 @@ cdef void _cblas_zgeru(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_i
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgerc(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_zgerc
     _check_or_init_nvpl_blas()
@@ -2536,7 +2553,7 @@ cdef void _cblas_zgerc(const CBLAS_ORDER order, const nvpl_int_t M, const nvpl_i
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zher(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const void* X, const nvpl_int_t incX, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_zher
     _check_or_init_nvpl_blas()
@@ -2547,7 +2564,7 @@ cdef void _cblas_zher(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhpr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const double alpha, const void* X, const nvpl_int_t incX, void* A) except* nogil:
     global __cblas_zhpr
     _check_or_init_nvpl_blas()
@@ -2558,7 +2575,7 @@ cdef void _cblas_zhpr(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl
         order, Uplo, N, alpha, X, incX, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zher2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* A, const nvpl_int_t lda) except* nogil:
     global __cblas_zher2
     _check_or_init_nvpl_blas()
@@ -2569,7 +2586,7 @@ cdef void _cblas_zher2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhpr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int_t N, const void* alpha, const void* X, const nvpl_int_t incX, const void* Y, const nvpl_int_t incY, void* Ap) except* nogil:
     global __cblas_zhpr2
     _check_or_init_nvpl_blas()
@@ -2580,7 +2597,7 @@ cdef void _cblas_zhpr2(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvp
         order, Uplo, N, alpha, X, incX, Y, incY, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const float* A, const nvpl_int_t lda, const float* B, const nvpl_int_t ldb, const float beta, float* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_sgemm
     _check_or_init_nvpl_blas()
@@ -2591,7 +2608,7 @@ cdef void _cblas_sgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, co
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int_t M, const nvpl_int_t N, const float alpha, const float* A, const nvpl_int_t lda, const float* B, const nvpl_int_t ldb, const float beta, float* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_ssymm
     _check_or_init_nvpl_blas()
@@ -2602,7 +2619,7 @@ cdef void _cblas_ssymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const float* A, const nvpl_int_t lda, const float beta, float* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_ssyrk
     _check_or_init_nvpl_blas()
@@ -2613,7 +2630,7 @@ cdef void _cblas_ssyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBL
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const float* A, const nvpl_int_t lda, const float* B, const nvpl_int_t ldb, const float beta, float* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_ssyr2k
     _check_or_init_nvpl_blas()
@@ -2624,7 +2641,7 @@ cdef void _cblas_ssyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const float alpha, const float* A, const nvpl_int_t lda, float* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_strmm
     _check_or_init_nvpl_blas()
@@ -2635,7 +2652,7 @@ cdef void _cblas_strmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const float alpha, const float* A, const nvpl_int_t lda, float* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_strsm
     _check_or_init_nvpl_blas()
@@ -2646,7 +2663,7 @@ cdef void _cblas_strsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const double* A, const nvpl_int_t lda, const double* B, const nvpl_int_t ldb, const double beta, double* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_dgemm
     _check_or_init_nvpl_blas()
@@ -2657,7 +2674,7 @@ cdef void _cblas_dgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, co
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int_t M, const nvpl_int_t N, const double alpha, const double* A, const nvpl_int_t lda, const double* B, const nvpl_int_t ldb, const double beta, double* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_dsymm
     _check_or_init_nvpl_blas()
@@ -2668,7 +2685,7 @@ cdef void _cblas_dsymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const double* A, const nvpl_int_t lda, const double beta, double* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_dsyrk
     _check_or_init_nvpl_blas()
@@ -2679,7 +2696,7 @@ cdef void _cblas_dsyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBL
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const double* A, const nvpl_int_t lda, const double* B, const nvpl_int_t ldb, const double beta, double* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_dsyr2k
     _check_or_init_nvpl_blas()
@@ -2690,7 +2707,7 @@ cdef void _cblas_dsyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const double alpha, const double* A, const nvpl_int_t lda, double* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_dtrmm
     _check_or_init_nvpl_blas()
@@ -2701,7 +2718,7 @@ cdef void _cblas_dtrmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const double alpha, const double* A, const nvpl_int_t lda, double* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_dtrsm
     _check_or_init_nvpl_blas()
@@ -2712,7 +2729,7 @@ cdef void _cblas_dtrsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_cgemm
     _check_or_init_nvpl_blas()
@@ -2723,7 +2740,7 @@ cdef void _cblas_cgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, co
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_csymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_csymm
     _check_or_init_nvpl_blas()
@@ -2734,7 +2751,7 @@ cdef void _cblas_csymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_csyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_csyrk
     _check_or_init_nvpl_blas()
@@ -2745,7 +2762,7 @@ cdef void _cblas_csyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBL
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_csyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_csyr2k
     _check_or_init_nvpl_blas()
@@ -2756,7 +2773,7 @@ cdef void _cblas_csyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, void* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_ctrmm
     _check_or_init_nvpl_blas()
@@ -2767,7 +2784,7 @@ cdef void _cblas_ctrmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, void* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_ctrsm
     _check_or_init_nvpl_blas()
@@ -2778,7 +2795,7 @@ cdef void _cblas_ctrsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zgemm
     _check_or_init_nvpl_blas()
@@ -2789,7 +2806,7 @@ cdef void _cblas_zgemm(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, co
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zsymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zsymm
     _check_or_init_nvpl_blas()
@@ -2800,7 +2817,7 @@ cdef void _cblas_zsymm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zsyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zsyrk
     _check_or_init_nvpl_blas()
@@ -2811,7 +2828,7 @@ cdef void _cblas_zsyrk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBL
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zsyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zsyr2k
     _check_or_init_nvpl_blas()
@@ -2822,7 +2839,7 @@ cdef void _cblas_zsyr2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, void* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_ztrmm
     _check_or_init_nvpl_blas()
@@ -2833,7 +2850,7 @@ cdef void _cblas_ztrmm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, void* B, const nvpl_int_t ldb) except* nogil:
     global __cblas_ztrsm
     _check_or_init_nvpl_blas()
@@ -2844,7 +2861,7 @@ cdef void _cblas_ztrsm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chemm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_chemm
     _check_or_init_nvpl_blas()
@@ -2855,7 +2872,7 @@ cdef void _cblas_chemm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cherk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const void* A, const nvpl_int_t lda, const float beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_cherk
     _check_or_init_nvpl_blas()
@@ -2866,7 +2883,7 @@ cdef void _cblas_cherk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBL
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cher2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const float beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_cher2k
     _check_or_init_nvpl_blas()
@@ -2877,7 +2894,7 @@ cdef void _cblas_cher2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhemm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int_t M, const nvpl_int_t N, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zhemm
     _check_or_init_nvpl_blas()
@@ -2888,7 +2905,7 @@ cdef void _cblas_zhemm(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBL
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zherk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const void* A, const nvpl_int_t lda, const double beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zherk
     _check_or_init_nvpl_blas()
@@ -2899,7 +2916,7 @@ cdef void _cblas_zherk(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBL
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zher2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const double beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zher2k
     _check_or_init_nvpl_blas()
@@ -2910,7 +2927,7 @@ cdef void _cblas_zher2k(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int_t* M_array, nvpl_int_t* N_array, nvpl_int_t* K_array, const float* alpha_array, const float** A_array, nvpl_int_t* lda_array, const float** B_array, nvpl_int_t* ldb_array, const float* beta_array, float** C_array, nvpl_int_t* ldc_array, nvpl_int_t group_count, nvpl_int_t* group_size) except* nogil:
     global __cblas_sgemm_batch
     _check_or_init_nvpl_blas()
@@ -2921,7 +2938,7 @@ cdef void _cblas_sgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, C
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int_t* M_array, nvpl_int_t* N_array, nvpl_int_t* K_array, const double* alpha_array, const double** A_array, nvpl_int_t* lda_array, const double** B_array, nvpl_int_t* ldb_array, const double* beta_array, double** C_array, nvpl_int_t* ldc_array, nvpl_int_t group_count, nvpl_int_t* group_size) except* nogil:
     global __cblas_dgemm_batch
     _check_or_init_nvpl_blas()
@@ -2932,7 +2949,7 @@ cdef void _cblas_dgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, C
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int_t* M_array, nvpl_int_t* N_array, nvpl_int_t* K_array, const void* alpha_array, const void** A_array, nvpl_int_t* lda_array, const void** B_array, nvpl_int_t* ldb_array, const void* beta_array, void** C_array, nvpl_int_t* ldc_array, nvpl_int_t group_count, nvpl_int_t* group_size) except* nogil:
     global __cblas_cgemm_batch
     _check_or_init_nvpl_blas()
@@ -2943,7 +2960,7 @@ cdef void _cblas_cgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, C
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int_t* M_array, nvpl_int_t* N_array, nvpl_int_t* K_array, const void* alpha_array, const void** A_array, nvpl_int_t* lda_array, const void** B_array, nvpl_int_t* ldb_array, const void* beta_array, void** C_array, nvpl_int_t* ldc_array, nvpl_int_t group_count, nvpl_int_t* group_size) except* nogil:
     global __cblas_zgemm_batch
     _check_or_init_nvpl_blas()
@@ -2954,7 +2971,7 @@ cdef void _cblas_zgemm_batch(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, C
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const float* A, const nvpl_int_t lda, const nvpl_int_t stridea, const float* B, const nvpl_int_t ldb, const nvpl_int_t strideb, const float beta, float* C, const nvpl_int_t ldc, const nvpl_int_t stridec, const nvpl_int_t batch_size) except* nogil:
     global __cblas_sgemm_batch_strided
     _check_or_init_nvpl_blas()
@@ -2965,7 +2982,7 @@ cdef void _cblas_sgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSP
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const double* A, const nvpl_int_t lda, const nvpl_int_t stridea, const double* B, const nvpl_int_t ldb, const nvpl_int_t strideb, const double beta, double* C, const nvpl_int_t ldc, const nvpl_int_t stridec, const nvpl_int_t batch_size) except* nogil:
     global __cblas_dgemm_batch_strided
     _check_or_init_nvpl_blas()
@@ -2976,7 +2993,7 @@ cdef void _cblas_dgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSP
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const nvpl_int_t stridea, const void* B, const nvpl_int_t ldb, const nvpl_int_t strideb, const void* beta, void* C, const nvpl_int_t ldc, const nvpl_int_t stridec, const nvpl_int_t batch_size) except* nogil:
     global __cblas_cgemm_batch_strided
     _check_or_init_nvpl_blas()
@@ -2987,7 +3004,7 @@ cdef void _cblas_cgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSP
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t M, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const nvpl_int_t stridea, const void* B, const nvpl_int_t ldb, const nvpl_int_t strideb, const void* beta, void* C, const nvpl_int_t ldc, const nvpl_int_t stridec, const nvpl_int_t batch_size) except* nogil:
     global __cblas_zgemm_batch_strided
     _check_or_init_nvpl_blas()
@@ -2998,7 +3015,7 @@ cdef void _cblas_zgemm_batch_strided(const CBLAS_ORDER Order, const CBLAS_TRANSP
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t N, const nvpl_int_t K, const float alpha, const float* A, const nvpl_int_t lda, const float* B, const nvpl_int_t ldb, const float beta, float* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_sgemmt
     _check_or_init_nvpl_blas()
@@ -3009,7 +3026,7 @@ cdef void _cblas_sgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t N, const nvpl_int_t K, const double alpha, const double* A, const nvpl_int_t lda, const double* B, const nvpl_int_t ldb, const double beta, double* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_dgemmt
     _check_or_init_nvpl_blas()
@@ -3020,7 +3037,7 @@ cdef void _cblas_dgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_cgemmt
     _check_or_init_nvpl_blas()
@@ -3031,7 +3048,7 @@ cdef void _cblas_cgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int_t N, const nvpl_int_t K, const void* alpha, const void* A, const nvpl_int_t lda, const void* B, const nvpl_int_t ldb, const void* beta, void* C, const nvpl_int_t ldc) except* nogil:
     global __cblas_zgemmt
     _check_or_init_nvpl_blas()
@@ -3042,7 +3059,7 @@ cdef void _cblas_zgemmt(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CB
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const float alpha, const float* A, const nvpl_int64_t lda, const float* X, const nvpl_int64_t incX, const float beta, float* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_sgemv_64
     _check_or_init_nvpl_blas()
@@ -3053,7 +3070,7 @@ cdef void _cblas_sgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t KL, const nvpl_int64_t KU, const float alpha, const float* A, const nvpl_int64_t lda, const float* X, const nvpl_int64_t incX, const float beta, float* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_sgbmv_64
     _check_or_init_nvpl_blas()
@@ -3064,7 +3081,7 @@ cdef void _cblas_sgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const float* A, const nvpl_int64_t lda, float* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_strmv_64
     _check_or_init_nvpl_blas()
@@ -3075,7 +3092,7 @@ cdef void _cblas_strmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const float* A, const nvpl_int64_t lda, float* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_stbmv_64
     _check_or_init_nvpl_blas()
@@ -3086,7 +3103,7 @@ cdef void _cblas_stbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const float* Ap, float* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_stpmv_64
     _check_or_init_nvpl_blas()
@@ -3097,7 +3114,7 @@ cdef void _cblas_stpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const float* A, const nvpl_int64_t lda, float* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_strsv_64
     _check_or_init_nvpl_blas()
@@ -3108,7 +3125,7 @@ cdef void _cblas_strsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const float* A, const nvpl_int64_t lda, float* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_stbsv_64
     _check_or_init_nvpl_blas()
@@ -3119,7 +3136,7 @@ cdef void _cblas_stbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_stpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const float* Ap, float* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_stpsv_64
     _check_or_init_nvpl_blas()
@@ -3130,7 +3147,7 @@ cdef void _cblas_stpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const double alpha, const double* A, const nvpl_int64_t lda, const double* X, const nvpl_int64_t incX, const double beta, double* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_dgemv_64
     _check_or_init_nvpl_blas()
@@ -3141,7 +3158,7 @@ cdef void _cblas_dgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t KL, const nvpl_int64_t KU, const double alpha, const double* A, const nvpl_int64_t lda, const double* X, const nvpl_int64_t incX, const double beta, double* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_dgbmv_64
     _check_or_init_nvpl_blas()
@@ -3152,7 +3169,7 @@ cdef void _cblas_dgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const double* A, const nvpl_int64_t lda, double* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_dtrmv_64
     _check_or_init_nvpl_blas()
@@ -3163,7 +3180,7 @@ cdef void _cblas_dtrmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const double* A, const nvpl_int64_t lda, double* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_dtbmv_64
     _check_or_init_nvpl_blas()
@@ -3174,7 +3191,7 @@ cdef void _cblas_dtbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const double* Ap, double* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_dtpmv_64
     _check_or_init_nvpl_blas()
@@ -3185,7 +3202,7 @@ cdef void _cblas_dtpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const double* A, const nvpl_int64_t lda, double* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_dtrsv_64
     _check_or_init_nvpl_blas()
@@ -3196,7 +3213,7 @@ cdef void _cblas_dtrsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const double* A, const nvpl_int64_t lda, double* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_dtbsv_64
     _check_or_init_nvpl_blas()
@@ -3207,7 +3224,7 @@ cdef void _cblas_dtbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const double* Ap, double* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_dtpsv_64
     _check_or_init_nvpl_blas()
@@ -3218,7 +3235,7 @@ cdef void _cblas_dtpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_cgemv_64
     _check_or_init_nvpl_blas()
@@ -3229,7 +3246,7 @@ cdef void _cblas_cgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t KL, const nvpl_int64_t KU, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_cgbmv_64
     _check_or_init_nvpl_blas()
@@ -3240,7 +3257,7 @@ cdef void _cblas_cgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ctrmv_64
     _check_or_init_nvpl_blas()
@@ -3251,7 +3268,7 @@ cdef void _cblas_ctrmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ctbmv_64
     _check_or_init_nvpl_blas()
@@ -3262,7 +3279,7 @@ cdef void _cblas_ctbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* Ap, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ctpmv_64
     _check_or_init_nvpl_blas()
@@ -3273,7 +3290,7 @@ cdef void _cblas_ctpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ctrsv_64
     _check_or_init_nvpl_blas()
@@ -3284,7 +3301,7 @@ cdef void _cblas_ctrsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ctbsv_64
     _check_or_init_nvpl_blas()
@@ -3295,7 +3312,7 @@ cdef void _cblas_ctbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* Ap, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ctpsv_64
     _check_or_init_nvpl_blas()
@@ -3306,7 +3323,7 @@ cdef void _cblas_ctpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_zgemv_64
     _check_or_init_nvpl_blas()
@@ -3317,7 +3334,7 @@ cdef void _cblas_zgemv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t KL, const nvpl_int64_t KU, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_zgbmv_64
     _check_or_init_nvpl_blas()
@@ -3328,7 +3345,7 @@ cdef void _cblas_zgbmv_64(const CBLAS_ORDER order, const CBLAS_TRANSPOSE TransA,
         order, TransA, M, N, KL, KU, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ztrmv_64
     _check_or_init_nvpl_blas()
@@ -3339,7 +3356,7 @@ cdef void _cblas_ztrmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ztbmv_64
     _check_or_init_nvpl_blas()
@@ -3350,7 +3367,7 @@ cdef void _cblas_ztbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* Ap, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ztpmv_64
     _check_or_init_nvpl_blas()
@@ -3361,7 +3378,7 @@ cdef void _cblas_ztpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ztrsv_64
     _check_or_init_nvpl_blas()
@@ -3372,7 +3389,7 @@ cdef void _cblas_ztrsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const nvpl_int64_t K, const void* A, const nvpl_int64_t lda, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ztbsv_64
     _check_or_init_nvpl_blas()
@@ -3383,7 +3400,7 @@ cdef void _cblas_ztbsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, K, A, lda, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t N, const void* Ap, void* X, const nvpl_int64_t incX) except* nogil:
     global __cblas_ztpsv_64
     _check_or_init_nvpl_blas()
@@ -3394,7 +3411,7 @@ cdef void _cblas_ztpsv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, TransA, Diag, N, Ap, X, incX)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssymv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const float* A, const nvpl_int64_t lda, const float* X, const nvpl_int64_t incX, const float beta, float* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_ssymv_64
     _check_or_init_nvpl_blas()
@@ -3405,7 +3422,7 @@ cdef void _cblas_ssymv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const float* A, const nvpl_int64_t lda, const float* X, const nvpl_int64_t incX, const float beta, float* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_ssbmv_64
     _check_or_init_nvpl_blas()
@@ -3416,7 +3433,7 @@ cdef void _cblas_ssbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sspmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const float* Ap, const float* X, const nvpl_int64_t incX, const float beta, float* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_sspmv_64
     _check_or_init_nvpl_blas()
@@ -3427,7 +3444,7 @@ cdef void _cblas_sspmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sger_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nvpl_int64_t N, const float alpha, const float* X, const nvpl_int64_t incX, const float* Y, const nvpl_int64_t incY, float* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_sger_64
     _check_or_init_nvpl_blas()
@@ -3438,7 +3455,7 @@ cdef void _cblas_sger_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nv
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const float* X, const nvpl_int64_t incX, float* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_ssyr_64
     _check_or_init_nvpl_blas()
@@ -3449,7 +3466,7 @@ cdef void _cblas_ssyr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sspr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const float* X, const nvpl_int64_t incX, float* Ap) except* nogil:
     global __cblas_sspr_64
     _check_or_init_nvpl_blas()
@@ -3460,7 +3477,7 @@ cdef void _cblas_sspr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const float* X, const nvpl_int64_t incX, const float* Y, const nvpl_int64_t incY, float* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_ssyr2_64
     _check_or_init_nvpl_blas()
@@ -3471,7 +3488,7 @@ cdef void _cblas_ssyr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sspr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const float* X, const nvpl_int64_t incX, const float* Y, const nvpl_int64_t incY, float* A) except* nogil:
     global __cblas_sspr2_64
     _check_or_init_nvpl_blas()
@@ -3482,7 +3499,7 @@ cdef void _cblas_sspr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsymv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const double* A, const nvpl_int64_t lda, const double* X, const nvpl_int64_t incX, const double beta, double* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_dsymv_64
     _check_or_init_nvpl_blas()
@@ -3493,7 +3510,7 @@ cdef void _cblas_dsymv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const double* A, const nvpl_int64_t lda, const double* X, const nvpl_int64_t incX, const double beta, double* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_dsbmv_64
     _check_or_init_nvpl_blas()
@@ -3504,7 +3521,7 @@ cdef void _cblas_dsbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dspmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const double* Ap, const double* X, const nvpl_int64_t incX, const double beta, double* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_dspmv_64
     _check_or_init_nvpl_blas()
@@ -3515,7 +3532,7 @@ cdef void _cblas_dspmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dger_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nvpl_int64_t N, const double alpha, const double* X, const nvpl_int64_t incX, const double* Y, const nvpl_int64_t incY, double* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_dger_64
     _check_or_init_nvpl_blas()
@@ -3526,7 +3543,7 @@ cdef void _cblas_dger_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nv
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const double* X, const nvpl_int64_t incX, double* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_dsyr_64
     _check_or_init_nvpl_blas()
@@ -3537,7 +3554,7 @@ cdef void _cblas_dsyr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dspr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const double* X, const nvpl_int64_t incX, double* Ap) except* nogil:
     global __cblas_dspr_64
     _check_or_init_nvpl_blas()
@@ -3548,7 +3565,7 @@ cdef void _cblas_dspr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const double* X, const nvpl_int64_t incX, const double* Y, const nvpl_int64_t incY, double* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_dsyr2_64
     _check_or_init_nvpl_blas()
@@ -3559,7 +3576,7 @@ cdef void _cblas_dsyr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dspr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const double* X, const nvpl_int64_t incX, const double* Y, const nvpl_int64_t incY, double* A) except* nogil:
     global __cblas_dspr2_64
     _check_or_init_nvpl_blas()
@@ -3570,7 +3587,7 @@ cdef void _cblas_dspr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chemv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_chemv_64
     _check_or_init_nvpl_blas()
@@ -3581,7 +3598,7 @@ cdef void _cblas_chemv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_chbmv_64
     _check_or_init_nvpl_blas()
@@ -3592,7 +3609,7 @@ cdef void _cblas_chbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* Ap, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_chpmv_64
     _check_or_init_nvpl_blas()
@@ -3603,7 +3620,7 @@ cdef void _cblas_chpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgeru_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_cgeru_64
     _check_or_init_nvpl_blas()
@@ -3614,7 +3631,7 @@ cdef void _cblas_cgeru_64(const CBLAS_ORDER order, const nvpl_int64_t M, const n
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgerc_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_cgerc_64
     _check_or_init_nvpl_blas()
@@ -3625,7 +3642,7 @@ cdef void _cblas_cgerc_64(const CBLAS_ORDER order, const nvpl_int64_t M, const n
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cher_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const void* X, const nvpl_int64_t incX, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_cher_64
     _check_or_init_nvpl_blas()
@@ -3636,7 +3653,7 @@ cdef void _cblas_cher_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chpr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const float alpha, const void* X, const nvpl_int64_t incX, void* A) except* nogil:
     global __cblas_chpr_64
     _check_or_init_nvpl_blas()
@@ -3647,7 +3664,7 @@ cdef void _cblas_chpr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cher2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_cher2_64
     _check_or_init_nvpl_blas()
@@ -3658,7 +3675,7 @@ cdef void _cblas_cher2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chpr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* Ap) except* nogil:
     global __cblas_chpr2_64
     _check_or_init_nvpl_blas()
@@ -3669,7 +3686,7 @@ cdef void _cblas_chpr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhemv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_zhemv_64
     _check_or_init_nvpl_blas()
@@ -3680,7 +3697,7 @@ cdef void _cblas_zhemv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_zhbmv_64
     _check_or_init_nvpl_blas()
@@ -3691,7 +3708,7 @@ cdef void _cblas_zhbmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, K, alpha, A, lda, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* Ap, const void* X, const nvpl_int64_t incX, const void* beta, void* Y, const nvpl_int64_t incY) except* nogil:
     global __cblas_zhpmv_64
     _check_or_init_nvpl_blas()
@@ -3702,7 +3719,7 @@ cdef void _cblas_zhpmv_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, Ap, X, incX, beta, Y, incY)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgeru_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_zgeru_64
     _check_or_init_nvpl_blas()
@@ -3713,7 +3730,7 @@ cdef void _cblas_zgeru_64(const CBLAS_ORDER order, const nvpl_int64_t M, const n
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgerc_64(const CBLAS_ORDER order, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_zgerc_64
     _check_or_init_nvpl_blas()
@@ -3724,7 +3741,7 @@ cdef void _cblas_zgerc_64(const CBLAS_ORDER order, const nvpl_int64_t M, const n
         order, M, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zher_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const void* X, const nvpl_int64_t incX, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_zher_64
     _check_or_init_nvpl_blas()
@@ -3735,7 +3752,7 @@ cdef void _cblas_zher_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhpr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const double alpha, const void* X, const nvpl_int64_t incX, void* A) except* nogil:
     global __cblas_zhpr_64
     _check_or_init_nvpl_blas()
@@ -3746,7 +3763,7 @@ cdef void _cblas_zhpr_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const n
         order, Uplo, N, alpha, X, incX, A)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zher2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* A, const nvpl_int64_t lda) except* nogil:
     global __cblas_zher2_64
     _check_or_init_nvpl_blas()
@@ -3757,7 +3774,7 @@ cdef void _cblas_zher2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, A, lda)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhpr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const nvpl_int64_t N, const void* alpha, const void* X, const nvpl_int64_t incX, const void* Y, const nvpl_int64_t incY, void* Ap) except* nogil:
     global __cblas_zhpr2_64
     _check_or_init_nvpl_blas()
@@ -3768,7 +3785,7 @@ cdef void _cblas_zhpr2_64(const CBLAS_ORDER order, const CBLAS_UPLO Uplo, const 
         order, Uplo, N, alpha, X, incX, Y, incY, Ap)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const float* A, const nvpl_int64_t lda, const float* B, const nvpl_int64_t ldb, const float beta, float* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_sgemm_64
     _check_or_init_nvpl_blas()
@@ -3779,7 +3796,7 @@ cdef void _cblas_sgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA,
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int64_t M, const nvpl_int64_t N, const float alpha, const float* A, const nvpl_int64_t lda, const float* B, const nvpl_int64_t ldb, const float beta, float* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_ssymm_64
     _check_or_init_nvpl_blas()
@@ -3790,7 +3807,7 @@ cdef void _cblas_ssymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const float* A, const nvpl_int64_t lda, const float beta, float* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_ssyrk_64
     _check_or_init_nvpl_blas()
@@ -3801,7 +3818,7 @@ cdef void _cblas_ssyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const 
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ssyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const float* A, const nvpl_int64_t lda, const float* B, const nvpl_int64_t ldb, const float beta, float* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_ssyr2k_64
     _check_or_init_nvpl_blas()
@@ -3812,7 +3829,7 @@ cdef void _cblas_ssyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const float alpha, const float* A, const nvpl_int64_t lda, float* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_strmm_64
     _check_or_init_nvpl_blas()
@@ -3823,7 +3840,7 @@ cdef void _cblas_strmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_strsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const float alpha, const float* A, const nvpl_int64_t lda, float* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_strsm_64
     _check_or_init_nvpl_blas()
@@ -3834,7 +3851,7 @@ cdef void _cblas_strsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const double* A, const nvpl_int64_t lda, const double* B, const nvpl_int64_t ldb, const double beta, double* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_dgemm_64
     _check_or_init_nvpl_blas()
@@ -3845,7 +3862,7 @@ cdef void _cblas_dgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA,
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int64_t M, const nvpl_int64_t N, const double alpha, const double* A, const nvpl_int64_t lda, const double* B, const nvpl_int64_t ldb, const double beta, double* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_dsymm_64
     _check_or_init_nvpl_blas()
@@ -3856,7 +3873,7 @@ cdef void _cblas_dsymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const double* A, const nvpl_int64_t lda, const double beta, double* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_dsyrk_64
     _check_or_init_nvpl_blas()
@@ -3867,7 +3884,7 @@ cdef void _cblas_dsyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const 
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dsyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const double* A, const nvpl_int64_t lda, const double* B, const nvpl_int64_t ldb, const double beta, double* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_dsyr2k_64
     _check_or_init_nvpl_blas()
@@ -3878,7 +3895,7 @@ cdef void _cblas_dsyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const double alpha, const double* A, const nvpl_int64_t lda, double* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_dtrmm_64
     _check_or_init_nvpl_blas()
@@ -3889,7 +3906,7 @@ cdef void _cblas_dtrmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dtrsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const double alpha, const double* A, const nvpl_int64_t lda, double* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_dtrsm_64
     _check_or_init_nvpl_blas()
@@ -3900,7 +3917,7 @@ cdef void _cblas_dtrsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_cgemm_64
     _check_or_init_nvpl_blas()
@@ -3911,7 +3928,7 @@ cdef void _cblas_cgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA,
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_csymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_csymm_64
     _check_or_init_nvpl_blas()
@@ -3922,7 +3939,7 @@ cdef void _cblas_csymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_csyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_csyrk_64
     _check_or_init_nvpl_blas()
@@ -3933,7 +3950,7 @@ cdef void _cblas_csyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const 
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_csyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_csyr2k_64
     _check_or_init_nvpl_blas()
@@ -3944,7 +3961,7 @@ cdef void _cblas_csyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, void* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_ctrmm_64
     _check_or_init_nvpl_blas()
@@ -3955,7 +3972,7 @@ cdef void _cblas_ctrmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ctrsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, void* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_ctrsm_64
     _check_or_init_nvpl_blas()
@@ -3966,7 +3983,7 @@ cdef void _cblas_ctrsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zgemm_64
     _check_or_init_nvpl_blas()
@@ -3977,7 +3994,7 @@ cdef void _cblas_zgemm_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA,
         Order, TransA, TransB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zsymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zsymm_64
     _check_or_init_nvpl_blas()
@@ -3988,7 +4005,7 @@ cdef void _cblas_zsymm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zsyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zsyrk_64
     _check_or_init_nvpl_blas()
@@ -3999,7 +4016,7 @@ cdef void _cblas_zsyrk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const 
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zsyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zsyr2k_64
     _check_or_init_nvpl_blas()
@@ -4010,7 +4027,7 @@ cdef void _cblas_zsyr2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, void* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_ztrmm_64
     _check_or_init_nvpl_blas()
@@ -4021,7 +4038,7 @@ cdef void _cblas_ztrmm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_ztrsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_DIAG Diag, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, void* B, const nvpl_int64_t ldb) except* nogil:
     global __cblas_ztrsm_64
     _check_or_init_nvpl_blas()
@@ -4032,7 +4049,7 @@ cdef void _cblas_ztrsm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, TransA, Diag, M, N, alpha, A, lda, B, ldb)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_chemm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_chemm_64
     _check_or_init_nvpl_blas()
@@ -4043,7 +4060,7 @@ cdef void _cblas_chemm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cherk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const void* A, const nvpl_int64_t lda, const float beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_cherk_64
     _check_or_init_nvpl_blas()
@@ -4054,7 +4071,7 @@ cdef void _cblas_cherk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const 
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cher2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const float beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_cher2k_64
     _check_or_init_nvpl_blas()
@@ -4065,7 +4082,7 @@ cdef void _cblas_cher2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zhemm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const CBLAS_UPLO Uplo, const nvpl_int64_t M, const nvpl_int64_t N, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zhemm_64
     _check_or_init_nvpl_blas()
@@ -4076,7 +4093,7 @@ cdef void _cblas_zhemm_64(const CBLAS_ORDER Order, const CBLAS_SIDE Side, const 
         Order, Side, Uplo, M, N, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zherk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const void* A, const nvpl_int64_t lda, const double beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zherk_64
     _check_or_init_nvpl_blas()
@@ -4087,7 +4104,7 @@ cdef void _cblas_zherk_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const 
         Order, Uplo, Trans, N, K, alpha, A, lda, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zher2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE Trans, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const double beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zher2k_64
     _check_or_init_nvpl_blas()
@@ -4098,7 +4115,7 @@ cdef void _cblas_zher2k_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, Trans, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const float* A, const nvpl_int64_t lda, const float* B, const nvpl_int64_t ldb, const float beta, float* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_sgemmt_64
     _check_or_init_nvpl_blas()
@@ -4109,7 +4126,7 @@ cdef void _cblas_sgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const double* A, const nvpl_int64_t lda, const double* B, const nvpl_int64_t ldb, const double beta, double* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_dgemmt_64
     _check_or_init_nvpl_blas()
@@ -4120,7 +4137,7 @@ cdef void _cblas_dgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_cgemmt_64
     _check_or_init_nvpl_blas()
@@ -4131,7 +4148,7 @@ cdef void _cblas_cgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const void* B, const nvpl_int64_t ldb, const void* beta, void* C, const nvpl_int64_t ldc) except* nogil:
     global __cblas_zgemmt_64
     _check_or_init_nvpl_blas()
@@ -4142,7 +4159,7 @@ cdef void _cblas_zgemmt_64(const CBLAS_ORDER Order, const CBLAS_UPLO Uplo, const
         Order, Uplo, TransA, TransB, N, K, alpha, A, lda, B, ldb, beta, C, ldc)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int64_t* M_array, nvpl_int64_t* N_array, nvpl_int64_t* K_array, const float* alpha_array, const float** A_array, nvpl_int64_t* lda_array, const float** B_array, nvpl_int64_t* ldb_array, const float* beta_array, float** C_array, nvpl_int64_t* ldc_array, nvpl_int64_t group_count, nvpl_int64_t* group_size) except* nogil:
     global __cblas_sgemm_batch_64
     _check_or_init_nvpl_blas()
@@ -4153,7 +4170,7 @@ cdef void _cblas_sgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int64_t* M_array, nvpl_int64_t* N_array, nvpl_int64_t* K_array, const double* alpha_array, const double** A_array, nvpl_int64_t* lda_array, const double** B_array, nvpl_int64_t* ldb_array, const double* beta_array, double** C_array, nvpl_int64_t* ldc_array, nvpl_int64_t group_count, nvpl_int64_t* group_size) except* nogil:
     global __cblas_dgemm_batch_64
     _check_or_init_nvpl_blas()
@@ -4164,7 +4181,7 @@ cdef void _cblas_dgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int64_t* M_array, nvpl_int64_t* N_array, nvpl_int64_t* K_array, const void* alpha_array, const void** A_array, nvpl_int64_t* lda_array, const void** B_array, nvpl_int64_t* ldb_array, const void* beta_array, void** C_array, nvpl_int64_t* ldc_array, nvpl_int64_t group_count, nvpl_int64_t* group_size) except* nogil:
     global __cblas_cgemm_batch_64
     _check_or_init_nvpl_blas()
@@ -4175,7 +4192,7 @@ cdef void _cblas_cgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array, CBLAS_TRANSPOSE* TransB_array, nvpl_int64_t* M_array, nvpl_int64_t* N_array, nvpl_int64_t* K_array, const void* alpha_array, const void** A_array, nvpl_int64_t* lda_array, const void** B_array, nvpl_int64_t* ldb_array, const void* beta_array, void** C_array, nvpl_int64_t* ldc_array, nvpl_int64_t group_count, nvpl_int64_t* group_size) except* nogil:
     global __cblas_zgemm_batch_64
     _check_or_init_nvpl_blas()
@@ -4186,7 +4203,7 @@ cdef void _cblas_zgemm_batch_64(CBLAS_ORDER Order, CBLAS_TRANSPOSE* TransA_array
         Order, TransA_array, TransB_array, M_array, N_array, K_array, alpha_array, A_array, lda_array, B_array, ldb_array, beta_array, C_array, ldc_array, group_count, group_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_sgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const float alpha, const float* A, const nvpl_int64_t lda, const nvpl_int64_t stridea, const float* B, const nvpl_int64_t ldb, const nvpl_int64_t strideb, const float beta, float* C, const nvpl_int64_t ldc, const nvpl_int64_t stridec, const nvpl_int64_t batch_size) except* nogil:
     global __cblas_sgemm_batch_strided_64
     _check_or_init_nvpl_blas()
@@ -4197,7 +4214,7 @@ cdef void _cblas_sgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRA
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_dgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const double alpha, const double* A, const nvpl_int64_t lda, const nvpl_int64_t stridea, const double* B, const nvpl_int64_t ldb, const nvpl_int64_t strideb, const double beta, double* C, const nvpl_int64_t ldc, const nvpl_int64_t stridec, const nvpl_int64_t batch_size) except* nogil:
     global __cblas_dgemm_batch_strided_64
     _check_or_init_nvpl_blas()
@@ -4208,7 +4225,7 @@ cdef void _cblas_dgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRA
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_cgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const nvpl_int64_t stridea, const void* B, const nvpl_int64_t ldb, const nvpl_int64_t strideb, const void* beta, void* C, const nvpl_int64_t ldc, const nvpl_int64_t stridec, const nvpl_int64_t batch_size) except* nogil:
     global __cblas_cgemm_batch_strided_64
     _check_or_init_nvpl_blas()
@@ -4219,7 +4236,7 @@ cdef void _cblas_cgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRA
         Order, TransA, TransB, M, N, K, alpha, A, lda, stridea, B, ldb, strideb, beta, C, ldc, stridec, batch_size)
 
 
-@cython.show_performance_hints(False)
+@_cyb_cython.show_performance_hints(False)
 cdef void _cblas_zgemm_batch_strided_64(const CBLAS_ORDER Order, const CBLAS_TRANSPOSE TransA, const CBLAS_TRANSPOSE TransB, const nvpl_int64_t M, const nvpl_int64_t N, const nvpl_int64_t K, const void* alpha, const void* A, const nvpl_int64_t lda, const nvpl_int64_t stridea, const void* B, const nvpl_int64_t ldb, const nvpl_int64_t strideb, const void* beta, void* C, const nvpl_int64_t ldc, const nvpl_int64_t stridec, const nvpl_int64_t batch_size) except* nogil:
     global __cblas_zgemm_batch_strided_64
     _check_or_init_nvpl_blas()

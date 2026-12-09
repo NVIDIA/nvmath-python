@@ -2,83 +2,70 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 0.8.0, generator version 0.3.1.dev1725+g07a86fe3d.d20260603. Do not modify it directly.
+# This code was automatically generated with version 1.0.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import os
-import site
-import threading
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uintptr_t,
+)
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<windows.h>":
+    ctypedef void* HMODULE
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_cudss_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
 
 from .utils import FunctionNotFoundError, NotSupportedError
-
 from cuda.pathfinder import load_nvidia_dynamic_lib
-
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
-    ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
-
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
-
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
-    if handle == 0:
-        raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cudss_init = False
 
 cdef void* __cudssConfigSet = NULL
 cdef void* __cudssConfigGet = NULL
@@ -89,6 +76,7 @@ cdef void* __cudssSetStream = NULL
 cdef void* __cudssSetMgStreams = NULL
 cdef void* __cudssSetCommLayer = NULL
 cdef void* __cudssSetThreadingLayer = NULL
+cdef void* __cudssSetJitCacheDir = NULL
 cdef void* __cudssConfigCreate = NULL
 cdef void* __cudssConfigDestroy = NULL
 cdef void* __cudssDataCreate = NULL
@@ -115,6 +103,8 @@ cdef void* __cudssMatrixSetDistributionRow1d = NULL
 cdef void* __cudssMatrixGetDistributionRow1d = NULL
 cdef void* __cudssGetDeviceMemHandler = NULL
 cdef void* __cudssSetDeviceMemHandler = NULL
+cdef void* __cudssGetPinnedMemHandler = NULL
+cdef void* __cudssSetPinnedMemHandler = NULL
 cdef void* __cudssLoggerSetCallback = NULL
 cdef void* __cudssLoggerSetFile = NULL
 cdef void* __cudssLoggerOpenFile = NULL
@@ -122,300 +112,102 @@ cdef void* __cudssLoggerSetLevel = NULL
 cdef void* __cudssLoggerSetMask = NULL
 cdef void* __cudssLoggerForceDisable = NULL
 
+cdef enum: _cyb_cudss_n_functions = 44
+cdef void** _cyb_cudss_slots[_cyb_cudss_n_functions]
+cdef const char* _cyb_cudss_names[_cyb_cudss_n_functions]
+_cyb_cudss_slots[0] = &__cudssConfigSet; _cyb_cudss_names[0] = b'cudssConfigSet'
+_cyb_cudss_slots[1] = &__cudssConfigGet; _cyb_cudss_names[1] = b'cudssConfigGet'
+_cyb_cudss_slots[2] = &__cudssDataSet; _cyb_cudss_names[2] = b'cudssDataSet'
+_cyb_cudss_slots[3] = &__cudssDataGet; _cyb_cudss_names[3] = b'cudssDataGet'
+_cyb_cudss_slots[4] = &__cudssExecute; _cyb_cudss_names[4] = b'cudssExecute'
+_cyb_cudss_slots[5] = &__cudssSetStream; _cyb_cudss_names[5] = b'cudssSetStream'
+_cyb_cudss_slots[6] = &__cudssSetMgStreams; _cyb_cudss_names[6] = b'cudssSetMgStreams'
+_cyb_cudss_slots[7] = &__cudssSetCommLayer; _cyb_cudss_names[7] = b'cudssSetCommLayer'
+_cyb_cudss_slots[8] = &__cudssSetThreadingLayer; _cyb_cudss_names[8] = b'cudssSetThreadingLayer'
+_cyb_cudss_slots[9] = &__cudssSetJitCacheDir; _cyb_cudss_names[9] = b'cudssSetJitCacheDir'
+_cyb_cudss_slots[10] = &__cudssConfigCreate; _cyb_cudss_names[10] = b'cudssConfigCreate'
+_cyb_cudss_slots[11] = &__cudssConfigDestroy; _cyb_cudss_names[11] = b'cudssConfigDestroy'
+_cyb_cudss_slots[12] = &__cudssDataCreate; _cyb_cudss_names[12] = b'cudssDataCreate'
+_cyb_cudss_slots[13] = &__cudssDataDestroy; _cyb_cudss_names[13] = b'cudssDataDestroy'
+_cyb_cudss_slots[14] = &__cudssCreate; _cyb_cudss_names[14] = b'cudssCreate'
+_cyb_cudss_slots[15] = &__cudssCreateMg; _cyb_cudss_names[15] = b'cudssCreateMg'
+_cyb_cudss_slots[16] = &__cudssDestroy; _cyb_cudss_names[16] = b'cudssDestroy'
+_cyb_cudss_slots[17] = &__cudssGetProperty; _cyb_cudss_names[17] = b'cudssGetProperty'
+_cyb_cudss_slots[18] = &__cudssMatrixCreateDn; _cyb_cudss_names[18] = b'cudssMatrixCreateDn'
+_cyb_cudss_slots[19] = &__cudssMatrixCreateCsr; _cyb_cudss_names[19] = b'cudssMatrixCreateCsr'
+_cyb_cudss_slots[20] = &__cudssMatrixCreateBatchDn; _cyb_cudss_names[20] = b'cudssMatrixCreateBatchDn'
+_cyb_cudss_slots[21] = &__cudssMatrixCreateBatchCsr; _cyb_cudss_names[21] = b'cudssMatrixCreateBatchCsr'
+_cyb_cudss_slots[22] = &__cudssMatrixDestroy; _cyb_cudss_names[22] = b'cudssMatrixDestroy'
+_cyb_cudss_slots[23] = &__cudssMatrixGetDn; _cyb_cudss_names[23] = b'cudssMatrixGetDn'
+_cyb_cudss_slots[24] = &__cudssMatrixGetCsr; _cyb_cudss_names[24] = b'cudssMatrixGetCsr'
+_cyb_cudss_slots[25] = &__cudssMatrixSetValues; _cyb_cudss_names[25] = b'cudssMatrixSetValues'
+_cyb_cudss_slots[26] = &__cudssMatrixSetCsrPointers; _cyb_cudss_names[26] = b'cudssMatrixSetCsrPointers'
+_cyb_cudss_slots[27] = &__cudssMatrixGetBatchDn; _cyb_cudss_names[27] = b'cudssMatrixGetBatchDn'
+_cyb_cudss_slots[28] = &__cudssMatrixGetBatchCsr; _cyb_cudss_names[28] = b'cudssMatrixGetBatchCsr'
+_cyb_cudss_slots[29] = &__cudssMatrixSetBatchValues; _cyb_cudss_names[29] = b'cudssMatrixSetBatchValues'
+_cyb_cudss_slots[30] = &__cudssMatrixSetBatchCsrPointers; _cyb_cudss_names[30] = b'cudssMatrixSetBatchCsrPointers'
+_cyb_cudss_slots[31] = &__cudssMatrixGetFormat; _cyb_cudss_names[31] = b'cudssMatrixGetFormat'
+_cyb_cudss_slots[32] = &__cudssMatrixSetDistributionRow1d; _cyb_cudss_names[32] = b'cudssMatrixSetDistributionRow1d'
+_cyb_cudss_slots[33] = &__cudssMatrixGetDistributionRow1d; _cyb_cudss_names[33] = b'cudssMatrixGetDistributionRow1d'
+_cyb_cudss_slots[34] = &__cudssGetDeviceMemHandler; _cyb_cudss_names[34] = b'cudssGetDeviceMemHandler'
+_cyb_cudss_slots[35] = &__cudssSetDeviceMemHandler; _cyb_cudss_names[35] = b'cudssSetDeviceMemHandler'
+_cyb_cudss_slots[36] = &__cudssGetPinnedMemHandler; _cyb_cudss_names[36] = b'cudssGetPinnedMemHandler'
+_cyb_cudss_slots[37] = &__cudssSetPinnedMemHandler; _cyb_cudss_names[37] = b'cudssSetPinnedMemHandler'
+_cyb_cudss_slots[38] = &__cudssLoggerSetCallback; _cyb_cudss_names[38] = b'cudssLoggerSetCallback'
+_cyb_cudss_slots[39] = &__cudssLoggerSetFile; _cyb_cudss_names[39] = b'cudssLoggerSetFile'
+_cyb_cudss_slots[40] = &__cudssLoggerOpenFile; _cyb_cudss_names[40] = b'cudssLoggerOpenFile'
+_cyb_cudss_slots[41] = &__cudssLoggerSetLevel; _cyb_cudss_names[41] = b'cudssLoggerSetLevel'
+_cyb_cudss_slots[42] = &__cudssLoggerSetMask; _cyb_cudss_names[42] = b'cudssLoggerSetMask'
+_cyb_cudss_slots[43] = &__cudssLoggerForceDisable; _cyb_cudss_names[43] = b'cudssLoggerForceDisable'
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+cdef int _init_cudss() except -1 nogil:
+    global _cyb___py_cudss_init
 
+    cdef int err
+    cdef uintptr_t handle
+    cdef Py_ssize_t i
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cudss_init: return 0
 
-cdef void* load_library() except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cudss")._handle_uint
-    return <void*>handle
+        handle = load_library()
+        for i in range(_cyb_cudss_n_functions):
+            _cyb_cudss_slots[i][0] = _cyb_GetProcAddress(<HMODULE>handle, _cyb_cudss_names[i])
 
-
-cdef int _check_or_init_cudss() except -1 nogil:
-    global __py_cudss_init
-    if __py_cudss_init:
+        _cyb_atomic_int_store(<int *>&_cyb___py_cudss_init, 1)
         return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cudss_init:
-            return 0
-
-        # Load library
-        handle = <intptr_t>load_library()
-
-        # Load function
-        global __cudssConfigSet
-        __cudssConfigSet = GetProcAddress(handle, 'cudssConfigSet')
-
-        global __cudssConfigGet
-        __cudssConfigGet = GetProcAddress(handle, 'cudssConfigGet')
-
-        global __cudssDataSet
-        __cudssDataSet = GetProcAddress(handle, 'cudssDataSet')
-
-        global __cudssDataGet
-        __cudssDataGet = GetProcAddress(handle, 'cudssDataGet')
-
-        global __cudssExecute
-        __cudssExecute = GetProcAddress(handle, 'cudssExecute')
-
-        global __cudssSetStream
-        __cudssSetStream = GetProcAddress(handle, 'cudssSetStream')
-
-        global __cudssSetMgStreams
-        __cudssSetMgStreams = GetProcAddress(handle, 'cudssSetMgStreams')
-
-        global __cudssSetCommLayer
-        __cudssSetCommLayer = GetProcAddress(handle, 'cudssSetCommLayer')
-
-        global __cudssSetThreadingLayer
-        __cudssSetThreadingLayer = GetProcAddress(handle, 'cudssSetThreadingLayer')
-
-        global __cudssConfigCreate
-        __cudssConfigCreate = GetProcAddress(handle, 'cudssConfigCreate')
-
-        global __cudssConfigDestroy
-        __cudssConfigDestroy = GetProcAddress(handle, 'cudssConfigDestroy')
-
-        global __cudssDataCreate
-        __cudssDataCreate = GetProcAddress(handle, 'cudssDataCreate')
-
-        global __cudssDataDestroy
-        __cudssDataDestroy = GetProcAddress(handle, 'cudssDataDestroy')
-
-        global __cudssCreate
-        __cudssCreate = GetProcAddress(handle, 'cudssCreate')
-
-        global __cudssCreateMg
-        __cudssCreateMg = GetProcAddress(handle, 'cudssCreateMg')
-
-        global __cudssDestroy
-        __cudssDestroy = GetProcAddress(handle, 'cudssDestroy')
-
-        global __cudssGetProperty
-        __cudssGetProperty = GetProcAddress(handle, 'cudssGetProperty')
-
-        global __cudssMatrixCreateDn
-        __cudssMatrixCreateDn = GetProcAddress(handle, 'cudssMatrixCreateDn')
-
-        global __cudssMatrixCreateCsr
-        __cudssMatrixCreateCsr = GetProcAddress(handle, 'cudssMatrixCreateCsr')
-
-        global __cudssMatrixCreateBatchDn
-        __cudssMatrixCreateBatchDn = GetProcAddress(handle, 'cudssMatrixCreateBatchDn')
-
-        global __cudssMatrixCreateBatchCsr
-        __cudssMatrixCreateBatchCsr = GetProcAddress(handle, 'cudssMatrixCreateBatchCsr')
-
-        global __cudssMatrixDestroy
-        __cudssMatrixDestroy = GetProcAddress(handle, 'cudssMatrixDestroy')
-
-        global __cudssMatrixGetDn
-        __cudssMatrixGetDn = GetProcAddress(handle, 'cudssMatrixGetDn')
-
-        global __cudssMatrixGetCsr
-        __cudssMatrixGetCsr = GetProcAddress(handle, 'cudssMatrixGetCsr')
-
-        global __cudssMatrixSetValues
-        __cudssMatrixSetValues = GetProcAddress(handle, 'cudssMatrixSetValues')
-
-        global __cudssMatrixSetCsrPointers
-        __cudssMatrixSetCsrPointers = GetProcAddress(handle, 'cudssMatrixSetCsrPointers')
-
-        global __cudssMatrixGetBatchDn
-        __cudssMatrixGetBatchDn = GetProcAddress(handle, 'cudssMatrixGetBatchDn')
-
-        global __cudssMatrixGetBatchCsr
-        __cudssMatrixGetBatchCsr = GetProcAddress(handle, 'cudssMatrixGetBatchCsr')
-
-        global __cudssMatrixSetBatchValues
-        __cudssMatrixSetBatchValues = GetProcAddress(handle, 'cudssMatrixSetBatchValues')
-
-        global __cudssMatrixSetBatchCsrPointers
-        __cudssMatrixSetBatchCsrPointers = GetProcAddress(handle, 'cudssMatrixSetBatchCsrPointers')
-
-        global __cudssMatrixGetFormat
-        __cudssMatrixGetFormat = GetProcAddress(handle, 'cudssMatrixGetFormat')
-
-        global __cudssMatrixSetDistributionRow1d
-        __cudssMatrixSetDistributionRow1d = GetProcAddress(handle, 'cudssMatrixSetDistributionRow1d')
-
-        global __cudssMatrixGetDistributionRow1d
-        __cudssMatrixGetDistributionRow1d = GetProcAddress(handle, 'cudssMatrixGetDistributionRow1d')
-
-        global __cudssGetDeviceMemHandler
-        __cudssGetDeviceMemHandler = GetProcAddress(handle, 'cudssGetDeviceMemHandler')
-
-        global __cudssSetDeviceMemHandler
-        __cudssSetDeviceMemHandler = GetProcAddress(handle, 'cudssSetDeviceMemHandler')
-
-        global __cudssLoggerSetCallback
-        __cudssLoggerSetCallback = GetProcAddress(handle, 'cudssLoggerSetCallback')
-
-        global __cudssLoggerSetFile
-        __cudssLoggerSetFile = GetProcAddress(handle, 'cudssLoggerSetFile')
-
-        global __cudssLoggerOpenFile
-        __cudssLoggerOpenFile = GetProcAddress(handle, 'cudssLoggerOpenFile')
-
-        global __cudssLoggerSetLevel
-        __cudssLoggerSetLevel = GetProcAddress(handle, 'cudssLoggerSetLevel')
-
-        global __cudssLoggerSetMask
-        __cudssLoggerSetMask = GetProcAddress(handle, 'cudssLoggerSetMask')
-
-        global __cudssLoggerForceDisable
-        __cudssLoggerForceDisable = GetProcAddress(handle, 'cudssLoggerForceDisable')
-
-        __py_cudss_init = True
+cdef inline int _check_or_init_cudss() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cudss_init):
         return 0
 
-
-cdef dict func_ptrs = None
+    return _init_cudss()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cudss()
     cdef dict data = {}
-
-    global __cudssConfigSet
-    data["__cudssConfigSet"] = <intptr_t>__cudssConfigSet
-
-    global __cudssConfigGet
-    data["__cudssConfigGet"] = <intptr_t>__cudssConfigGet
-
-    global __cudssDataSet
-    data["__cudssDataSet"] = <intptr_t>__cudssDataSet
-
-    global __cudssDataGet
-    data["__cudssDataGet"] = <intptr_t>__cudssDataGet
-
-    global __cudssExecute
-    data["__cudssExecute"] = <intptr_t>__cudssExecute
-
-    global __cudssSetStream
-    data["__cudssSetStream"] = <intptr_t>__cudssSetStream
-
-    global __cudssSetMgStreams
-    data["__cudssSetMgStreams"] = <intptr_t>__cudssSetMgStreams
-
-    global __cudssSetCommLayer
-    data["__cudssSetCommLayer"] = <intptr_t>__cudssSetCommLayer
-
-    global __cudssSetThreadingLayer
-    data["__cudssSetThreadingLayer"] = <intptr_t>__cudssSetThreadingLayer
-
-    global __cudssConfigCreate
-    data["__cudssConfigCreate"] = <intptr_t>__cudssConfigCreate
-
-    global __cudssConfigDestroy
-    data["__cudssConfigDestroy"] = <intptr_t>__cudssConfigDestroy
-
-    global __cudssDataCreate
-    data["__cudssDataCreate"] = <intptr_t>__cudssDataCreate
-
-    global __cudssDataDestroy
-    data["__cudssDataDestroy"] = <intptr_t>__cudssDataDestroy
-
-    global __cudssCreate
-    data["__cudssCreate"] = <intptr_t>__cudssCreate
-
-    global __cudssCreateMg
-    data["__cudssCreateMg"] = <intptr_t>__cudssCreateMg
-
-    global __cudssDestroy
-    data["__cudssDestroy"] = <intptr_t>__cudssDestroy
-
-    global __cudssGetProperty
-    data["__cudssGetProperty"] = <intptr_t>__cudssGetProperty
-
-    global __cudssMatrixCreateDn
-    data["__cudssMatrixCreateDn"] = <intptr_t>__cudssMatrixCreateDn
-
-    global __cudssMatrixCreateCsr
-    data["__cudssMatrixCreateCsr"] = <intptr_t>__cudssMatrixCreateCsr
-
-    global __cudssMatrixCreateBatchDn
-    data["__cudssMatrixCreateBatchDn"] = <intptr_t>__cudssMatrixCreateBatchDn
-
-    global __cudssMatrixCreateBatchCsr
-    data["__cudssMatrixCreateBatchCsr"] = <intptr_t>__cudssMatrixCreateBatchCsr
-
-    global __cudssMatrixDestroy
-    data["__cudssMatrixDestroy"] = <intptr_t>__cudssMatrixDestroy
-
-    global __cudssMatrixGetDn
-    data["__cudssMatrixGetDn"] = <intptr_t>__cudssMatrixGetDn
-
-    global __cudssMatrixGetCsr
-    data["__cudssMatrixGetCsr"] = <intptr_t>__cudssMatrixGetCsr
-
-    global __cudssMatrixSetValues
-    data["__cudssMatrixSetValues"] = <intptr_t>__cudssMatrixSetValues
-
-    global __cudssMatrixSetCsrPointers
-    data["__cudssMatrixSetCsrPointers"] = <intptr_t>__cudssMatrixSetCsrPointers
-
-    global __cudssMatrixGetBatchDn
-    data["__cudssMatrixGetBatchDn"] = <intptr_t>__cudssMatrixGetBatchDn
-
-    global __cudssMatrixGetBatchCsr
-    data["__cudssMatrixGetBatchCsr"] = <intptr_t>__cudssMatrixGetBatchCsr
-
-    global __cudssMatrixSetBatchValues
-    data["__cudssMatrixSetBatchValues"] = <intptr_t>__cudssMatrixSetBatchValues
-
-    global __cudssMatrixSetBatchCsrPointers
-    data["__cudssMatrixSetBatchCsrPointers"] = <intptr_t>__cudssMatrixSetBatchCsrPointers
-
-    global __cudssMatrixGetFormat
-    data["__cudssMatrixGetFormat"] = <intptr_t>__cudssMatrixGetFormat
-
-    global __cudssMatrixSetDistributionRow1d
-    data["__cudssMatrixSetDistributionRow1d"] = <intptr_t>__cudssMatrixSetDistributionRow1d
-
-    global __cudssMatrixGetDistributionRow1d
-    data["__cudssMatrixGetDistributionRow1d"] = <intptr_t>__cudssMatrixGetDistributionRow1d
-
-    global __cudssGetDeviceMemHandler
-    data["__cudssGetDeviceMemHandler"] = <intptr_t>__cudssGetDeviceMemHandler
-
-    global __cudssSetDeviceMemHandler
-    data["__cudssSetDeviceMemHandler"] = <intptr_t>__cudssSetDeviceMemHandler
-
-    global __cudssLoggerSetCallback
-    data["__cudssLoggerSetCallback"] = <intptr_t>__cudssLoggerSetCallback
-
-    global __cudssLoggerSetFile
-    data["__cudssLoggerSetFile"] = <intptr_t>__cudssLoggerSetFile
-
-    global __cudssLoggerOpenFile
-    data["__cudssLoggerOpenFile"] = <intptr_t>__cudssLoggerOpenFile
-
-    global __cudssLoggerSetLevel
-    data["__cudssLoggerSetLevel"] = <intptr_t>__cudssLoggerSetLevel
-
-    global __cudssLoggerSetMask
-    data["__cudssLoggerSetMask"] = <intptr_t>__cudssLoggerSetMask
-
-    global __cudssLoggerForceDisable
-    data["__cudssLoggerForceDisable"] = <intptr_t>__cudssLoggerForceDisable
-
-    func_ptrs = data
+    cdef Py_ssize_t i
+    for i in range(_cyb_cudss_n_functions):
+        data['__' + _cyb_cudss_names[i].decode()] = <intptr_t>_cyb_cudss_slots[i][0]
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library() except* with gil:
+    return load_nvidia_dynamic_lib("cudss")._handle_uint
 
 
 ###############################################################################
@@ -462,14 +254,14 @@ cdef cudssStatus_t _cudssDataGet(const cudssHandle_t handle, const cudssData_t d
         handle, data, param, value, sizeInBytes, sizeWritten)
 
 
-cdef cudssStatus_t _cudssExecute(cudssHandle_t handle, int phase, const cudssConfig_t solverConfig, cudssData_t solverData, const cudssMatrix_t inputMatrix, cudssMatrix_t solution, const cudssMatrix_t rhs) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssExecute(cudssHandle_t handle, int phase, const cudssConfig_t config, cudssData_t data, const cudssMatrix_t inputMatrix, cudssMatrix_t solution, const cudssMatrix_t rhs) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssExecute
     _check_or_init_cudss()
     if __cudssExecute == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssExecute is not found")
     return (<cudssStatus_t (*)(cudssHandle_t, int, const cudssConfig_t, cudssData_t, const cudssMatrix_t, cudssMatrix_t, const cudssMatrix_t) noexcept nogil>__cudssExecute)(
-        handle, phase, solverConfig, solverData, inputMatrix, solution, rhs)
+        handle, phase, config, data, inputMatrix, solution, rhs)
 
 
 cdef cudssStatus_t _cudssSetStream(cudssHandle_t handle, cudaStream_t stream) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -512,44 +304,54 @@ cdef cudssStatus_t _cudssSetThreadingLayer(cudssHandle_t handle, const char* thr
         handle, thrLibFileName)
 
 
-cdef cudssStatus_t _cudssConfigCreate(cudssConfig_t* solverConfig) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssSetJitCacheDir(cudssHandle_t handle, const char* cacheDir) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cudssSetJitCacheDir
+    _check_or_init_cudss()
+    if __cudssSetJitCacheDir == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cudssSetJitCacheDir is not found")
+    return (<cudssStatus_t (*)(cudssHandle_t, const char*) noexcept nogil>__cudssSetJitCacheDir)(
+        handle, cacheDir)
+
+
+cdef cudssStatus_t _cudssConfigCreate(cudssConfig_t* config) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssConfigCreate
     _check_or_init_cudss()
     if __cudssConfigCreate == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssConfigCreate is not found")
     return (<cudssStatus_t (*)(cudssConfig_t*) noexcept nogil>__cudssConfigCreate)(
-        solverConfig)
+        config)
 
 
-cdef cudssStatus_t _cudssConfigDestroy(cudssConfig_t solverConfig) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssConfigDestroy(cudssConfig_t config) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssConfigDestroy
     _check_or_init_cudss()
     if __cudssConfigDestroy == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssConfigDestroy is not found")
     return (<cudssStatus_t (*)(cudssConfig_t) noexcept nogil>__cudssConfigDestroy)(
-        solverConfig)
+        config)
 
 
-cdef cudssStatus_t _cudssDataCreate(const cudssHandle_t handle, cudssData_t* solverData) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssDataCreate(const cudssHandle_t handle, cudssData_t* data) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssDataCreate
     _check_or_init_cudss()
     if __cudssDataCreate == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssDataCreate is not found")
     return (<cudssStatus_t (*)(const cudssHandle_t, cudssData_t*) noexcept nogil>__cudssDataCreate)(
-        handle, solverData)
+        handle, data)
 
 
-cdef cudssStatus_t _cudssDataDestroy(cudssHandle_t handle, cudssData_t solverData) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssDataDestroy(cudssHandle_t handle, cudssData_t data) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssDataDestroy
     _check_or_init_cudss()
     if __cudssDataDestroy == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssDataDestroy is not found")
     return (<cudssStatus_t (*)(cudssHandle_t, cudssData_t) noexcept nogil>__cudssDataDestroy)(
-        handle, solverData)
+        handle, data)
 
 
 cdef cudssStatus_t _cudssCreate(cudssHandle_t* handle) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -562,14 +364,14 @@ cdef cudssStatus_t _cudssCreate(cudssHandle_t* handle) except?_CUDSSSTATUS_T_INT
         handle)
 
 
-cdef cudssStatus_t _cudssCreateMg(cudssHandle_t* handle_pt, int device_count, const int* device_indices) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssCreateMg(cudssHandle_t* handle, int device_count, const int* device_indices) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssCreateMg
     _check_or_init_cudss()
     if __cudssCreateMg == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssCreateMg is not found")
     return (<cudssStatus_t (*)(cudssHandle_t*, int, const int*) noexcept nogil>__cudssCreateMg)(
-        handle_pt, device_count, device_indices)
+        handle, device_count, device_indices)
 
 
 cdef cudssStatus_t _cudssDestroy(cudssHandle_t handle) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -592,43 +394,43 @@ cdef cudssStatus_t _cudssGetProperty(libraryPropertyType propertyType, int* valu
         propertyType, value)
 
 
-cdef cudssStatus_t _cudssMatrixCreateDn(cudssMatrix_t* matrix, int64_t nrows, int64_t ncols, int64_t ld, const void* values, cudssDataType_t valueType, cudssLayout_t layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixCreateDn(cudssMatrix_t* matrix, int64_t nrows, int64_t ncols, int64_t ld, const void* values, cudaDataType_t valueType, cudssLayout_t layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixCreateDn
     _check_or_init_cudss()
     if __cudssMatrixCreateDn == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixCreateDn is not found")
-    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, int64_t, int64_t, const void*, cudssDataType_t, cudssLayout_t) noexcept nogil>__cudssMatrixCreateDn)(
+    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, int64_t, int64_t, const void*, cudaDataType_t, cudssLayout_t) noexcept nogil>__cudssMatrixCreateDn)(
         matrix, nrows, ncols, ld, values, valueType, layout)
 
 
-cdef cudssStatus_t _cudssMatrixCreateCsr(cudssMatrix_t* matrix, int64_t nrows, int64_t ncols, int64_t nnz, const void* rowStart, const void* rowEnd, const void* colIndices, const void* values, cudssDataType_t offsetType, cudssDataType_t indexType, cudssDataType_t valueType, cudssMatrixType_t mtype, cudssMatrixViewType_t mview, cudssIndexBase_t indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixCreateCsr(cudssMatrix_t* matrix, int64_t nrows, int64_t ncols, int64_t nnz, const void* rowStart, const void* rowEnd, const void* colIndices, const void* values, cudaDataType_t offsetType, cudaDataType_t indexType, cudaDataType_t valueType, cudssMatrixType_t mtype, cudssMatrixViewType_t mview, cudssIndexBase_t indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixCreateCsr
     _check_or_init_cudss()
     if __cudssMatrixCreateCsr == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixCreateCsr is not found")
-    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, int64_t, int64_t, const void*, const void*, const void*, const void*, cudssDataType_t, cudssDataType_t, cudssDataType_t, cudssMatrixType_t, cudssMatrixViewType_t, cudssIndexBase_t) noexcept nogil>__cudssMatrixCreateCsr)(
+    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, int64_t, int64_t, const void*, const void*, const void*, const void*, cudaDataType_t, cudaDataType_t, cudaDataType_t, cudssMatrixType_t, cudssMatrixViewType_t, cudssIndexBase_t) noexcept nogil>__cudssMatrixCreateCsr)(
         matrix, nrows, ncols, nnz, rowStart, rowEnd, colIndices, values, offsetType, indexType, valueType, mtype, mview, indexBase)
 
 
-cdef cudssStatus_t _cudssMatrixCreateBatchDn(cudssMatrix_t* matrix, int64_t batchCount, const void* nrows, const void* ncols, const void* ld, const void* const* values, cudssDataType_t integerType, cudssDataType_t valueType, cudssLayout_t layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixCreateBatchDn(cudssMatrix_t* matrix, int64_t batchCount, const void* nrows, const void* ncols, const void* ld, const void* const* values, cudaDataType_t integerType, cudaDataType_t valueType, cudssLayout_t layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixCreateBatchDn
     _check_or_init_cudss()
     if __cudssMatrixCreateBatchDn == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixCreateBatchDn is not found")
-    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, const void*, const void*, const void*, const void* const*, cudssDataType_t, cudssDataType_t, cudssLayout_t) noexcept nogil>__cudssMatrixCreateBatchDn)(
+    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, const void*, const void*, const void*, const void* const*, cudaDataType_t, cudaDataType_t, cudssLayout_t) noexcept nogil>__cudssMatrixCreateBatchDn)(
         matrix, batchCount, nrows, ncols, ld, values, integerType, valueType, layout)
 
 
-cdef cudssStatus_t _cudssMatrixCreateBatchCsr(cudssMatrix_t* matrix, int64_t batchCount, const void* nrows, const void* ncols, const void* nnz, const void* const* rowStart, const void* const* rowEnd, const void* const* colIndices, const void* const* values, cudssDataType_t offsetType, cudssDataType_t indexType, cudssDataType_t valueType, cudssMatrixType_t mtype, cudssMatrixViewType_t mview, cudssIndexBase_t indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixCreateBatchCsr(cudssMatrix_t* matrix, int64_t batchCount, const void* nrows, const void* ncols, const void* nnz, const void* const* rowStart, const void* const* rowEnd, const void* const* colIndices, const void* const* values, cudaDataType_t offsetType, cudaDataType_t indexType, cudaDataType_t valueType, cudssMatrixType_t mtype, cudssMatrixViewType_t mview, cudssIndexBase_t indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixCreateBatchCsr
     _check_or_init_cudss()
     if __cudssMatrixCreateBatchCsr == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixCreateBatchCsr is not found")
-    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, const void*, const void*, const void*, const void* const*, const void* const*, const void* const*, const void* const*, cudssDataType_t, cudssDataType_t, cudssDataType_t, cudssMatrixType_t, cudssMatrixViewType_t, cudssIndexBase_t) noexcept nogil>__cudssMatrixCreateBatchCsr)(
+    return (<cudssStatus_t (*)(cudssMatrix_t*, int64_t, const void*, const void*, const void*, const void* const*, const void* const*, const void* const*, const void* const*, cudaDataType_t, cudaDataType_t, cudaDataType_t, cudssMatrixType_t, cudssMatrixViewType_t, cudssIndexBase_t) noexcept nogil>__cudssMatrixCreateBatchCsr)(
         matrix, batchCount, nrows, ncols, nnz, rowStart, rowEnd, colIndices, values, offsetType, indexType, valueType, mtype, mview, indexBase)
 
 
@@ -642,23 +444,23 @@ cdef cudssStatus_t _cudssMatrixDestroy(cudssMatrix_t matrix) except?_CUDSSSTATUS
         matrix)
 
 
-cdef cudssStatus_t _cudssMatrixGetDn(const cudssMatrix_t matrix, int64_t* nrows, int64_t* ncols, int64_t* ld, void** values, cudssDataType_t* type, cudssLayout_t* layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixGetDn(const cudssMatrix_t matrix, int64_t* nrows, int64_t* ncols, int64_t* ld, void** values, cudaDataType_t* valueType, cudssLayout_t* layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixGetDn
     _check_or_init_cudss()
     if __cudssMatrixGetDn == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixGetDn is not found")
-    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, int64_t*, int64_t*, void**, cudssDataType_t*, cudssLayout_t*) noexcept nogil>__cudssMatrixGetDn)(
-        matrix, nrows, ncols, ld, values, type, layout)
+    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, int64_t*, int64_t*, void**, cudaDataType_t*, cudssLayout_t*) noexcept nogil>__cudssMatrixGetDn)(
+        matrix, nrows, ncols, ld, values, valueType, layout)
 
 
-cdef cudssStatus_t _cudssMatrixGetCsr(const cudssMatrix_t matrix, int64_t* nrows, int64_t* ncols, int64_t* nnz, void** rowStart, void** rowEnd, void** colIndices, void** values, cudssDataType_t* offsetType, cudssDataType_t* indexType, cudssDataType_t* valueType, cudssMatrixType_t* mtype, cudssMatrixViewType_t* mview, cudssIndexBase_t* indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixGetCsr(const cudssMatrix_t matrix, int64_t* nrows, int64_t* ncols, int64_t* nnz, void** rowStart, void** rowEnd, void** colIndices, void** values, cudaDataType_t* offsetType, cudaDataType_t* indexType, cudaDataType_t* valueType, cudssMatrixType_t* mtype, cudssMatrixViewType_t* mview, cudssIndexBase_t* indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixGetCsr
     _check_or_init_cudss()
     if __cudssMatrixGetCsr == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixGetCsr is not found")
-    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, int64_t*, int64_t*, void**, void**, void**, void**, cudssDataType_t*, cudssDataType_t*, cudssDataType_t*, cudssMatrixType_t*, cudssMatrixViewType_t*, cudssIndexBase_t*) noexcept nogil>__cudssMatrixGetCsr)(
+    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, int64_t*, int64_t*, void**, void**, void**, void**, cudaDataType_t*, cudaDataType_t*, cudaDataType_t*, cudssMatrixType_t*, cudssMatrixViewType_t*, cudssIndexBase_t*) noexcept nogil>__cudssMatrixGetCsr)(
         matrix, nrows, ncols, nnz, rowStart, rowEnd, colIndices, values, offsetType, indexType, valueType, mtype, mview, indexBase)
 
 
@@ -672,33 +474,33 @@ cdef cudssStatus_t _cudssMatrixSetValues(cudssMatrix_t matrix, const void* value
         matrix, values)
 
 
-cdef cudssStatus_t _cudssMatrixSetCsrPointers(cudssMatrix_t matrix, const void* rowOffsets, const void* rowEnd, const void* colIndices, const void* values) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixSetCsrPointers(cudssMatrix_t matrix, const void* rowStart, const void* rowEnd, const void* colIndices, const void* values) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixSetCsrPointers
     _check_or_init_cudss()
     if __cudssMatrixSetCsrPointers == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixSetCsrPointers is not found")
     return (<cudssStatus_t (*)(cudssMatrix_t, const void*, const void*, const void*, const void*) noexcept nogil>__cudssMatrixSetCsrPointers)(
-        matrix, rowOffsets, rowEnd, colIndices, values)
+        matrix, rowStart, rowEnd, colIndices, values)
 
 
-cdef cudssStatus_t _cudssMatrixGetBatchDn(const cudssMatrix_t matrix, int64_t* batchCount, void** nrows, void** ncols, void** ld, void*** values, cudssDataType_t* indexType, cudssDataType_t* valueType, cudssLayout_t* layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixGetBatchDn(const cudssMatrix_t matrix, int64_t* batchCount, void** nrows, void** ncols, void** ld, void*** values, cudaDataType_t* integerType, cudaDataType_t* valueType, cudssLayout_t* layout) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixGetBatchDn
     _check_or_init_cudss()
     if __cudssMatrixGetBatchDn == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixGetBatchDn is not found")
-    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, void**, void**, void**, void***, cudssDataType_t*, cudssDataType_t*, cudssLayout_t*) noexcept nogil>__cudssMatrixGetBatchDn)(
-        matrix, batchCount, nrows, ncols, ld, values, indexType, valueType, layout)
+    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, void**, void**, void**, void***, cudaDataType_t*, cudaDataType_t*, cudssLayout_t*) noexcept nogil>__cudssMatrixGetBatchDn)(
+        matrix, batchCount, nrows, ncols, ld, values, integerType, valueType, layout)
 
 
-cdef cudssStatus_t _cudssMatrixGetBatchCsr(const cudssMatrix_t matrix, int64_t* batchCount, void** nrows, void** ncols, void** nnz, void*** rowStart, void*** rowEnd, void*** colIndices, void*** values, cudssDataType_t* offsetType, cudssDataType_t* indexType, cudssDataType_t* valueType, cudssMatrixType_t* mtype, cudssMatrixViewType_t* mview, cudssIndexBase_t* indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixGetBatchCsr(const cudssMatrix_t matrix, int64_t* batchCount, void** nrows, void** ncols, void** nnz, void*** rowStart, void*** rowEnd, void*** colIndices, void*** values, cudaDataType_t* offsetType, cudaDataType_t* indexType, cudaDataType_t* valueType, cudssMatrixType_t* mtype, cudssMatrixViewType_t* mview, cudssIndexBase_t* indexBase) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixGetBatchCsr
     _check_or_init_cudss()
     if __cudssMatrixGetBatchCsr == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixGetBatchCsr is not found")
-    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, void**, void**, void**, void***, void***, void***, void***, cudssDataType_t*, cudssDataType_t*, cudssDataType_t*, cudssMatrixType_t*, cudssMatrixViewType_t*, cudssIndexBase_t*) noexcept nogil>__cudssMatrixGetBatchCsr)(
+    return (<cudssStatus_t (*)(const cudssMatrix_t, int64_t*, void**, void**, void**, void***, void***, void***, void***, cudaDataType_t*, cudaDataType_t*, cudaDataType_t*, cudssMatrixType_t*, cudssMatrixViewType_t*, cudssIndexBase_t*) noexcept nogil>__cudssMatrixGetBatchCsr)(
         matrix, batchCount, nrows, ncols, nnz, rowStart, rowEnd, colIndices, values, offsetType, indexType, valueType, mtype, mview, indexBase)
 
 
@@ -712,14 +514,14 @@ cdef cudssStatus_t _cudssMatrixSetBatchValues(cudssMatrix_t matrix, const void* 
         matrix, values)
 
 
-cdef cudssStatus_t _cudssMatrixSetBatchCsrPointers(cudssMatrix_t matrix, const void* const* rowOffsets, const void* const* rowEnd, const void* const* colIndices, const void* const* values) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cudssStatus_t _cudssMatrixSetBatchCsrPointers(cudssMatrix_t matrix, const void* const* rowStart, const void* const* rowEnd, const void* const* colIndices, const void* const* values) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cudssMatrixSetBatchCsrPointers
     _check_or_init_cudss()
     if __cudssMatrixSetBatchCsrPointers == NULL:
         with gil:
             raise FunctionNotFoundError("function cudssMatrixSetBatchCsrPointers is not found")
     return (<cudssStatus_t (*)(cudssMatrix_t, const void* const*, const void* const*, const void* const*, const void* const*) noexcept nogil>__cudssMatrixSetBatchCsrPointers)(
-        matrix, rowOffsets, rowEnd, colIndices, values)
+        matrix, rowStart, rowEnd, colIndices, values)
 
 
 cdef cudssStatus_t _cudssMatrixGetFormat(const cudssMatrix_t matrix, int* format) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -769,6 +571,26 @@ cdef cudssStatus_t _cudssSetDeviceMemHandler(cudssHandle_t handle, const cudssDe
         with gil:
             raise FunctionNotFoundError("function cudssSetDeviceMemHandler is not found")
     return (<cudssStatus_t (*)(cudssHandle_t, const cudssDeviceMemHandler_t*) noexcept nogil>__cudssSetDeviceMemHandler)(
+        handle, handler)
+
+
+cdef cudssStatus_t _cudssGetPinnedMemHandler(const cudssHandle_t handle, cudssPinnedMemHandler_t* handler) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cudssGetPinnedMemHandler
+    _check_or_init_cudss()
+    if __cudssGetPinnedMemHandler == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cudssGetPinnedMemHandler is not found")
+    return (<cudssStatus_t (*)(const cudssHandle_t, cudssPinnedMemHandler_t*) noexcept nogil>__cudssGetPinnedMemHandler)(
+        handle, handler)
+
+
+cdef cudssStatus_t _cudssSetPinnedMemHandler(cudssHandle_t handle, const cudssPinnedMemHandler_t* handler) except?_CUDSSSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cudssSetPinnedMemHandler
+    _check_or_init_cudss()
+    if __cudssSetPinnedMemHandler == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cudssSetPinnedMemHandler is not found")
+    return (<cudssStatus_t (*)(cudssHandle_t, const cudssPinnedMemHandler_t*) noexcept nogil>__cudssSetPinnedMemHandler)(
         handle, handler)
 
 

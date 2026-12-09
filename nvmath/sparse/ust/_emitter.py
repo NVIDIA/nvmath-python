@@ -25,7 +25,7 @@ from nvmath.sparse.ust.tensor_format import (
 )
 
 from ._cpp import prolog_decl
-from ._utils import as_external_tensor, type_str
+from ._utils import as_external_tensor, level_uses_crd, level_uses_pos, type_str
 
 ###############
 # Definitions #
@@ -112,8 +112,8 @@ def _lvl2dim(fmtA, A):
         return A[fmtA.dimensions.index(k)]
 
     def _find_range(litems, expr1, expr2):
-        for lvl, (k, v) in enumerate(litems):
-            if _fmt(v) == LevelFormat.RANGE and k in (expr1, expr2):
+        for lvl, (k, fmt) in enumerate(litems):
+            if _fmt(fmt) == LevelFormat.RANGE and k in (expr1, expr2):
                 return lvl, k
         raise AssertionError(f"Cannot find {expr1} or {expr2} in levels")
 
@@ -210,16 +210,16 @@ def _emit_ready(lmap, A, B, C, P, genl, geni, stream=stdout, indent=0):
 def _emit_types(ctp, vtp, itp, gtp, stream=stdout, backend=Backend.CUDA):
     """Emits type definitions with required includes."""
     if backend == Backend.CUDA:
-        if vtp in ["__nv_fp8_e4m3", "__nv_fp8_e5m2"]:
+        if vtp in ("__nv_fp8_e4m3", "__nv_fp8_e5m2"):
             print("#include <cuda_fp8.h>\n", file=stream)
-        elif vtp in ["__half"]:
+        elif vtp == "__half":
             print("#include <cuda_fp16.h>\n", file=stream)
-        elif vtp in ["__nv_bfloat16"]:
+        elif vtp == "__nv_bfloat16":
             print("#include <cuda_bf16.h>\n", file=stream)
         elif vtp.startswith("cuda::std::complex"):
             print("#include <cuda/std/complex>\n", file=stream)
     elif backend == Backend.OMP:
-        if vtp in ["__nv_fp8_e4m3", "__nv_fp8_e5m2", "__half", "__nv_bfloat16"]:
+        if vtp in ("__nv_fp8_e4m3", "__nv_fp8_e5m2", "__half", "__nv_bfloat16"):
             raise NotImplementedError()
     else:
         raise AssertionError(f"Unsupported backend: {backend}")
@@ -253,7 +253,7 @@ def _emit_shuffle_down(C, vtp, stream=stdout, indent=0, backend=Backend.CUDA):
     print(f"{'':>{indent}}// WARP REDUCTION (to reduce number of atomics)", file=stream)
     print(f"{'':>{indent}}assert((blockDim.x & 31) == 0);", file=stream)
     print(f"{'':>{indent}}#pragma unroll", file=stream)
-    print(f"{'':>{indent}}for (int offset = 16; offset > 0; offset >>= 1) {{", file=stream)
+    print(f"{'':>{indent}}for (int offset = 16; offset >= 1; offset >>= 1) {{", file=stream)
     print(f"{'':>{indent}}  vC += __shfl_down_sync(0xffffffffu, vC, offset);", file=stream)
     print(f"{'':>{indent}}}}", file=stream)
     print(f"{'':>{indent}}int lane = threadIdx.x & 31;", file=stream)
@@ -388,6 +388,18 @@ def _emit_thread_grid_setup(
     return P, isAtomicRed, cd
 
 
+def _emit_range_bounds(tag, dia, add, isI, szi, szj, stream=stdout, indent=0):
+    """Emits the valid range [lo, hi) of a RANGE coordinate on diagonal number `dia`."""
+    if isinstance(add.operator, Add):
+        print(f"{'':>{indent}}const CRD of{tag} = {dia};", file=stream)
+        print(f"{'':>{indent}}const CRD lo{tag} = llmax(0, of{tag} - {szj} + 1);", file=stream)
+        print(f"{'':>{indent}}const CRD hi{tag} = llmin({szi}, of{tag} + 1);", file=stream)
+    else:
+        print(f"{'':>{indent}}const CRD of{tag} = {'-' if isI else ''}{dia};", file=stream)
+        print(f"{'':>{indent}}const CRD lo{tag} = llmax(0, of{tag});", file=stream)
+        print(f"{'':>{indent}}const CRD hi{tag} = llmin({szi}, {szj} + of{tag});", file=stream)
+
+
 def _emit_loop_structure(
     indices, types, A, B, C, fmtA, vtp, N, lmap, genl, geni, P, reduc, stream=stdout, indent=0, backend=Backend.CUDA
 ):
@@ -449,19 +461,17 @@ def _emit_loop_structure(
                 print(f"{'':>{indent}}{{", file=stream)
                 genl.append(a)
             elif _fmt(fmts[a]) == LevelFormat.RANGE:
+                p = fmts[a][1]  # padding in property
                 q, _ = list(litems)[a]
                 la, add, isI, r = _find_add_sub(litems, q)
                 di, dj = fmtA.dimensions.index(q), fmtA.dimensions.index(r)
-                szi, szj = f"N{di}", f"N{dj}"
-                if isinstance(add.operator, Add):
-                    print(f"{'':>{indent}}const CRD of{a} = l{la};", file=stream)
-                    print(f"{'':>{indent}}const CRD lo{a} = llmax(0, of{a} - {szj} + 1);", file=stream)
-                    print(f"{'':>{indent}}const CRD hi{a} = llmin({szi}, of{a} + 1);", file=stream)
+                szi, szj = f"N{A[di]}", f"N{A[dj]}"  # account for permutation di/dj
+                _emit_range_bounds(a, f"l{la}", add, isI, szi, szj, stream=stream, indent=indent)
+                if p:
+                    print(f"{'':>{indent}}POS p{a} = {P} * {szi} + lo{a};", file=stream)
                 else:
-                    print(f"{'':>{indent}}const CRD of{a} = {'-' if isI else ''}l{la};", file=stream)
-                    print(f"{'':>{indent}}const CRD lo{a} = llmax(0, of{a});", file=stream)
-                    print(f"{'':>{indent}}const CRD hi{a} = llmin({szi}, {szj} + of{a});", file=stream)
-                print(f"{'':>{indent}}CRD p{a} = {P} * {szi} + lo{a};", file=stream)
+                    # Unpadded: pos of this level holds the base of each diagonal.
+                    print(f"{'':>{indent}}POS p{a} = Apos{a}[{P}] + lo{a};", file=stream)
                 print(f"{'':>{indent}}for (CRD l{a} = lo{a}; l{a} < hi{a}; l{a}++, p{a}++) {{", file=stream)
                 P = f"p{a}"
                 genl.append(a)
@@ -474,11 +484,21 @@ def _emit_loop_structure(
                 P = f"p{a}"
                 genl.append(a)
             elif _fmt(fmts[a]) == LevelFormat.STRUCTURED:
-                n = fmts[a][1]
+                n = fmts[a][1]  # n in property
                 print(f"{'':>{indent}}const POS lo{a} = {n} * {P};", file=stream)
                 print(f"{'':>{indent}}const POS hi{a} = lo{a} + {n};", file=stream)
                 print(f"{'':>{indent}}for (POS p{a} = lo{a}; p{a} < hi{a}; p{a}++) {{", file=stream)
                 print(f"{'':>{indent}}  const CRD l{a} = Acrd{a}[p{a}];", file=stream)
+                P = f"p{a}"
+                genl.append(a)
+            elif _fmt(fmts[a]) in (LevelFormat.CONST_OFFSET, LevelFormat.VAR_OFFSET):
+                print(f"{'':>{indent}}const POS lo{a} = Apos{a}[{P}];", file=stream)
+                print(f"{'':>{indent}}const POS hi{a} = Apos{a}[{P} + 1];", file=stream)
+                if _fmt(fmts[a]) == LevelFormat.CONST_OFFSET:
+                    print(f"{'':>{indent}}CRD l{a} = {fmts[a][1]};", file=stream)  # offset in property
+                else:
+                    print(f"{'':>{indent}}CRD l{a} = Acrd{a}[{P}];", file=stream)
+                print(f"{'':>{indent}}for (POS p{a} = lo{a}; p{a} < hi{a}; p{a}++, l{a}++) {{", file=stream)
                 P = f"p{a}"
                 genl.append(a)
             else:
@@ -520,17 +540,11 @@ def _emit_loop_structure(
 
 def _emit_A_parameters(fmtA, constA=True, stream=stdout, indent=0, backend=Backend.CUDA):
     """Emit kernel parameters for a UST."""
-    for lvl, (_, v) in enumerate(fmtA.levels.items()):
-        # Handle level format.
-        if _fmt(v) in (LevelFormat.DENSE, LevelFormat.BATCH, LevelFormat.RANGE):
-            pass
-        elif _fmt(v) in (LevelFormat.COMPRESSED, LevelFormat.DELTA):
+    for lvl, fmt in enumerate(fmtA.levels.values()):
+        if level_uses_pos(fmt):
             print(f"{'':>{indent}}const POS* __restrict__ Apos{lvl},", file=stream)
+        if level_uses_crd(fmt):
             print(f"{'':>{indent}}const CRD* __restrict__ Acrd{lvl},", file=stream)
-        elif _fmt(v) in (LevelFormat.SINGLETON, LevelFormat.STRUCTURED):
-            print(f"{'':>{indent}}const CRD* __restrict__ Acrd{lvl},", file=stream)
-        else:
-            raise AssertionError(f"Unsupported: {_fmt(v)}")
     cnst = "const " if constA else ""
     print(f"{'':>{indent}}{cnst}VAL* __restrict__ Aval,", file=stream)
 
@@ -785,8 +799,10 @@ def _emit_search_space(A, B, C, fmtA, ctp, vtp, itp, gtp, kernel=None, stream=st
 def _compute_grid_block(grid_xyz, endian):
     """Computes grid and block dimension for given grid.
 
-    Note that we always keep X a multiple of 32 to get full warps,
-    which means that X = min(x, 32) simply become X=32.
+    Note that we always keep X a multiple of 32 to get full warps.
+    The current heuristic maximizes block size to the hardware limit
+    (1024 for 1D, 32x32 for 2D, 32x4x8 for 3D) with zero awareness of
+    the kernel's actual register footprint to maximize occupancy.
     """
     if len(grid_xyz) == 1:
         x = grid_xyz[0]  # any endian
@@ -800,12 +816,19 @@ def _compute_grid_block(grid_xyz, endian):
         X, Y = 32, min(y, 32)
         grid_dim = ((x + X - 1) // X, (y + Y - 1) // Y)
         block_dim = (X, Y)
-    else:  # truncate to first three
+    elif len(grid_xyz) == 3:
         x, y, z = (grid_xyz[0], grid_xyz[1], grid_xyz[2]) if endian else (grid_xyz[2], grid_xyz[1], grid_xyz[0])
         # X, Y, Z = min(x, 32), min(y, 4), min(z, 8) -> 32*4*8=1024 max
         X, Y, Z = 32, min(y, 4), min(z, 8)
         grid_dim = ((x + X - 1) // X, (y + Y - 1) // Y, (z + Z - 1) // Z)
         block_dim = (X, Y, Z)
+    else:
+        # Special encoding: potential x, y, z and one tag.
+        encoding_tag = grid_xyz[3]
+        assert encoding_tag == 1
+        x = grid_xyz[0]  # any endian
+        grid_dim = ((x + 31) // 32,)
+        block_dim = (32, 32)
     # print(f"{grid_xyz} -> {grid_dim} {block_dim}")
     return grid_dim, block_dim
 
@@ -832,6 +855,8 @@ def _populate_grid(tensorA, ti_grid_iter, sizes, stream_holder):
                 grid_xyz.append(_max_pos_diff(pos_tensor, stream_holder))
             else:
                 raise AssertionError(f"Unknown level format for {t}: {_fmt(fmts[i])}")
+        elif isinstance(t, int):
+            grid_xyz.append(t)  # special encoding
         else:
             raise AssertionError(f"Unexpected index type: {t}")
     return grid_xyz
@@ -840,17 +865,11 @@ def _populate_grid(tensorA, ti_grid_iter, sizes, stream_holder):
 def _populate_data_parameters(tensor):
     """Populates parameters for given UST."""
     params = []
-    for lvl, (_, fmt) in enumerate(tensor.tensor_format.levels.items()):
-        f = _fmt(fmt)
-        if f in (LevelFormat.DENSE, LevelFormat.BATCH, LevelFormat.RANGE):
-            pass
-        elif f in (LevelFormat.COMPRESSED, LevelFormat.DELTA):
+    for lvl, fmt in enumerate(tensor.tensor_format.levels.values()):
+        if level_uses_pos(fmt):
             params.append(tensor._pos.get(lvl).data_ptr)
+        if level_uses_crd(fmt):
             params.append(tensor._crd.get(lvl).data_ptr)
-        elif f in (LevelFormat.SINGLETON, LevelFormat.STRUCTURED):
-            params.append(tensor._crd.get(lvl).data_ptr)
-        else:
-            raise AssertionError(f"Unknown level format: {f}")
     params.append(tensor._val.data_ptr)
     return params
 
@@ -866,6 +885,8 @@ def emit_apply_kernel(tensorA, with_indices):
 
     Returns source_code, grid_iter
     """
+    if tensorA._binary_metadata is not None:
+        raise NotImplementedError("Unsupported binary metadata")
     stream = StringIO()
     fmtA = tensorA.tensor_format
     ctp = type_str(tensorA.dtype)
@@ -904,7 +925,7 @@ def populate_apply_parameters(tensorA, with_indices, grid_iter, stream_holder):
 
 def emit_matmul_kernel(tensorA, tensorB, tensorC, ctp, transpose_a=False, transpose_b=False, kernel=0, backend=Backend.CUDA):
     """
-    Emits the kernel for a generic C += AxB matmul operation.
+    Emits the kernel for a generic C += AxB matmul.
 
     Returns source_code, grid_iter
     """
@@ -913,10 +934,12 @@ def emit_matmul_kernel(tensorA, tensorB, tensorC, ctp, transpose_a=False, transp
     itp = type_str(tensorA.index_type)
     gtp = "int"
 
-    # Restrictions on dense formats of B and C.
-    if tensorB.tensor_format.name not in ["DenseVector", "DensedRight", "DensedLeft", "Dense3D-0-1-2", "Dense4D-0-1-2-3"]:
+    # Restrictions on A, B, C.
+    if tensorA._binary_metadata is not None:
+        raise NotImplementedError("Unsupported binary metadata")
+    if tensorB.tensor_format.name not in ("DenseVector", "DensedRight", "DensedLeft", "Dense3D-0-1-2", "Dense4D-0-1-2-3"):
         raise NotImplementedError(f"Unsupported format {tensorB.tensor_format.name} for B operand.")
-    if tensorC.tensor_format.name not in ["Scalar", "DenseVector", "DensedRight", "Dense3D-0-1-2", "Dense4D-0-1-2-3"]:
+    if tensorC.tensor_format.name not in ("Scalar", "DenseVector", "DensedRight", "Dense3D-0-1-2", "Dense4D-0-1-2-3"):
         raise NotImplementedError(f"Unsupported format {tensorC.tensor_format.name} for C operand.")
 
     # Construct tensor index expression.
@@ -964,7 +987,21 @@ def emit_matmul_kernel(tensorA, tensorB, tensorC, ctp, transpose_a=False, transp
 
 
 def count_matmul_kernels(tensorA, tensorB, tensorC, ctp, transpose_a=False, transpose_b=False, backend=Backend.CUDA):
-    """Returns the number of kernels for a generic C += AxB matmul operation."""
+    """
+    Count the number of kernels that can be generated for a generic C += AxB matmul.
+
+    Args:
+        tensorA: First input tensor (A)
+        tensorB: Second input tensor (B)
+        tensorC: Output tensor (C)
+        ctp: Compute type for the operation
+        transpose_a: Whether to transpose tensor A (default: False)
+        transpose_b: Whether to transpose tensor B (default: False)
+        backend: Computation backend (default: Backend.CUDA)
+
+    Returns:
+        The number of kernels that can be generated for the matmul operation
+    """
     _, G = emit_matmul_kernel(tensorA, tensorB, tensorC, ctp, transpose_a, transpose_b, kernel=None, backend=backend)
     return G
 
@@ -980,7 +1017,7 @@ def populate_matmul_parameters(
     backend=Backend.CUDA,
 ):
     """
-    Populates the parameters for a generic C += AxB matmul operation.
+    Populates the parameters for a generic C += AxB matmul.
 
     Returns (grid_dim, block_dim), params
     """

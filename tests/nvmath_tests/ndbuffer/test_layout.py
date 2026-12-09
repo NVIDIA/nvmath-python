@@ -1200,13 +1200,45 @@ def test_stride_beyond_int32(big_stride, sign):
     assert not layout.is_exhaustive
 
 
+@pytest.mark.parametrize("neg", [False, True])
+@pytest.mark.parametrize(
+    "big_stride",
+    [
+        2**63 - 3,
+        2**63 - 1,
+        2**63,
+        2**63 + 1,
+        2**64,
+    ],
+)
+def test_stride_int64(big_stride, neg):
+    stride = -big_stride if neg else big_stride
+    try:
+        layout = StridedLayout((2, 2), (-1, stride), itemsize=1)
+    except OverflowError:
+        if big_stride >= -(2**63) and big_stride < 2**63:
+            raise
+    else:
+        assert layout.stride_order == (1, 0)
+        assert layout.has_stride_order("F")
+        assert layout.min_stride == -1
+        assert layout.max_stride == stride
+        assert layout.is_unique
+        assert not layout.is_exhaustive
+        try:
+            assert layout.memory_range_size == big_stride + 2
+        except OverflowError:
+            if abs(big_stride) <= 2**63 - 3:
+                raise
+
+
 @pytest.mark.parametrize(
     ("shape", "strides", "itemsize", "prop"),
     [
         # the offsets span 2**63, which does not fit in int64
         ((3, 3), (2**62, 1), 1, "memory_range_size"),
         ((3, 3), (-(2**62), 1), 1, "memory_range_size"),
-        ((3, 3), (-(2**62), 1), 1, "is_unique"),
+        ((5, 3), (-(2**62), 1), 1, "is_unique"),
         # min_offset alone fits, but max_offset - min_offset does not
         ((2, 2), (-(2**63) + 1, 1), 1, "memory_range_size"),
         # the offsets fit in elements, but not in bytes
@@ -1219,3 +1251,44 @@ def test_stride_beyond_int32(big_stride, sign):
 def test_stride_int64_overflow(shape, strides, itemsize, prop):
     with pytest.raises(OverflowError):
         getattr(StridedLayout(shape, strides, itemsize=itemsize), prop)
+
+
+@pytest.mark.parametrize(
+    ("shape", "strides", "min_stride", "expected_shape", "itemsize"),
+    [
+        (
+            Param("shape", shape),
+            Param("strides", strides),
+            min_stride,
+            Param("expected_shape", expected),
+            py_rng.choice(_ITEMSIZES),
+        )
+        for shape, strides, min_stride, expected in [
+            ((), (), 1, ()),
+            ((5, 4, 3), (12, 3, 1), 1, (5, 4, 3)),
+            ((3, 3, 2), (12, 3, 1), 1, (3, 4, 3)),
+            ((5, 1, 3), (12, 3, 1), 1, (5, 1, 12)),
+            ((1, 1, 1), (131, -42, 999), 1, (1, 1, 1)),
+            ((5, 5, 5), (1, 5, 25), 1, "consecutive strides must be divisible"),
+            ((5, 5, 5), (25, -5, 1), 1, "all strides must be positive"),
+        ]
+    ],
+    ids=idfn,
+)
+def test_embedding(shape, strides, min_stride, expected_shape, itemsize):
+    shape = shape.value
+    strides = strides.value
+    expected_shape = expected_shape.value
+    layout = StridedLayout(shape, strides, itemsize=itemsize)
+    assert layout.min_stride == min_stride, f"{layout.min_stride} != {min_stride}"
+    if isinstance(expected_shape, str):
+        with pytest.raises(ValueError, match=expected_shape):
+            layout.embedding()
+    else:
+        embedding = layout.embedding()
+        expected = StridedLayout(expected_shape, strides, itemsize=itemsize)
+        assert embedding.is_almost_equal(expected), f"{embedding} != {expected}"
+        if shape == expected_shape and not layout.unit_extents_mask():
+            assert embedding is layout
+        else:
+            assert embedding is not layout

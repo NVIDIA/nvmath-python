@@ -7,6 +7,8 @@ import os
 
 import pytest
 
+from nvmath.internal.python_jit import PythonJit
+
 from ..test_utils import run_sample, sample_ids
 
 # Run the generic samples in its own process to work around the Numba bug with
@@ -15,23 +17,14 @@ samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "exampl
 sample_files = glob.glob(os.path.join(samples_path, "**", "*.py"), recursive=True)
 
 
-def _have_numba():
-    try:
-        import numba  # noqa: F401
-
-        return True
-    except ModuleNotFoundError:
-        return False
-
-
-HAVE_NUMBA = _have_numba()
+HAS_PYTHON_JIT = PythonJit.numba_cuda_mlir.is_available
 
 
 @pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestMatmulSamples:
     def test_sample(self, sample):
-        if not HAVE_NUMBA:
-            pytest.skip(f"Sample ({sample}) is skipped due to not having Numba.")
+        if not HAS_PYTHON_JIT:
+            pytest.skip(f"Sample ({sample}) is skipped due to not having numba-cuda-mlir.")
 
         # use_subprocess=True is required here. Some examples call
         # logging.basicConfig(level=logging.DEBUG), which attaches a handler to

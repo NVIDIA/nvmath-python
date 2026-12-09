@@ -7,6 +7,7 @@ import os
 import re
 
 import pytest
+from nvmath_tests.linalg.utils import skip_if_fp8_gelu_aux_unsupported
 from packaging.version import Version
 
 from nvmath import bindings
@@ -47,6 +48,7 @@ min_cublas_version = {
     "example29_mxfp8_layout.py": 120800,
     "example34_nvfp4.py": 120800,
     "example35_nvfp4_d_out.py": 120800,
+    "example35_nvfp4_d_out_with_global_scale.py": 120800,
     "example36_nvfp4_batched.py": 120800,
     "example37_nvfp4_scale_layout.py": 120800,
     "example38_nvfp4_slice_operands.py": 120800,
@@ -58,6 +60,7 @@ min_pytorch_version = {
     "example33_fp4_encode_decode.py": "2.9",
     "example34_nvfp4.py": "2.9",
     "example35_nvfp4_d_out.py": "2.9",
+    "example35_nvfp4_d_out_with_global_scale.py": "2.9",
     "example36_nvfp4_batched.py": "2.9",
     "example37_nvfp4_scale_layout.py": "2.9",
     "example38_nvfp4_slice_operands.py": "2.9",
@@ -81,6 +84,7 @@ min_cc = {
     "example29_mxfp8_layout.py": (10, 0),
     "example34_nvfp4.py": (10, 0),
     "example35_nvfp4_d_out.py": (10, 0),
+    "example35_nvfp4_d_out_with_global_scale.py": (10, 0),
     "example36_nvfp4_batched.py": (10, 0),
     "example37_nvfp4_scale_layout.py": (10, 0),
     "example38_nvfp4_slice_operands.py": (10, 0),
@@ -110,6 +114,8 @@ class TestMatmulSamples:
         required_cc = min_cc.get(filename, (0, 0))
         if cc < required_cc:
             pytest.skip(f"compute capability {cc} lower than required {required_cc}")
+        if filename == "example24_fp8_epilog_aux.py":
+            skip_if_fp8_gelu_aux_unsupported()
         required_torch = min_pytorch_version.get(filename)
         if required_torch is not None and Version(torch_version) < Version(required_torch):
             pytest.skip(f"PyTorch {torch_version} lower than required ({required_torch}+)")

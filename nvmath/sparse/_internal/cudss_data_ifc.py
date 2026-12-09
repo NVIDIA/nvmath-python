@@ -14,6 +14,7 @@ from typing import TypeAlias
 
 import numpy as np
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath.bindings import cudss
 from nvmath.internal import utils
 
@@ -43,7 +44,12 @@ def _get_attribute(handle, data_ptr, name, attribute, length=1):
     attribute = numpy ndarray object into which the value is stored.
     """
     cudss.data_get(
-        handle, data_ptr, name, attribute.ctypes.data, length * attribute.dtype.itemsize, _tls.size_written.ctypes.data
+        handle,
+        data_ptr,
+        name,
+        get_numpy_ndarray_ptr(attribute),
+        length * attribute.dtype.itemsize,
+        get_numpy_ndarray_ptr(_tls.size_written),
     )
     assert _tls.size_written[0] <= length * attribute.dtype.itemsize, "Internal error."
 

@@ -2,67 +2,74 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import os
-import site
-import threading
+# <<<< PREAMBLE CONTENT >>>>
 
-from .utils import FunctionNotFoundError, NotSupportedError
+from cpython cimport (
+    PyMem_Free as _cyb_PyMem_Free,
+    PyUnicode_AsWideCharString as _cyb_PyUnicode_AsWideCharString,
+)
+from libc.stddef cimport wchar_t as _cyb_wchar_t
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uintptr_t,
+)
 
-from cuda.pathfinder import load_nvidia_dynamic_lib
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
+cdef extern from "<windows.h>":
+    void* _cyb_LoadLibraryExW "LoadLibraryExW"(const _cyb_wchar_t*, void*, unsigned long) nogil
     ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+    unsigned long _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32 "LOAD_LIBRARY_SEARCH_SYSTEM32"
 
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
+import threading as _cyb_threading
 
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
+cdef int _cyb_get_cuda_version():
     cdef int err, driver_ver = 0
+    cdef _cyb_wchar_t* wpath = _cyb_PyUnicode_AsWideCharString("nvcuda.dll", NULL)
+    cdef uintptr_t handle
 
     # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    with nogil:
+        handle = <uintptr_t>_cyb_LoadLibraryExW(wpath, NULL, _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    _cyb_PyMem_Free(wpath)
     if handle == 0:
         raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
+    cuDriverGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cuDriverGetVersion')
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -71,13 +78,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cusparse_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
+
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusparse_init = False
 
 cdef void* __cusparseCreate = NULL
 cdef void* __cusparseDestroy = NULL
@@ -536,1419 +552,1486 @@ cdef void* __cusparseSpMVOp_destroyPlan = NULL
 cdef void* __cusparseSpMVOp_setGlobalUserData = NULL
 cdef void* __cusparseSpMVOp = NULL
 cdef void* __cusparseSpMVOp_bufferSize = NULL
+cdef void* __cusparseSpMV_createDescr = NULL
+cdef void* __cusparseSpMV_destroyDescr = NULL
+cdef void* __cusparseSpMVDescrSetParam = NULL
+cdef void* __cusparseSpMVDescrGetParam = NULL
+cdef void* __cusparseSpMVGeneric = NULL
+cdef void* __cusparseSpMVGeneric_bufferSize = NULL
+cdef void* __cusparseSpMVGeneric_preprocess = NULL
+cdef void* __cusparseSpMatGetSizes = NULL
+cdef void* __cusparseSpMatSetPointers = NULL
+cdef void* __cusparseSpMatGetPointers = NULL
+cdef void* __cusparseSpMatConvertDescrCreate = NULL
+cdef void* __cusparseSpMatConvertDescrDestroy = NULL
+cdef void* __cusparseSpMatConvert_bufferSize = NULL
+cdef void* __cusparseSpMatConvert_analysis = NULL
+cdef void* __cusparseSpMatConvert = NULL
+cdef void* __cusparseSpGEAM_createDescr = NULL
+cdef void* __cusparseSpGEAM_destroyDescr = NULL
+cdef void* __cusparseSpGEAM_bufferSize = NULL
+cdef void* __cusparseSpGEAM_nnz = NULL
+cdef void* __cusparseSpGEAM = NULL
 
+cdef int _init_cusparse() except -1 nogil:
+    global _cyb___py_cusparse_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusparse_init: return 0
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusparse")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cusparse() except -1 nogil:
-    global __py_cusparse_init
-    if __py_cusparse_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusparse_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load library
-        handle = <intptr_t>load_library(driver_ver)
-
-        # Load function
+        driver_ver = _cyb_get_cuda_version()
+        handle = load_library(driver_ver)
         global __cusparseCreate
-        __cusparseCreate = GetProcAddress(handle, 'cusparseCreate')
+        __cusparseCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreate')
 
         global __cusparseDestroy
-        __cusparseDestroy = GetProcAddress(handle, 'cusparseDestroy')
+        __cusparseDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroy')
 
         global __cusparseGetVersion
-        __cusparseGetVersion = GetProcAddress(handle, 'cusparseGetVersion')
+        __cusparseGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetVersion')
 
         global __cusparseGetProperty
-        __cusparseGetProperty = GetProcAddress(handle, 'cusparseGetProperty')
+        __cusparseGetProperty = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetProperty')
 
         global __cusparseGetErrorName
-        __cusparseGetErrorName = GetProcAddress(handle, 'cusparseGetErrorName')
+        __cusparseGetErrorName = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetErrorName')
 
         global __cusparseGetErrorString
-        __cusparseGetErrorString = GetProcAddress(handle, 'cusparseGetErrorString')
+        __cusparseGetErrorString = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetErrorString')
 
         global __cusparseSetStream
-        __cusparseSetStream = GetProcAddress(handle, 'cusparseSetStream')
+        __cusparseSetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetStream')
 
         global __cusparseGetStream
-        __cusparseGetStream = GetProcAddress(handle, 'cusparseGetStream')
+        __cusparseGetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetStream')
 
         global __cusparseGetPointerMode
-        __cusparseGetPointerMode = GetProcAddress(handle, 'cusparseGetPointerMode')
+        __cusparseGetPointerMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetPointerMode')
 
         global __cusparseSetPointerMode
-        __cusparseSetPointerMode = GetProcAddress(handle, 'cusparseSetPointerMode')
+        __cusparseSetPointerMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetPointerMode')
 
         global __cusparseLoggerSetCallback
-        __cusparseLoggerSetCallback = GetProcAddress(handle, 'cusparseLoggerSetCallback')
+        __cusparseLoggerSetCallback = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseLoggerSetCallback')
 
         global __cusparseLoggerSetFile
-        __cusparseLoggerSetFile = GetProcAddress(handle, 'cusparseLoggerSetFile')
+        __cusparseLoggerSetFile = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseLoggerSetFile')
 
         global __cusparseLoggerOpenFile
-        __cusparseLoggerOpenFile = GetProcAddress(handle, 'cusparseLoggerOpenFile')
+        __cusparseLoggerOpenFile = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseLoggerOpenFile')
 
         global __cusparseLoggerSetLevel
-        __cusparseLoggerSetLevel = GetProcAddress(handle, 'cusparseLoggerSetLevel')
+        __cusparseLoggerSetLevel = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseLoggerSetLevel')
 
         global __cusparseLoggerSetMask
-        __cusparseLoggerSetMask = GetProcAddress(handle, 'cusparseLoggerSetMask')
+        __cusparseLoggerSetMask = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseLoggerSetMask')
 
         global __cusparseLoggerForceDisable
-        __cusparseLoggerForceDisable = GetProcAddress(handle, 'cusparseLoggerForceDisable')
+        __cusparseLoggerForceDisable = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseLoggerForceDisable')
 
         global __cusparseCreateMatDescr
-        __cusparseCreateMatDescr = GetProcAddress(handle, 'cusparseCreateMatDescr')
+        __cusparseCreateMatDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateMatDescr')
 
         global __cusparseDestroyMatDescr
-        __cusparseDestroyMatDescr = GetProcAddress(handle, 'cusparseDestroyMatDescr')
+        __cusparseDestroyMatDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyMatDescr')
 
         global __cusparseSetMatType
-        __cusparseSetMatType = GetProcAddress(handle, 'cusparseSetMatType')
+        __cusparseSetMatType = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetMatType')
 
         global __cusparseGetMatType
-        __cusparseGetMatType = GetProcAddress(handle, 'cusparseGetMatType')
+        __cusparseGetMatType = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetMatType')
 
         global __cusparseSetMatFillMode
-        __cusparseSetMatFillMode = GetProcAddress(handle, 'cusparseSetMatFillMode')
+        __cusparseSetMatFillMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetMatFillMode')
 
         global __cusparseGetMatFillMode
-        __cusparseGetMatFillMode = GetProcAddress(handle, 'cusparseGetMatFillMode')
+        __cusparseGetMatFillMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetMatFillMode')
 
         global __cusparseSetMatDiagType
-        __cusparseSetMatDiagType = GetProcAddress(handle, 'cusparseSetMatDiagType')
+        __cusparseSetMatDiagType = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetMatDiagType')
 
         global __cusparseGetMatDiagType
-        __cusparseGetMatDiagType = GetProcAddress(handle, 'cusparseGetMatDiagType')
+        __cusparseGetMatDiagType = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetMatDiagType')
 
         global __cusparseSetMatIndexBase
-        __cusparseSetMatIndexBase = GetProcAddress(handle, 'cusparseSetMatIndexBase')
+        __cusparseSetMatIndexBase = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetMatIndexBase')
 
         global __cusparseGetMatIndexBase
-        __cusparseGetMatIndexBase = GetProcAddress(handle, 'cusparseGetMatIndexBase')
+        __cusparseGetMatIndexBase = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetMatIndexBase')
 
         global __cusparseCreateCsric02Info
-        __cusparseCreateCsric02Info = GetProcAddress(handle, 'cusparseCreateCsric02Info')
+        __cusparseCreateCsric02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateCsric02Info')
 
         global __cusparseDestroyCsric02Info
-        __cusparseDestroyCsric02Info = GetProcAddress(handle, 'cusparseDestroyCsric02Info')
+        __cusparseDestroyCsric02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyCsric02Info')
 
         global __cusparseCreateBsric02Info
-        __cusparseCreateBsric02Info = GetProcAddress(handle, 'cusparseCreateBsric02Info')
+        __cusparseCreateBsric02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateBsric02Info')
 
         global __cusparseDestroyBsric02Info
-        __cusparseDestroyBsric02Info = GetProcAddress(handle, 'cusparseDestroyBsric02Info')
+        __cusparseDestroyBsric02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyBsric02Info')
 
         global __cusparseCreateCsrilu02Info
-        __cusparseCreateCsrilu02Info = GetProcAddress(handle, 'cusparseCreateCsrilu02Info')
+        __cusparseCreateCsrilu02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateCsrilu02Info')
 
         global __cusparseDestroyCsrilu02Info
-        __cusparseDestroyCsrilu02Info = GetProcAddress(handle, 'cusparseDestroyCsrilu02Info')
+        __cusparseDestroyCsrilu02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyCsrilu02Info')
 
         global __cusparseCreateBsrilu02Info
-        __cusparseCreateBsrilu02Info = GetProcAddress(handle, 'cusparseCreateBsrilu02Info')
+        __cusparseCreateBsrilu02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateBsrilu02Info')
 
         global __cusparseDestroyBsrilu02Info
-        __cusparseDestroyBsrilu02Info = GetProcAddress(handle, 'cusparseDestroyBsrilu02Info')
+        __cusparseDestroyBsrilu02Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyBsrilu02Info')
 
         global __cusparseCreateBsrsv2Info
-        __cusparseCreateBsrsv2Info = GetProcAddress(handle, 'cusparseCreateBsrsv2Info')
+        __cusparseCreateBsrsv2Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateBsrsv2Info')
 
         global __cusparseDestroyBsrsv2Info
-        __cusparseDestroyBsrsv2Info = GetProcAddress(handle, 'cusparseDestroyBsrsv2Info')
+        __cusparseDestroyBsrsv2Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyBsrsv2Info')
 
         global __cusparseCreateBsrsm2Info
-        __cusparseCreateBsrsm2Info = GetProcAddress(handle, 'cusparseCreateBsrsm2Info')
+        __cusparseCreateBsrsm2Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateBsrsm2Info')
 
         global __cusparseDestroyBsrsm2Info
-        __cusparseDestroyBsrsm2Info = GetProcAddress(handle, 'cusparseDestroyBsrsm2Info')
+        __cusparseDestroyBsrsm2Info = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyBsrsm2Info')
 
         global __cusparseCreateCsru2csrInfo
-        __cusparseCreateCsru2csrInfo = GetProcAddress(handle, 'cusparseCreateCsru2csrInfo')
+        __cusparseCreateCsru2csrInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateCsru2csrInfo')
 
         global __cusparseDestroyCsru2csrInfo
-        __cusparseDestroyCsru2csrInfo = GetProcAddress(handle, 'cusparseDestroyCsru2csrInfo')
+        __cusparseDestroyCsru2csrInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyCsru2csrInfo')
 
         global __cusparseCreateColorInfo
-        __cusparseCreateColorInfo = GetProcAddress(handle, 'cusparseCreateColorInfo')
+        __cusparseCreateColorInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateColorInfo')
 
         global __cusparseDestroyColorInfo
-        __cusparseDestroyColorInfo = GetProcAddress(handle, 'cusparseDestroyColorInfo')
+        __cusparseDestroyColorInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyColorInfo')
 
         global __cusparseSetColorAlgs
-        __cusparseSetColorAlgs = GetProcAddress(handle, 'cusparseSetColorAlgs')
+        __cusparseSetColorAlgs = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSetColorAlgs')
 
         global __cusparseGetColorAlgs
-        __cusparseGetColorAlgs = GetProcAddress(handle, 'cusparseGetColorAlgs')
+        __cusparseGetColorAlgs = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGetColorAlgs')
 
         global __cusparseCreatePruneInfo
-        __cusparseCreatePruneInfo = GetProcAddress(handle, 'cusparseCreatePruneInfo')
+        __cusparseCreatePruneInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreatePruneInfo')
 
         global __cusparseDestroyPruneInfo
-        __cusparseDestroyPruneInfo = GetProcAddress(handle, 'cusparseDestroyPruneInfo')
+        __cusparseDestroyPruneInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyPruneInfo')
 
         global __cusparseSgemvi
-        __cusparseSgemvi = GetProcAddress(handle, 'cusparseSgemvi')
+        __cusparseSgemvi = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgemvi')
 
         global __cusparseSgemvi_bufferSize
-        __cusparseSgemvi_bufferSize = GetProcAddress(handle, 'cusparseSgemvi_bufferSize')
+        __cusparseSgemvi_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgemvi_bufferSize')
 
         global __cusparseDgemvi
-        __cusparseDgemvi = GetProcAddress(handle, 'cusparseDgemvi')
+        __cusparseDgemvi = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgemvi')
 
         global __cusparseDgemvi_bufferSize
-        __cusparseDgemvi_bufferSize = GetProcAddress(handle, 'cusparseDgemvi_bufferSize')
+        __cusparseDgemvi_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgemvi_bufferSize')
 
         global __cusparseCgemvi
-        __cusparseCgemvi = GetProcAddress(handle, 'cusparseCgemvi')
+        __cusparseCgemvi = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgemvi')
 
         global __cusparseCgemvi_bufferSize
-        __cusparseCgemvi_bufferSize = GetProcAddress(handle, 'cusparseCgemvi_bufferSize')
+        __cusparseCgemvi_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgemvi_bufferSize')
 
         global __cusparseZgemvi
-        __cusparseZgemvi = GetProcAddress(handle, 'cusparseZgemvi')
+        __cusparseZgemvi = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgemvi')
 
         global __cusparseZgemvi_bufferSize
-        __cusparseZgemvi_bufferSize = GetProcAddress(handle, 'cusparseZgemvi_bufferSize')
+        __cusparseZgemvi_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgemvi_bufferSize')
 
         global __cusparseSbsrmv
-        __cusparseSbsrmv = GetProcAddress(handle, 'cusparseSbsrmv')
+        __cusparseSbsrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrmv')
 
         global __cusparseDbsrmv
-        __cusparseDbsrmv = GetProcAddress(handle, 'cusparseDbsrmv')
+        __cusparseDbsrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrmv')
 
         global __cusparseCbsrmv
-        __cusparseCbsrmv = GetProcAddress(handle, 'cusparseCbsrmv')
+        __cusparseCbsrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrmv')
 
         global __cusparseZbsrmv
-        __cusparseZbsrmv = GetProcAddress(handle, 'cusparseZbsrmv')
+        __cusparseZbsrmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrmv')
 
         global __cusparseSbsrxmv
-        __cusparseSbsrxmv = GetProcAddress(handle, 'cusparseSbsrxmv')
+        __cusparseSbsrxmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrxmv')
 
         global __cusparseDbsrxmv
-        __cusparseDbsrxmv = GetProcAddress(handle, 'cusparseDbsrxmv')
+        __cusparseDbsrxmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrxmv')
 
         global __cusparseCbsrxmv
-        __cusparseCbsrxmv = GetProcAddress(handle, 'cusparseCbsrxmv')
+        __cusparseCbsrxmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrxmv')
 
         global __cusparseZbsrxmv
-        __cusparseZbsrxmv = GetProcAddress(handle, 'cusparseZbsrxmv')
+        __cusparseZbsrxmv = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrxmv')
 
         global __cusparseXbsrsv2_zeroPivot
-        __cusparseXbsrsv2_zeroPivot = GetProcAddress(handle, 'cusparseXbsrsv2_zeroPivot')
+        __cusparseXbsrsv2_zeroPivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXbsrsv2_zeroPivot')
 
         global __cusparseSbsrsv2_bufferSize
-        __cusparseSbsrsv2_bufferSize = GetProcAddress(handle, 'cusparseSbsrsv2_bufferSize')
+        __cusparseSbsrsv2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsv2_bufferSize')
 
         global __cusparseDbsrsv2_bufferSize
-        __cusparseDbsrsv2_bufferSize = GetProcAddress(handle, 'cusparseDbsrsv2_bufferSize')
+        __cusparseDbsrsv2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsv2_bufferSize')
 
         global __cusparseCbsrsv2_bufferSize
-        __cusparseCbsrsv2_bufferSize = GetProcAddress(handle, 'cusparseCbsrsv2_bufferSize')
+        __cusparseCbsrsv2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsv2_bufferSize')
 
         global __cusparseZbsrsv2_bufferSize
-        __cusparseZbsrsv2_bufferSize = GetProcAddress(handle, 'cusparseZbsrsv2_bufferSize')
+        __cusparseZbsrsv2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsv2_bufferSize')
 
         global __cusparseSbsrsv2_bufferSizeExt
-        __cusparseSbsrsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseSbsrsv2_bufferSizeExt')
+        __cusparseSbsrsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsv2_bufferSizeExt')
 
         global __cusparseDbsrsv2_bufferSizeExt
-        __cusparseDbsrsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseDbsrsv2_bufferSizeExt')
+        __cusparseDbsrsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsv2_bufferSizeExt')
 
         global __cusparseCbsrsv2_bufferSizeExt
-        __cusparseCbsrsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseCbsrsv2_bufferSizeExt')
+        __cusparseCbsrsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsv2_bufferSizeExt')
 
         global __cusparseZbsrsv2_bufferSizeExt
-        __cusparseZbsrsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseZbsrsv2_bufferSizeExt')
+        __cusparseZbsrsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsv2_bufferSizeExt')
 
         global __cusparseSbsrsv2_analysis
-        __cusparseSbsrsv2_analysis = GetProcAddress(handle, 'cusparseSbsrsv2_analysis')
+        __cusparseSbsrsv2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsv2_analysis')
 
         global __cusparseDbsrsv2_analysis
-        __cusparseDbsrsv2_analysis = GetProcAddress(handle, 'cusparseDbsrsv2_analysis')
+        __cusparseDbsrsv2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsv2_analysis')
 
         global __cusparseCbsrsv2_analysis
-        __cusparseCbsrsv2_analysis = GetProcAddress(handle, 'cusparseCbsrsv2_analysis')
+        __cusparseCbsrsv2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsv2_analysis')
 
         global __cusparseZbsrsv2_analysis
-        __cusparseZbsrsv2_analysis = GetProcAddress(handle, 'cusparseZbsrsv2_analysis')
+        __cusparseZbsrsv2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsv2_analysis')
 
         global __cusparseSbsrsv2_solve
-        __cusparseSbsrsv2_solve = GetProcAddress(handle, 'cusparseSbsrsv2_solve')
+        __cusparseSbsrsv2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsv2_solve')
 
         global __cusparseDbsrsv2_solve
-        __cusparseDbsrsv2_solve = GetProcAddress(handle, 'cusparseDbsrsv2_solve')
+        __cusparseDbsrsv2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsv2_solve')
 
         global __cusparseCbsrsv2_solve
-        __cusparseCbsrsv2_solve = GetProcAddress(handle, 'cusparseCbsrsv2_solve')
+        __cusparseCbsrsv2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsv2_solve')
 
         global __cusparseZbsrsv2_solve
-        __cusparseZbsrsv2_solve = GetProcAddress(handle, 'cusparseZbsrsv2_solve')
+        __cusparseZbsrsv2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsv2_solve')
 
         global __cusparseSbsrmm
-        __cusparseSbsrmm = GetProcAddress(handle, 'cusparseSbsrmm')
+        __cusparseSbsrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrmm')
 
         global __cusparseDbsrmm
-        __cusparseDbsrmm = GetProcAddress(handle, 'cusparseDbsrmm')
+        __cusparseDbsrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrmm')
 
         global __cusparseCbsrmm
-        __cusparseCbsrmm = GetProcAddress(handle, 'cusparseCbsrmm')
+        __cusparseCbsrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrmm')
 
         global __cusparseZbsrmm
-        __cusparseZbsrmm = GetProcAddress(handle, 'cusparseZbsrmm')
+        __cusparseZbsrmm = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrmm')
 
         global __cusparseXbsrsm2_zeroPivot
-        __cusparseXbsrsm2_zeroPivot = GetProcAddress(handle, 'cusparseXbsrsm2_zeroPivot')
+        __cusparseXbsrsm2_zeroPivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXbsrsm2_zeroPivot')
 
         global __cusparseSbsrsm2_bufferSize
-        __cusparseSbsrsm2_bufferSize = GetProcAddress(handle, 'cusparseSbsrsm2_bufferSize')
+        __cusparseSbsrsm2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsm2_bufferSize')
 
         global __cusparseDbsrsm2_bufferSize
-        __cusparseDbsrsm2_bufferSize = GetProcAddress(handle, 'cusparseDbsrsm2_bufferSize')
+        __cusparseDbsrsm2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsm2_bufferSize')
 
         global __cusparseCbsrsm2_bufferSize
-        __cusparseCbsrsm2_bufferSize = GetProcAddress(handle, 'cusparseCbsrsm2_bufferSize')
+        __cusparseCbsrsm2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsm2_bufferSize')
 
         global __cusparseZbsrsm2_bufferSize
-        __cusparseZbsrsm2_bufferSize = GetProcAddress(handle, 'cusparseZbsrsm2_bufferSize')
+        __cusparseZbsrsm2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsm2_bufferSize')
 
         global __cusparseSbsrsm2_bufferSizeExt
-        __cusparseSbsrsm2_bufferSizeExt = GetProcAddress(handle, 'cusparseSbsrsm2_bufferSizeExt')
+        __cusparseSbsrsm2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsm2_bufferSizeExt')
 
         global __cusparseDbsrsm2_bufferSizeExt
-        __cusparseDbsrsm2_bufferSizeExt = GetProcAddress(handle, 'cusparseDbsrsm2_bufferSizeExt')
+        __cusparseDbsrsm2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsm2_bufferSizeExt')
 
         global __cusparseCbsrsm2_bufferSizeExt
-        __cusparseCbsrsm2_bufferSizeExt = GetProcAddress(handle, 'cusparseCbsrsm2_bufferSizeExt')
+        __cusparseCbsrsm2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsm2_bufferSizeExt')
 
         global __cusparseZbsrsm2_bufferSizeExt
-        __cusparseZbsrsm2_bufferSizeExt = GetProcAddress(handle, 'cusparseZbsrsm2_bufferSizeExt')
+        __cusparseZbsrsm2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsm2_bufferSizeExt')
 
         global __cusparseSbsrsm2_analysis
-        __cusparseSbsrsm2_analysis = GetProcAddress(handle, 'cusparseSbsrsm2_analysis')
+        __cusparseSbsrsm2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsm2_analysis')
 
         global __cusparseDbsrsm2_analysis
-        __cusparseDbsrsm2_analysis = GetProcAddress(handle, 'cusparseDbsrsm2_analysis')
+        __cusparseDbsrsm2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsm2_analysis')
 
         global __cusparseCbsrsm2_analysis
-        __cusparseCbsrsm2_analysis = GetProcAddress(handle, 'cusparseCbsrsm2_analysis')
+        __cusparseCbsrsm2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsm2_analysis')
 
         global __cusparseZbsrsm2_analysis
-        __cusparseZbsrsm2_analysis = GetProcAddress(handle, 'cusparseZbsrsm2_analysis')
+        __cusparseZbsrsm2_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsm2_analysis')
 
         global __cusparseSbsrsm2_solve
-        __cusparseSbsrsm2_solve = GetProcAddress(handle, 'cusparseSbsrsm2_solve')
+        __cusparseSbsrsm2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrsm2_solve')
 
         global __cusparseDbsrsm2_solve
-        __cusparseDbsrsm2_solve = GetProcAddress(handle, 'cusparseDbsrsm2_solve')
+        __cusparseDbsrsm2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrsm2_solve')
 
         global __cusparseCbsrsm2_solve
-        __cusparseCbsrsm2_solve = GetProcAddress(handle, 'cusparseCbsrsm2_solve')
+        __cusparseCbsrsm2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrsm2_solve')
 
         global __cusparseZbsrsm2_solve
-        __cusparseZbsrsm2_solve = GetProcAddress(handle, 'cusparseZbsrsm2_solve')
+        __cusparseZbsrsm2_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrsm2_solve')
 
         global __cusparseScsrilu02_numericBoost
-        __cusparseScsrilu02_numericBoost = GetProcAddress(handle, 'cusparseScsrilu02_numericBoost')
+        __cusparseScsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrilu02_numericBoost')
 
         global __cusparseDcsrilu02_numericBoost
-        __cusparseDcsrilu02_numericBoost = GetProcAddress(handle, 'cusparseDcsrilu02_numericBoost')
+        __cusparseDcsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrilu02_numericBoost')
 
         global __cusparseCcsrilu02_numericBoost
-        __cusparseCcsrilu02_numericBoost = GetProcAddress(handle, 'cusparseCcsrilu02_numericBoost')
+        __cusparseCcsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrilu02_numericBoost')
 
         global __cusparseZcsrilu02_numericBoost
-        __cusparseZcsrilu02_numericBoost = GetProcAddress(handle, 'cusparseZcsrilu02_numericBoost')
+        __cusparseZcsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrilu02_numericBoost')
 
         global __cusparseXcsrilu02_zeroPivot
-        __cusparseXcsrilu02_zeroPivot = GetProcAddress(handle, 'cusparseXcsrilu02_zeroPivot')
+        __cusparseXcsrilu02_zeroPivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsrilu02_zeroPivot')
 
         global __cusparseScsrilu02_bufferSize
-        __cusparseScsrilu02_bufferSize = GetProcAddress(handle, 'cusparseScsrilu02_bufferSize')
+        __cusparseScsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrilu02_bufferSize')
 
         global __cusparseDcsrilu02_bufferSize
-        __cusparseDcsrilu02_bufferSize = GetProcAddress(handle, 'cusparseDcsrilu02_bufferSize')
+        __cusparseDcsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrilu02_bufferSize')
 
         global __cusparseCcsrilu02_bufferSize
-        __cusparseCcsrilu02_bufferSize = GetProcAddress(handle, 'cusparseCcsrilu02_bufferSize')
+        __cusparseCcsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrilu02_bufferSize')
 
         global __cusparseZcsrilu02_bufferSize
-        __cusparseZcsrilu02_bufferSize = GetProcAddress(handle, 'cusparseZcsrilu02_bufferSize')
+        __cusparseZcsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrilu02_bufferSize')
 
         global __cusparseScsrilu02_bufferSizeExt
-        __cusparseScsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseScsrilu02_bufferSizeExt')
+        __cusparseScsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrilu02_bufferSizeExt')
 
         global __cusparseDcsrilu02_bufferSizeExt
-        __cusparseDcsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseDcsrilu02_bufferSizeExt')
+        __cusparseDcsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrilu02_bufferSizeExt')
 
         global __cusparseCcsrilu02_bufferSizeExt
-        __cusparseCcsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseCcsrilu02_bufferSizeExt')
+        __cusparseCcsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrilu02_bufferSizeExt')
 
         global __cusparseZcsrilu02_bufferSizeExt
-        __cusparseZcsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseZcsrilu02_bufferSizeExt')
+        __cusparseZcsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrilu02_bufferSizeExt')
 
         global __cusparseScsrilu02_analysis
-        __cusparseScsrilu02_analysis = GetProcAddress(handle, 'cusparseScsrilu02_analysis')
+        __cusparseScsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrilu02_analysis')
 
         global __cusparseDcsrilu02_analysis
-        __cusparseDcsrilu02_analysis = GetProcAddress(handle, 'cusparseDcsrilu02_analysis')
+        __cusparseDcsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrilu02_analysis')
 
         global __cusparseCcsrilu02_analysis
-        __cusparseCcsrilu02_analysis = GetProcAddress(handle, 'cusparseCcsrilu02_analysis')
+        __cusparseCcsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrilu02_analysis')
 
         global __cusparseZcsrilu02_analysis
-        __cusparseZcsrilu02_analysis = GetProcAddress(handle, 'cusparseZcsrilu02_analysis')
+        __cusparseZcsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrilu02_analysis')
 
         global __cusparseScsrilu02
-        __cusparseScsrilu02 = GetProcAddress(handle, 'cusparseScsrilu02')
+        __cusparseScsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrilu02')
 
         global __cusparseDcsrilu02
-        __cusparseDcsrilu02 = GetProcAddress(handle, 'cusparseDcsrilu02')
+        __cusparseDcsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrilu02')
 
         global __cusparseCcsrilu02
-        __cusparseCcsrilu02 = GetProcAddress(handle, 'cusparseCcsrilu02')
+        __cusparseCcsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrilu02')
 
         global __cusparseZcsrilu02
-        __cusparseZcsrilu02 = GetProcAddress(handle, 'cusparseZcsrilu02')
+        __cusparseZcsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrilu02')
 
         global __cusparseSbsrilu02_numericBoost
-        __cusparseSbsrilu02_numericBoost = GetProcAddress(handle, 'cusparseSbsrilu02_numericBoost')
+        __cusparseSbsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrilu02_numericBoost')
 
         global __cusparseDbsrilu02_numericBoost
-        __cusparseDbsrilu02_numericBoost = GetProcAddress(handle, 'cusparseDbsrilu02_numericBoost')
+        __cusparseDbsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrilu02_numericBoost')
 
         global __cusparseCbsrilu02_numericBoost
-        __cusparseCbsrilu02_numericBoost = GetProcAddress(handle, 'cusparseCbsrilu02_numericBoost')
+        __cusparseCbsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrilu02_numericBoost')
 
         global __cusparseZbsrilu02_numericBoost
-        __cusparseZbsrilu02_numericBoost = GetProcAddress(handle, 'cusparseZbsrilu02_numericBoost')
+        __cusparseZbsrilu02_numericBoost = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrilu02_numericBoost')
 
         global __cusparseXbsrilu02_zeroPivot
-        __cusparseXbsrilu02_zeroPivot = GetProcAddress(handle, 'cusparseXbsrilu02_zeroPivot')
+        __cusparseXbsrilu02_zeroPivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXbsrilu02_zeroPivot')
 
         global __cusparseSbsrilu02_bufferSize
-        __cusparseSbsrilu02_bufferSize = GetProcAddress(handle, 'cusparseSbsrilu02_bufferSize')
+        __cusparseSbsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrilu02_bufferSize')
 
         global __cusparseDbsrilu02_bufferSize
-        __cusparseDbsrilu02_bufferSize = GetProcAddress(handle, 'cusparseDbsrilu02_bufferSize')
+        __cusparseDbsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrilu02_bufferSize')
 
         global __cusparseCbsrilu02_bufferSize
-        __cusparseCbsrilu02_bufferSize = GetProcAddress(handle, 'cusparseCbsrilu02_bufferSize')
+        __cusparseCbsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrilu02_bufferSize')
 
         global __cusparseZbsrilu02_bufferSize
-        __cusparseZbsrilu02_bufferSize = GetProcAddress(handle, 'cusparseZbsrilu02_bufferSize')
+        __cusparseZbsrilu02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrilu02_bufferSize')
 
         global __cusparseSbsrilu02_bufferSizeExt
-        __cusparseSbsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseSbsrilu02_bufferSizeExt')
+        __cusparseSbsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrilu02_bufferSizeExt')
 
         global __cusparseDbsrilu02_bufferSizeExt
-        __cusparseDbsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseDbsrilu02_bufferSizeExt')
+        __cusparseDbsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrilu02_bufferSizeExt')
 
         global __cusparseCbsrilu02_bufferSizeExt
-        __cusparseCbsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseCbsrilu02_bufferSizeExt')
+        __cusparseCbsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrilu02_bufferSizeExt')
 
         global __cusparseZbsrilu02_bufferSizeExt
-        __cusparseZbsrilu02_bufferSizeExt = GetProcAddress(handle, 'cusparseZbsrilu02_bufferSizeExt')
+        __cusparseZbsrilu02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrilu02_bufferSizeExt')
 
         global __cusparseSbsrilu02_analysis
-        __cusparseSbsrilu02_analysis = GetProcAddress(handle, 'cusparseSbsrilu02_analysis')
+        __cusparseSbsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrilu02_analysis')
 
         global __cusparseDbsrilu02_analysis
-        __cusparseDbsrilu02_analysis = GetProcAddress(handle, 'cusparseDbsrilu02_analysis')
+        __cusparseDbsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrilu02_analysis')
 
         global __cusparseCbsrilu02_analysis
-        __cusparseCbsrilu02_analysis = GetProcAddress(handle, 'cusparseCbsrilu02_analysis')
+        __cusparseCbsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrilu02_analysis')
 
         global __cusparseZbsrilu02_analysis
-        __cusparseZbsrilu02_analysis = GetProcAddress(handle, 'cusparseZbsrilu02_analysis')
+        __cusparseZbsrilu02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrilu02_analysis')
 
         global __cusparseSbsrilu02
-        __cusparseSbsrilu02 = GetProcAddress(handle, 'cusparseSbsrilu02')
+        __cusparseSbsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsrilu02')
 
         global __cusparseDbsrilu02
-        __cusparseDbsrilu02 = GetProcAddress(handle, 'cusparseDbsrilu02')
+        __cusparseDbsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsrilu02')
 
         global __cusparseCbsrilu02
-        __cusparseCbsrilu02 = GetProcAddress(handle, 'cusparseCbsrilu02')
+        __cusparseCbsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsrilu02')
 
         global __cusparseZbsrilu02
-        __cusparseZbsrilu02 = GetProcAddress(handle, 'cusparseZbsrilu02')
+        __cusparseZbsrilu02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsrilu02')
 
         global __cusparseXcsric02_zeroPivot
-        __cusparseXcsric02_zeroPivot = GetProcAddress(handle, 'cusparseXcsric02_zeroPivot')
+        __cusparseXcsric02_zeroPivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsric02_zeroPivot')
 
         global __cusparseScsric02_bufferSize
-        __cusparseScsric02_bufferSize = GetProcAddress(handle, 'cusparseScsric02_bufferSize')
+        __cusparseScsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsric02_bufferSize')
 
         global __cusparseDcsric02_bufferSize
-        __cusparseDcsric02_bufferSize = GetProcAddress(handle, 'cusparseDcsric02_bufferSize')
+        __cusparseDcsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsric02_bufferSize')
 
         global __cusparseCcsric02_bufferSize
-        __cusparseCcsric02_bufferSize = GetProcAddress(handle, 'cusparseCcsric02_bufferSize')
+        __cusparseCcsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsric02_bufferSize')
 
         global __cusparseZcsric02_bufferSize
-        __cusparseZcsric02_bufferSize = GetProcAddress(handle, 'cusparseZcsric02_bufferSize')
+        __cusparseZcsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsric02_bufferSize')
 
         global __cusparseScsric02_bufferSizeExt
-        __cusparseScsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseScsric02_bufferSizeExt')
+        __cusparseScsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsric02_bufferSizeExt')
 
         global __cusparseDcsric02_bufferSizeExt
-        __cusparseDcsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseDcsric02_bufferSizeExt')
+        __cusparseDcsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsric02_bufferSizeExt')
 
         global __cusparseCcsric02_bufferSizeExt
-        __cusparseCcsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseCcsric02_bufferSizeExt')
+        __cusparseCcsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsric02_bufferSizeExt')
 
         global __cusparseZcsric02_bufferSizeExt
-        __cusparseZcsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseZcsric02_bufferSizeExt')
+        __cusparseZcsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsric02_bufferSizeExt')
 
         global __cusparseScsric02_analysis
-        __cusparseScsric02_analysis = GetProcAddress(handle, 'cusparseScsric02_analysis')
+        __cusparseScsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsric02_analysis')
 
         global __cusparseDcsric02_analysis
-        __cusparseDcsric02_analysis = GetProcAddress(handle, 'cusparseDcsric02_analysis')
+        __cusparseDcsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsric02_analysis')
 
         global __cusparseCcsric02_analysis
-        __cusparseCcsric02_analysis = GetProcAddress(handle, 'cusparseCcsric02_analysis')
+        __cusparseCcsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsric02_analysis')
 
         global __cusparseZcsric02_analysis
-        __cusparseZcsric02_analysis = GetProcAddress(handle, 'cusparseZcsric02_analysis')
+        __cusparseZcsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsric02_analysis')
 
         global __cusparseScsric02
-        __cusparseScsric02 = GetProcAddress(handle, 'cusparseScsric02')
+        __cusparseScsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsric02')
 
         global __cusparseDcsric02
-        __cusparseDcsric02 = GetProcAddress(handle, 'cusparseDcsric02')
+        __cusparseDcsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsric02')
 
         global __cusparseCcsric02
-        __cusparseCcsric02 = GetProcAddress(handle, 'cusparseCcsric02')
+        __cusparseCcsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsric02')
 
         global __cusparseZcsric02
-        __cusparseZcsric02 = GetProcAddress(handle, 'cusparseZcsric02')
+        __cusparseZcsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsric02')
 
         global __cusparseXbsric02_zeroPivot
-        __cusparseXbsric02_zeroPivot = GetProcAddress(handle, 'cusparseXbsric02_zeroPivot')
+        __cusparseXbsric02_zeroPivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXbsric02_zeroPivot')
 
         global __cusparseSbsric02_bufferSize
-        __cusparseSbsric02_bufferSize = GetProcAddress(handle, 'cusparseSbsric02_bufferSize')
+        __cusparseSbsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsric02_bufferSize')
 
         global __cusparseDbsric02_bufferSize
-        __cusparseDbsric02_bufferSize = GetProcAddress(handle, 'cusparseDbsric02_bufferSize')
+        __cusparseDbsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsric02_bufferSize')
 
         global __cusparseCbsric02_bufferSize
-        __cusparseCbsric02_bufferSize = GetProcAddress(handle, 'cusparseCbsric02_bufferSize')
+        __cusparseCbsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsric02_bufferSize')
 
         global __cusparseZbsric02_bufferSize
-        __cusparseZbsric02_bufferSize = GetProcAddress(handle, 'cusparseZbsric02_bufferSize')
+        __cusparseZbsric02_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsric02_bufferSize')
 
         global __cusparseSbsric02_bufferSizeExt
-        __cusparseSbsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseSbsric02_bufferSizeExt')
+        __cusparseSbsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsric02_bufferSizeExt')
 
         global __cusparseDbsric02_bufferSizeExt
-        __cusparseDbsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseDbsric02_bufferSizeExt')
+        __cusparseDbsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsric02_bufferSizeExt')
 
         global __cusparseCbsric02_bufferSizeExt
-        __cusparseCbsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseCbsric02_bufferSizeExt')
+        __cusparseCbsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsric02_bufferSizeExt')
 
         global __cusparseZbsric02_bufferSizeExt
-        __cusparseZbsric02_bufferSizeExt = GetProcAddress(handle, 'cusparseZbsric02_bufferSizeExt')
+        __cusparseZbsric02_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsric02_bufferSizeExt')
 
         global __cusparseSbsric02_analysis
-        __cusparseSbsric02_analysis = GetProcAddress(handle, 'cusparseSbsric02_analysis')
+        __cusparseSbsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsric02_analysis')
 
         global __cusparseDbsric02_analysis
-        __cusparseDbsric02_analysis = GetProcAddress(handle, 'cusparseDbsric02_analysis')
+        __cusparseDbsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsric02_analysis')
 
         global __cusparseCbsric02_analysis
-        __cusparseCbsric02_analysis = GetProcAddress(handle, 'cusparseCbsric02_analysis')
+        __cusparseCbsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsric02_analysis')
 
         global __cusparseZbsric02_analysis
-        __cusparseZbsric02_analysis = GetProcAddress(handle, 'cusparseZbsric02_analysis')
+        __cusparseZbsric02_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsric02_analysis')
 
         global __cusparseSbsric02
-        __cusparseSbsric02 = GetProcAddress(handle, 'cusparseSbsric02')
+        __cusparseSbsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsric02')
 
         global __cusparseDbsric02
-        __cusparseDbsric02 = GetProcAddress(handle, 'cusparseDbsric02')
+        __cusparseDbsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsric02')
 
         global __cusparseCbsric02
-        __cusparseCbsric02 = GetProcAddress(handle, 'cusparseCbsric02')
+        __cusparseCbsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsric02')
 
         global __cusparseZbsric02
-        __cusparseZbsric02 = GetProcAddress(handle, 'cusparseZbsric02')
+        __cusparseZbsric02 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsric02')
 
         global __cusparseSgtsv2_bufferSizeExt
-        __cusparseSgtsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseSgtsv2_bufferSizeExt')
+        __cusparseSgtsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsv2_bufferSizeExt')
 
         global __cusparseDgtsv2_bufferSizeExt
-        __cusparseDgtsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseDgtsv2_bufferSizeExt')
+        __cusparseDgtsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsv2_bufferSizeExt')
 
         global __cusparseCgtsv2_bufferSizeExt
-        __cusparseCgtsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseCgtsv2_bufferSizeExt')
+        __cusparseCgtsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsv2_bufferSizeExt')
 
         global __cusparseZgtsv2_bufferSizeExt
-        __cusparseZgtsv2_bufferSizeExt = GetProcAddress(handle, 'cusparseZgtsv2_bufferSizeExt')
+        __cusparseZgtsv2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsv2_bufferSizeExt')
 
         global __cusparseSgtsv2
-        __cusparseSgtsv2 = GetProcAddress(handle, 'cusparseSgtsv2')
+        __cusparseSgtsv2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsv2')
 
         global __cusparseDgtsv2
-        __cusparseDgtsv2 = GetProcAddress(handle, 'cusparseDgtsv2')
+        __cusparseDgtsv2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsv2')
 
         global __cusparseCgtsv2
-        __cusparseCgtsv2 = GetProcAddress(handle, 'cusparseCgtsv2')
+        __cusparseCgtsv2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsv2')
 
         global __cusparseZgtsv2
-        __cusparseZgtsv2 = GetProcAddress(handle, 'cusparseZgtsv2')
+        __cusparseZgtsv2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsv2')
 
         global __cusparseSgtsv2_nopivot_bufferSizeExt
-        __cusparseSgtsv2_nopivot_bufferSizeExt = GetProcAddress(handle, 'cusparseSgtsv2_nopivot_bufferSizeExt')
+        __cusparseSgtsv2_nopivot_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsv2_nopivot_bufferSizeExt')
 
         global __cusparseDgtsv2_nopivot_bufferSizeExt
-        __cusparseDgtsv2_nopivot_bufferSizeExt = GetProcAddress(handle, 'cusparseDgtsv2_nopivot_bufferSizeExt')
+        __cusparseDgtsv2_nopivot_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsv2_nopivot_bufferSizeExt')
 
         global __cusparseCgtsv2_nopivot_bufferSizeExt
-        __cusparseCgtsv2_nopivot_bufferSizeExt = GetProcAddress(handle, 'cusparseCgtsv2_nopivot_bufferSizeExt')
+        __cusparseCgtsv2_nopivot_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsv2_nopivot_bufferSizeExt')
 
         global __cusparseZgtsv2_nopivot_bufferSizeExt
-        __cusparseZgtsv2_nopivot_bufferSizeExt = GetProcAddress(handle, 'cusparseZgtsv2_nopivot_bufferSizeExt')
+        __cusparseZgtsv2_nopivot_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsv2_nopivot_bufferSizeExt')
 
         global __cusparseSgtsv2_nopivot
-        __cusparseSgtsv2_nopivot = GetProcAddress(handle, 'cusparseSgtsv2_nopivot')
+        __cusparseSgtsv2_nopivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsv2_nopivot')
 
         global __cusparseDgtsv2_nopivot
-        __cusparseDgtsv2_nopivot = GetProcAddress(handle, 'cusparseDgtsv2_nopivot')
+        __cusparseDgtsv2_nopivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsv2_nopivot')
 
         global __cusparseCgtsv2_nopivot
-        __cusparseCgtsv2_nopivot = GetProcAddress(handle, 'cusparseCgtsv2_nopivot')
+        __cusparseCgtsv2_nopivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsv2_nopivot')
 
         global __cusparseZgtsv2_nopivot
-        __cusparseZgtsv2_nopivot = GetProcAddress(handle, 'cusparseZgtsv2_nopivot')
+        __cusparseZgtsv2_nopivot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsv2_nopivot')
 
         global __cusparseSgtsv2StridedBatch_bufferSizeExt
-        __cusparseSgtsv2StridedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseSgtsv2StridedBatch_bufferSizeExt')
+        __cusparseSgtsv2StridedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsv2StridedBatch_bufferSizeExt')
 
         global __cusparseDgtsv2StridedBatch_bufferSizeExt
-        __cusparseDgtsv2StridedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseDgtsv2StridedBatch_bufferSizeExt')
+        __cusparseDgtsv2StridedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsv2StridedBatch_bufferSizeExt')
 
         global __cusparseCgtsv2StridedBatch_bufferSizeExt
-        __cusparseCgtsv2StridedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseCgtsv2StridedBatch_bufferSizeExt')
+        __cusparseCgtsv2StridedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsv2StridedBatch_bufferSizeExt')
 
         global __cusparseZgtsv2StridedBatch_bufferSizeExt
-        __cusparseZgtsv2StridedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseZgtsv2StridedBatch_bufferSizeExt')
+        __cusparseZgtsv2StridedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsv2StridedBatch_bufferSizeExt')
 
         global __cusparseSgtsv2StridedBatch
-        __cusparseSgtsv2StridedBatch = GetProcAddress(handle, 'cusparseSgtsv2StridedBatch')
+        __cusparseSgtsv2StridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsv2StridedBatch')
 
         global __cusparseDgtsv2StridedBatch
-        __cusparseDgtsv2StridedBatch = GetProcAddress(handle, 'cusparseDgtsv2StridedBatch')
+        __cusparseDgtsv2StridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsv2StridedBatch')
 
         global __cusparseCgtsv2StridedBatch
-        __cusparseCgtsv2StridedBatch = GetProcAddress(handle, 'cusparseCgtsv2StridedBatch')
+        __cusparseCgtsv2StridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsv2StridedBatch')
 
         global __cusparseZgtsv2StridedBatch
-        __cusparseZgtsv2StridedBatch = GetProcAddress(handle, 'cusparseZgtsv2StridedBatch')
+        __cusparseZgtsv2StridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsv2StridedBatch')
 
         global __cusparseSgtsvInterleavedBatch_bufferSizeExt
-        __cusparseSgtsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseSgtsvInterleavedBatch_bufferSizeExt')
+        __cusparseSgtsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseDgtsvInterleavedBatch_bufferSizeExt
-        __cusparseDgtsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseDgtsvInterleavedBatch_bufferSizeExt')
+        __cusparseDgtsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseCgtsvInterleavedBatch_bufferSizeExt
-        __cusparseCgtsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseCgtsvInterleavedBatch_bufferSizeExt')
+        __cusparseCgtsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseZgtsvInterleavedBatch_bufferSizeExt
-        __cusparseZgtsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseZgtsvInterleavedBatch_bufferSizeExt')
+        __cusparseZgtsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseSgtsvInterleavedBatch
-        __cusparseSgtsvInterleavedBatch = GetProcAddress(handle, 'cusparseSgtsvInterleavedBatch')
+        __cusparseSgtsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgtsvInterleavedBatch')
 
         global __cusparseDgtsvInterleavedBatch
-        __cusparseDgtsvInterleavedBatch = GetProcAddress(handle, 'cusparseDgtsvInterleavedBatch')
+        __cusparseDgtsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgtsvInterleavedBatch')
 
         global __cusparseCgtsvInterleavedBatch
-        __cusparseCgtsvInterleavedBatch = GetProcAddress(handle, 'cusparseCgtsvInterleavedBatch')
+        __cusparseCgtsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgtsvInterleavedBatch')
 
         global __cusparseZgtsvInterleavedBatch
-        __cusparseZgtsvInterleavedBatch = GetProcAddress(handle, 'cusparseZgtsvInterleavedBatch')
+        __cusparseZgtsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgtsvInterleavedBatch')
 
         global __cusparseSgpsvInterleavedBatch_bufferSizeExt
-        __cusparseSgpsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseSgpsvInterleavedBatch_bufferSizeExt')
+        __cusparseSgpsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgpsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseDgpsvInterleavedBatch_bufferSizeExt
-        __cusparseDgpsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseDgpsvInterleavedBatch_bufferSizeExt')
+        __cusparseDgpsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgpsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseCgpsvInterleavedBatch_bufferSizeExt
-        __cusparseCgpsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseCgpsvInterleavedBatch_bufferSizeExt')
+        __cusparseCgpsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgpsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseZgpsvInterleavedBatch_bufferSizeExt
-        __cusparseZgpsvInterleavedBatch_bufferSizeExt = GetProcAddress(handle, 'cusparseZgpsvInterleavedBatch_bufferSizeExt')
+        __cusparseZgpsvInterleavedBatch_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgpsvInterleavedBatch_bufferSizeExt')
 
         global __cusparseSgpsvInterleavedBatch
-        __cusparseSgpsvInterleavedBatch = GetProcAddress(handle, 'cusparseSgpsvInterleavedBatch')
+        __cusparseSgpsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgpsvInterleavedBatch')
 
         global __cusparseDgpsvInterleavedBatch
-        __cusparseDgpsvInterleavedBatch = GetProcAddress(handle, 'cusparseDgpsvInterleavedBatch')
+        __cusparseDgpsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgpsvInterleavedBatch')
 
         global __cusparseCgpsvInterleavedBatch
-        __cusparseCgpsvInterleavedBatch = GetProcAddress(handle, 'cusparseCgpsvInterleavedBatch')
+        __cusparseCgpsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgpsvInterleavedBatch')
 
         global __cusparseZgpsvInterleavedBatch
-        __cusparseZgpsvInterleavedBatch = GetProcAddress(handle, 'cusparseZgpsvInterleavedBatch')
+        __cusparseZgpsvInterleavedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgpsvInterleavedBatch')
 
         global __cusparseScsrgeam2_bufferSizeExt
-        __cusparseScsrgeam2_bufferSizeExt = GetProcAddress(handle, 'cusparseScsrgeam2_bufferSizeExt')
+        __cusparseScsrgeam2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrgeam2_bufferSizeExt')
 
         global __cusparseDcsrgeam2_bufferSizeExt
-        __cusparseDcsrgeam2_bufferSizeExt = GetProcAddress(handle, 'cusparseDcsrgeam2_bufferSizeExt')
+        __cusparseDcsrgeam2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrgeam2_bufferSizeExt')
 
         global __cusparseCcsrgeam2_bufferSizeExt
-        __cusparseCcsrgeam2_bufferSizeExt = GetProcAddress(handle, 'cusparseCcsrgeam2_bufferSizeExt')
+        __cusparseCcsrgeam2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrgeam2_bufferSizeExt')
 
         global __cusparseZcsrgeam2_bufferSizeExt
-        __cusparseZcsrgeam2_bufferSizeExt = GetProcAddress(handle, 'cusparseZcsrgeam2_bufferSizeExt')
+        __cusparseZcsrgeam2_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrgeam2_bufferSizeExt')
 
         global __cusparseXcsrgeam2Nnz
-        __cusparseXcsrgeam2Nnz = GetProcAddress(handle, 'cusparseXcsrgeam2Nnz')
+        __cusparseXcsrgeam2Nnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsrgeam2Nnz')
 
         global __cusparseScsrgeam2
-        __cusparseScsrgeam2 = GetProcAddress(handle, 'cusparseScsrgeam2')
+        __cusparseScsrgeam2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrgeam2')
 
         global __cusparseDcsrgeam2
-        __cusparseDcsrgeam2 = GetProcAddress(handle, 'cusparseDcsrgeam2')
+        __cusparseDcsrgeam2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrgeam2')
 
         global __cusparseCcsrgeam2
-        __cusparseCcsrgeam2 = GetProcAddress(handle, 'cusparseCcsrgeam2')
+        __cusparseCcsrgeam2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrgeam2')
 
         global __cusparseZcsrgeam2
-        __cusparseZcsrgeam2 = GetProcAddress(handle, 'cusparseZcsrgeam2')
+        __cusparseZcsrgeam2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrgeam2')
 
         global __cusparseScsrcolor
-        __cusparseScsrcolor = GetProcAddress(handle, 'cusparseScsrcolor')
+        __cusparseScsrcolor = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsrcolor')
 
         global __cusparseDcsrcolor
-        __cusparseDcsrcolor = GetProcAddress(handle, 'cusparseDcsrcolor')
+        __cusparseDcsrcolor = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsrcolor')
 
         global __cusparseCcsrcolor
-        __cusparseCcsrcolor = GetProcAddress(handle, 'cusparseCcsrcolor')
+        __cusparseCcsrcolor = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsrcolor')
 
         global __cusparseZcsrcolor
-        __cusparseZcsrcolor = GetProcAddress(handle, 'cusparseZcsrcolor')
+        __cusparseZcsrcolor = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsrcolor')
 
         global __cusparseSnnz
-        __cusparseSnnz = GetProcAddress(handle, 'cusparseSnnz')
+        __cusparseSnnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSnnz')
 
         global __cusparseDnnz
-        __cusparseDnnz = GetProcAddress(handle, 'cusparseDnnz')
+        __cusparseDnnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnnz')
 
         global __cusparseCnnz
-        __cusparseCnnz = GetProcAddress(handle, 'cusparseCnnz')
+        __cusparseCnnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCnnz')
 
         global __cusparseZnnz
-        __cusparseZnnz = GetProcAddress(handle, 'cusparseZnnz')
+        __cusparseZnnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZnnz')
 
         global __cusparseSnnz_compress
-        __cusparseSnnz_compress = GetProcAddress(handle, 'cusparseSnnz_compress')
+        __cusparseSnnz_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSnnz_compress')
 
         global __cusparseDnnz_compress
-        __cusparseDnnz_compress = GetProcAddress(handle, 'cusparseDnnz_compress')
+        __cusparseDnnz_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnnz_compress')
 
         global __cusparseCnnz_compress
-        __cusparseCnnz_compress = GetProcAddress(handle, 'cusparseCnnz_compress')
+        __cusparseCnnz_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCnnz_compress')
 
         global __cusparseZnnz_compress
-        __cusparseZnnz_compress = GetProcAddress(handle, 'cusparseZnnz_compress')
+        __cusparseZnnz_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZnnz_compress')
 
         global __cusparseScsr2csr_compress
-        __cusparseScsr2csr_compress = GetProcAddress(handle, 'cusparseScsr2csr_compress')
+        __cusparseScsr2csr_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsr2csr_compress')
 
         global __cusparseDcsr2csr_compress
-        __cusparseDcsr2csr_compress = GetProcAddress(handle, 'cusparseDcsr2csr_compress')
+        __cusparseDcsr2csr_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsr2csr_compress')
 
         global __cusparseCcsr2csr_compress
-        __cusparseCcsr2csr_compress = GetProcAddress(handle, 'cusparseCcsr2csr_compress')
+        __cusparseCcsr2csr_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsr2csr_compress')
 
         global __cusparseZcsr2csr_compress
-        __cusparseZcsr2csr_compress = GetProcAddress(handle, 'cusparseZcsr2csr_compress')
+        __cusparseZcsr2csr_compress = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsr2csr_compress')
 
         global __cusparseXcoo2csr
-        __cusparseXcoo2csr = GetProcAddress(handle, 'cusparseXcoo2csr')
+        __cusparseXcoo2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcoo2csr')
 
         global __cusparseXcsr2coo
-        __cusparseXcsr2coo = GetProcAddress(handle, 'cusparseXcsr2coo')
+        __cusparseXcsr2coo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsr2coo')
 
         global __cusparseXcsr2bsrNnz
-        __cusparseXcsr2bsrNnz = GetProcAddress(handle, 'cusparseXcsr2bsrNnz')
+        __cusparseXcsr2bsrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsr2bsrNnz')
 
         global __cusparseScsr2bsr
-        __cusparseScsr2bsr = GetProcAddress(handle, 'cusparseScsr2bsr')
+        __cusparseScsr2bsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsr2bsr')
 
         global __cusparseDcsr2bsr
-        __cusparseDcsr2bsr = GetProcAddress(handle, 'cusparseDcsr2bsr')
+        __cusparseDcsr2bsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsr2bsr')
 
         global __cusparseCcsr2bsr
-        __cusparseCcsr2bsr = GetProcAddress(handle, 'cusparseCcsr2bsr')
+        __cusparseCcsr2bsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsr2bsr')
 
         global __cusparseZcsr2bsr
-        __cusparseZcsr2bsr = GetProcAddress(handle, 'cusparseZcsr2bsr')
+        __cusparseZcsr2bsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsr2bsr')
 
         global __cusparseSbsr2csr
-        __cusparseSbsr2csr = GetProcAddress(handle, 'cusparseSbsr2csr')
+        __cusparseSbsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSbsr2csr')
 
         global __cusparseDbsr2csr
-        __cusparseDbsr2csr = GetProcAddress(handle, 'cusparseDbsr2csr')
+        __cusparseDbsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDbsr2csr')
 
         global __cusparseCbsr2csr
-        __cusparseCbsr2csr = GetProcAddress(handle, 'cusparseCbsr2csr')
+        __cusparseCbsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCbsr2csr')
 
         global __cusparseZbsr2csr
-        __cusparseZbsr2csr = GetProcAddress(handle, 'cusparseZbsr2csr')
+        __cusparseZbsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZbsr2csr')
 
         global __cusparseSgebsr2gebsc_bufferSize
-        __cusparseSgebsr2gebsc_bufferSize = GetProcAddress(handle, 'cusparseSgebsr2gebsc_bufferSize')
+        __cusparseSgebsr2gebsc_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2gebsc_bufferSize')
 
         global __cusparseDgebsr2gebsc_bufferSize
-        __cusparseDgebsr2gebsc_bufferSize = GetProcAddress(handle, 'cusparseDgebsr2gebsc_bufferSize')
+        __cusparseDgebsr2gebsc_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2gebsc_bufferSize')
 
         global __cusparseCgebsr2gebsc_bufferSize
-        __cusparseCgebsr2gebsc_bufferSize = GetProcAddress(handle, 'cusparseCgebsr2gebsc_bufferSize')
+        __cusparseCgebsr2gebsc_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2gebsc_bufferSize')
 
         global __cusparseZgebsr2gebsc_bufferSize
-        __cusparseZgebsr2gebsc_bufferSize = GetProcAddress(handle, 'cusparseZgebsr2gebsc_bufferSize')
+        __cusparseZgebsr2gebsc_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2gebsc_bufferSize')
 
         global __cusparseSgebsr2gebsc_bufferSizeExt
-        __cusparseSgebsr2gebsc_bufferSizeExt = GetProcAddress(handle, 'cusparseSgebsr2gebsc_bufferSizeExt')
+        __cusparseSgebsr2gebsc_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2gebsc_bufferSizeExt')
 
         global __cusparseDgebsr2gebsc_bufferSizeExt
-        __cusparseDgebsr2gebsc_bufferSizeExt = GetProcAddress(handle, 'cusparseDgebsr2gebsc_bufferSizeExt')
+        __cusparseDgebsr2gebsc_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2gebsc_bufferSizeExt')
 
         global __cusparseCgebsr2gebsc_bufferSizeExt
-        __cusparseCgebsr2gebsc_bufferSizeExt = GetProcAddress(handle, 'cusparseCgebsr2gebsc_bufferSizeExt')
+        __cusparseCgebsr2gebsc_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2gebsc_bufferSizeExt')
 
         global __cusparseZgebsr2gebsc_bufferSizeExt
-        __cusparseZgebsr2gebsc_bufferSizeExt = GetProcAddress(handle, 'cusparseZgebsr2gebsc_bufferSizeExt')
+        __cusparseZgebsr2gebsc_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2gebsc_bufferSizeExt')
 
         global __cusparseSgebsr2gebsc
-        __cusparseSgebsr2gebsc = GetProcAddress(handle, 'cusparseSgebsr2gebsc')
+        __cusparseSgebsr2gebsc = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2gebsc')
 
         global __cusparseDgebsr2gebsc
-        __cusparseDgebsr2gebsc = GetProcAddress(handle, 'cusparseDgebsr2gebsc')
+        __cusparseDgebsr2gebsc = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2gebsc')
 
         global __cusparseCgebsr2gebsc
-        __cusparseCgebsr2gebsc = GetProcAddress(handle, 'cusparseCgebsr2gebsc')
+        __cusparseCgebsr2gebsc = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2gebsc')
 
         global __cusparseZgebsr2gebsc
-        __cusparseZgebsr2gebsc = GetProcAddress(handle, 'cusparseZgebsr2gebsc')
+        __cusparseZgebsr2gebsc = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2gebsc')
 
         global __cusparseXgebsr2csr
-        __cusparseXgebsr2csr = GetProcAddress(handle, 'cusparseXgebsr2csr')
+        __cusparseXgebsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXgebsr2csr')
 
         global __cusparseSgebsr2csr
-        __cusparseSgebsr2csr = GetProcAddress(handle, 'cusparseSgebsr2csr')
+        __cusparseSgebsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2csr')
 
         global __cusparseDgebsr2csr
-        __cusparseDgebsr2csr = GetProcAddress(handle, 'cusparseDgebsr2csr')
+        __cusparseDgebsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2csr')
 
         global __cusparseCgebsr2csr
-        __cusparseCgebsr2csr = GetProcAddress(handle, 'cusparseCgebsr2csr')
+        __cusparseCgebsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2csr')
 
         global __cusparseZgebsr2csr
-        __cusparseZgebsr2csr = GetProcAddress(handle, 'cusparseZgebsr2csr')
+        __cusparseZgebsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2csr')
 
         global __cusparseScsr2gebsr_bufferSize
-        __cusparseScsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseScsr2gebsr_bufferSize')
+        __cusparseScsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsr2gebsr_bufferSize')
 
         global __cusparseDcsr2gebsr_bufferSize
-        __cusparseDcsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseDcsr2gebsr_bufferSize')
+        __cusparseDcsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsr2gebsr_bufferSize')
 
         global __cusparseCcsr2gebsr_bufferSize
-        __cusparseCcsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseCcsr2gebsr_bufferSize')
+        __cusparseCcsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsr2gebsr_bufferSize')
 
         global __cusparseZcsr2gebsr_bufferSize
-        __cusparseZcsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseZcsr2gebsr_bufferSize')
+        __cusparseZcsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsr2gebsr_bufferSize')
 
         global __cusparseScsr2gebsr_bufferSizeExt
-        __cusparseScsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseScsr2gebsr_bufferSizeExt')
+        __cusparseScsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsr2gebsr_bufferSizeExt')
 
         global __cusparseDcsr2gebsr_bufferSizeExt
-        __cusparseDcsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseDcsr2gebsr_bufferSizeExt')
+        __cusparseDcsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsr2gebsr_bufferSizeExt')
 
         global __cusparseCcsr2gebsr_bufferSizeExt
-        __cusparseCcsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseCcsr2gebsr_bufferSizeExt')
+        __cusparseCcsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsr2gebsr_bufferSizeExt')
 
         global __cusparseZcsr2gebsr_bufferSizeExt
-        __cusparseZcsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseZcsr2gebsr_bufferSizeExt')
+        __cusparseZcsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsr2gebsr_bufferSizeExt')
 
         global __cusparseXcsr2gebsrNnz
-        __cusparseXcsr2gebsrNnz = GetProcAddress(handle, 'cusparseXcsr2gebsrNnz')
+        __cusparseXcsr2gebsrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsr2gebsrNnz')
 
         global __cusparseScsr2gebsr
-        __cusparseScsr2gebsr = GetProcAddress(handle, 'cusparseScsr2gebsr')
+        __cusparseScsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsr2gebsr')
 
         global __cusparseDcsr2gebsr
-        __cusparseDcsr2gebsr = GetProcAddress(handle, 'cusparseDcsr2gebsr')
+        __cusparseDcsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsr2gebsr')
 
         global __cusparseCcsr2gebsr
-        __cusparseCcsr2gebsr = GetProcAddress(handle, 'cusparseCcsr2gebsr')
+        __cusparseCcsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsr2gebsr')
 
         global __cusparseZcsr2gebsr
-        __cusparseZcsr2gebsr = GetProcAddress(handle, 'cusparseZcsr2gebsr')
+        __cusparseZcsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsr2gebsr')
 
         global __cusparseSgebsr2gebsr_bufferSize
-        __cusparseSgebsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseSgebsr2gebsr_bufferSize')
+        __cusparseSgebsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2gebsr_bufferSize')
 
         global __cusparseDgebsr2gebsr_bufferSize
-        __cusparseDgebsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseDgebsr2gebsr_bufferSize')
+        __cusparseDgebsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2gebsr_bufferSize')
 
         global __cusparseCgebsr2gebsr_bufferSize
-        __cusparseCgebsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseCgebsr2gebsr_bufferSize')
+        __cusparseCgebsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2gebsr_bufferSize')
 
         global __cusparseZgebsr2gebsr_bufferSize
-        __cusparseZgebsr2gebsr_bufferSize = GetProcAddress(handle, 'cusparseZgebsr2gebsr_bufferSize')
+        __cusparseZgebsr2gebsr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2gebsr_bufferSize')
 
         global __cusparseSgebsr2gebsr_bufferSizeExt
-        __cusparseSgebsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseSgebsr2gebsr_bufferSizeExt')
+        __cusparseSgebsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2gebsr_bufferSizeExt')
 
         global __cusparseDgebsr2gebsr_bufferSizeExt
-        __cusparseDgebsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseDgebsr2gebsr_bufferSizeExt')
+        __cusparseDgebsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2gebsr_bufferSizeExt')
 
         global __cusparseCgebsr2gebsr_bufferSizeExt
-        __cusparseCgebsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseCgebsr2gebsr_bufferSizeExt')
+        __cusparseCgebsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2gebsr_bufferSizeExt')
 
         global __cusparseZgebsr2gebsr_bufferSizeExt
-        __cusparseZgebsr2gebsr_bufferSizeExt = GetProcAddress(handle, 'cusparseZgebsr2gebsr_bufferSizeExt')
+        __cusparseZgebsr2gebsr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2gebsr_bufferSizeExt')
 
         global __cusparseXgebsr2gebsrNnz
-        __cusparseXgebsr2gebsrNnz = GetProcAddress(handle, 'cusparseXgebsr2gebsrNnz')
+        __cusparseXgebsr2gebsrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXgebsr2gebsrNnz')
 
         global __cusparseSgebsr2gebsr
-        __cusparseSgebsr2gebsr = GetProcAddress(handle, 'cusparseSgebsr2gebsr')
+        __cusparseSgebsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSgebsr2gebsr')
 
         global __cusparseDgebsr2gebsr
-        __cusparseDgebsr2gebsr = GetProcAddress(handle, 'cusparseDgebsr2gebsr')
+        __cusparseDgebsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDgebsr2gebsr')
 
         global __cusparseCgebsr2gebsr
-        __cusparseCgebsr2gebsr = GetProcAddress(handle, 'cusparseCgebsr2gebsr')
+        __cusparseCgebsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCgebsr2gebsr')
 
         global __cusparseZgebsr2gebsr
-        __cusparseZgebsr2gebsr = GetProcAddress(handle, 'cusparseZgebsr2gebsr')
+        __cusparseZgebsr2gebsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZgebsr2gebsr')
 
         global __cusparseCreateIdentityPermutation
-        __cusparseCreateIdentityPermutation = GetProcAddress(handle, 'cusparseCreateIdentityPermutation')
+        __cusparseCreateIdentityPermutation = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateIdentityPermutation')
 
         global __cusparseXcoosort_bufferSizeExt
-        __cusparseXcoosort_bufferSizeExt = GetProcAddress(handle, 'cusparseXcoosort_bufferSizeExt')
+        __cusparseXcoosort_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcoosort_bufferSizeExt')
 
         global __cusparseXcoosortByRow
-        __cusparseXcoosortByRow = GetProcAddress(handle, 'cusparseXcoosortByRow')
+        __cusparseXcoosortByRow = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcoosortByRow')
 
         global __cusparseXcoosortByColumn
-        __cusparseXcoosortByColumn = GetProcAddress(handle, 'cusparseXcoosortByColumn')
+        __cusparseXcoosortByColumn = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcoosortByColumn')
 
         global __cusparseXcsrsort_bufferSizeExt
-        __cusparseXcsrsort_bufferSizeExt = GetProcAddress(handle, 'cusparseXcsrsort_bufferSizeExt')
+        __cusparseXcsrsort_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsrsort_bufferSizeExt')
 
         global __cusparseXcsrsort
-        __cusparseXcsrsort = GetProcAddress(handle, 'cusparseXcsrsort')
+        __cusparseXcsrsort = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcsrsort')
 
         global __cusparseXcscsort_bufferSizeExt
-        __cusparseXcscsort_bufferSizeExt = GetProcAddress(handle, 'cusparseXcscsort_bufferSizeExt')
+        __cusparseXcscsort_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcscsort_bufferSizeExt')
 
         global __cusparseXcscsort
-        __cusparseXcscsort = GetProcAddress(handle, 'cusparseXcscsort')
+        __cusparseXcscsort = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseXcscsort')
 
         global __cusparseScsru2csr_bufferSizeExt
-        __cusparseScsru2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseScsru2csr_bufferSizeExt')
+        __cusparseScsru2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsru2csr_bufferSizeExt')
 
         global __cusparseDcsru2csr_bufferSizeExt
-        __cusparseDcsru2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseDcsru2csr_bufferSizeExt')
+        __cusparseDcsru2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsru2csr_bufferSizeExt')
 
         global __cusparseCcsru2csr_bufferSizeExt
-        __cusparseCcsru2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseCcsru2csr_bufferSizeExt')
+        __cusparseCcsru2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsru2csr_bufferSizeExt')
 
         global __cusparseZcsru2csr_bufferSizeExt
-        __cusparseZcsru2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseZcsru2csr_bufferSizeExt')
+        __cusparseZcsru2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsru2csr_bufferSizeExt')
 
         global __cusparseScsru2csr
-        __cusparseScsru2csr = GetProcAddress(handle, 'cusparseScsru2csr')
+        __cusparseScsru2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsru2csr')
 
         global __cusparseDcsru2csr
-        __cusparseDcsru2csr = GetProcAddress(handle, 'cusparseDcsru2csr')
+        __cusparseDcsru2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsru2csr')
 
         global __cusparseCcsru2csr
-        __cusparseCcsru2csr = GetProcAddress(handle, 'cusparseCcsru2csr')
+        __cusparseCcsru2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsru2csr')
 
         global __cusparseZcsru2csr
-        __cusparseZcsru2csr = GetProcAddress(handle, 'cusparseZcsru2csr')
+        __cusparseZcsru2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsru2csr')
 
         global __cusparseScsr2csru
-        __cusparseScsr2csru = GetProcAddress(handle, 'cusparseScsr2csru')
+        __cusparseScsr2csru = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScsr2csru')
 
         global __cusparseDcsr2csru
-        __cusparseDcsr2csru = GetProcAddress(handle, 'cusparseDcsr2csru')
+        __cusparseDcsr2csru = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDcsr2csru')
 
         global __cusparseCcsr2csru
-        __cusparseCcsr2csru = GetProcAddress(handle, 'cusparseCcsr2csru')
+        __cusparseCcsr2csru = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCcsr2csru')
 
         global __cusparseZcsr2csru
-        __cusparseZcsr2csru = GetProcAddress(handle, 'cusparseZcsr2csru')
+        __cusparseZcsr2csru = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseZcsr2csru')
 
         global __cusparseSpruneDense2csr_bufferSizeExt
-        __cusparseSpruneDense2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseSpruneDense2csr_bufferSizeExt')
+        __cusparseSpruneDense2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneDense2csr_bufferSizeExt')
 
         global __cusparseDpruneDense2csr_bufferSizeExt
-        __cusparseDpruneDense2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseDpruneDense2csr_bufferSizeExt')
+        __cusparseDpruneDense2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneDense2csr_bufferSizeExt')
 
         global __cusparseSpruneDense2csrNnz
-        __cusparseSpruneDense2csrNnz = GetProcAddress(handle, 'cusparseSpruneDense2csrNnz')
+        __cusparseSpruneDense2csrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneDense2csrNnz')
 
         global __cusparseDpruneDense2csrNnz
-        __cusparseDpruneDense2csrNnz = GetProcAddress(handle, 'cusparseDpruneDense2csrNnz')
+        __cusparseDpruneDense2csrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneDense2csrNnz')
 
         global __cusparseSpruneDense2csr
-        __cusparseSpruneDense2csr = GetProcAddress(handle, 'cusparseSpruneDense2csr')
+        __cusparseSpruneDense2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneDense2csr')
 
         global __cusparseDpruneDense2csr
-        __cusparseDpruneDense2csr = GetProcAddress(handle, 'cusparseDpruneDense2csr')
+        __cusparseDpruneDense2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneDense2csr')
 
         global __cusparseSpruneCsr2csr_bufferSizeExt
-        __cusparseSpruneCsr2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseSpruneCsr2csr_bufferSizeExt')
+        __cusparseSpruneCsr2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneCsr2csr_bufferSizeExt')
 
         global __cusparseDpruneCsr2csr_bufferSizeExt
-        __cusparseDpruneCsr2csr_bufferSizeExt = GetProcAddress(handle, 'cusparseDpruneCsr2csr_bufferSizeExt')
+        __cusparseDpruneCsr2csr_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneCsr2csr_bufferSizeExt')
 
         global __cusparseSpruneCsr2csrNnz
-        __cusparseSpruneCsr2csrNnz = GetProcAddress(handle, 'cusparseSpruneCsr2csrNnz')
+        __cusparseSpruneCsr2csrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneCsr2csrNnz')
 
         global __cusparseDpruneCsr2csrNnz
-        __cusparseDpruneCsr2csrNnz = GetProcAddress(handle, 'cusparseDpruneCsr2csrNnz')
+        __cusparseDpruneCsr2csrNnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneCsr2csrNnz')
 
         global __cusparseSpruneCsr2csr
-        __cusparseSpruneCsr2csr = GetProcAddress(handle, 'cusparseSpruneCsr2csr')
+        __cusparseSpruneCsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneCsr2csr')
 
         global __cusparseDpruneCsr2csr
-        __cusparseDpruneCsr2csr = GetProcAddress(handle, 'cusparseDpruneCsr2csr')
+        __cusparseDpruneCsr2csr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneCsr2csr')
 
         global __cusparseSpruneDense2csrByPercentage_bufferSizeExt
-        __cusparseSpruneDense2csrByPercentage_bufferSizeExt = GetProcAddress(handle, 'cusparseSpruneDense2csrByPercentage_bufferSizeExt')
+        __cusparseSpruneDense2csrByPercentage_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneDense2csrByPercentage_bufferSizeExt')
 
         global __cusparseDpruneDense2csrByPercentage_bufferSizeExt
-        __cusparseDpruneDense2csrByPercentage_bufferSizeExt = GetProcAddress(handle, 'cusparseDpruneDense2csrByPercentage_bufferSizeExt')
+        __cusparseDpruneDense2csrByPercentage_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneDense2csrByPercentage_bufferSizeExt')
 
         global __cusparseSpruneDense2csrNnzByPercentage
-        __cusparseSpruneDense2csrNnzByPercentage = GetProcAddress(handle, 'cusparseSpruneDense2csrNnzByPercentage')
+        __cusparseSpruneDense2csrNnzByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneDense2csrNnzByPercentage')
 
         global __cusparseDpruneDense2csrNnzByPercentage
-        __cusparseDpruneDense2csrNnzByPercentage = GetProcAddress(handle, 'cusparseDpruneDense2csrNnzByPercentage')
+        __cusparseDpruneDense2csrNnzByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneDense2csrNnzByPercentage')
 
         global __cusparseSpruneDense2csrByPercentage
-        __cusparseSpruneDense2csrByPercentage = GetProcAddress(handle, 'cusparseSpruneDense2csrByPercentage')
+        __cusparseSpruneDense2csrByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneDense2csrByPercentage')
 
         global __cusparseDpruneDense2csrByPercentage
-        __cusparseDpruneDense2csrByPercentage = GetProcAddress(handle, 'cusparseDpruneDense2csrByPercentage')
+        __cusparseDpruneDense2csrByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneDense2csrByPercentage')
 
         global __cusparseSpruneCsr2csrByPercentage_bufferSizeExt
-        __cusparseSpruneCsr2csrByPercentage_bufferSizeExt = GetProcAddress(handle, 'cusparseSpruneCsr2csrByPercentage_bufferSizeExt')
+        __cusparseSpruneCsr2csrByPercentage_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneCsr2csrByPercentage_bufferSizeExt')
 
         global __cusparseDpruneCsr2csrByPercentage_bufferSizeExt
-        __cusparseDpruneCsr2csrByPercentage_bufferSizeExt = GetProcAddress(handle, 'cusparseDpruneCsr2csrByPercentage_bufferSizeExt')
+        __cusparseDpruneCsr2csrByPercentage_bufferSizeExt = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneCsr2csrByPercentage_bufferSizeExt')
 
         global __cusparseSpruneCsr2csrNnzByPercentage
-        __cusparseSpruneCsr2csrNnzByPercentage = GetProcAddress(handle, 'cusparseSpruneCsr2csrNnzByPercentage')
+        __cusparseSpruneCsr2csrNnzByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneCsr2csrNnzByPercentage')
 
         global __cusparseDpruneCsr2csrNnzByPercentage
-        __cusparseDpruneCsr2csrNnzByPercentage = GetProcAddress(handle, 'cusparseDpruneCsr2csrNnzByPercentage')
+        __cusparseDpruneCsr2csrNnzByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneCsr2csrNnzByPercentage')
 
         global __cusparseSpruneCsr2csrByPercentage
-        __cusparseSpruneCsr2csrByPercentage = GetProcAddress(handle, 'cusparseSpruneCsr2csrByPercentage')
+        __cusparseSpruneCsr2csrByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpruneCsr2csrByPercentage')
 
         global __cusparseDpruneCsr2csrByPercentage
-        __cusparseDpruneCsr2csrByPercentage = GetProcAddress(handle, 'cusparseDpruneCsr2csrByPercentage')
+        __cusparseDpruneCsr2csrByPercentage = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDpruneCsr2csrByPercentage')
 
         global __cusparseCsr2cscEx2
-        __cusparseCsr2cscEx2 = GetProcAddress(handle, 'cusparseCsr2cscEx2')
+        __cusparseCsr2cscEx2 = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCsr2cscEx2')
 
         global __cusparseCsr2cscEx2_bufferSize
-        __cusparseCsr2cscEx2_bufferSize = GetProcAddress(handle, 'cusparseCsr2cscEx2_bufferSize')
+        __cusparseCsr2cscEx2_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCsr2cscEx2_bufferSize')
 
         global __cusparseCreateSpVec
-        __cusparseCreateSpVec = GetProcAddress(handle, 'cusparseCreateSpVec')
+        __cusparseCreateSpVec = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateSpVec')
 
         global __cusparseCreateConstSpVec
-        __cusparseCreateConstSpVec = GetProcAddress(handle, 'cusparseCreateConstSpVec')
+        __cusparseCreateConstSpVec = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstSpVec')
 
         global __cusparseDestroySpVec
-        __cusparseDestroySpVec = GetProcAddress(handle, 'cusparseDestroySpVec')
+        __cusparseDestroySpVec = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroySpVec')
 
         global __cusparseSpVecGet
-        __cusparseSpVecGet = GetProcAddress(handle, 'cusparseSpVecGet')
+        __cusparseSpVecGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpVecGet')
 
         global __cusparseConstSpVecGet
-        __cusparseConstSpVecGet = GetProcAddress(handle, 'cusparseConstSpVecGet')
+        __cusparseConstSpVecGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstSpVecGet')
 
         global __cusparseSpVecGetIndexBase
-        __cusparseSpVecGetIndexBase = GetProcAddress(handle, 'cusparseSpVecGetIndexBase')
+        __cusparseSpVecGetIndexBase = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpVecGetIndexBase')
 
         global __cusparseSpVecGetValues
-        __cusparseSpVecGetValues = GetProcAddress(handle, 'cusparseSpVecGetValues')
+        __cusparseSpVecGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpVecGetValues')
 
         global __cusparseConstSpVecGetValues
-        __cusparseConstSpVecGetValues = GetProcAddress(handle, 'cusparseConstSpVecGetValues')
+        __cusparseConstSpVecGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstSpVecGetValues')
 
         global __cusparseSpVecSetValues
-        __cusparseSpVecSetValues = GetProcAddress(handle, 'cusparseSpVecSetValues')
+        __cusparseSpVecSetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpVecSetValues')
 
         global __cusparseCreateDnVec
-        __cusparseCreateDnVec = GetProcAddress(handle, 'cusparseCreateDnVec')
+        __cusparseCreateDnVec = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateDnVec')
 
         global __cusparseCreateConstDnVec
-        __cusparseCreateConstDnVec = GetProcAddress(handle, 'cusparseCreateConstDnVec')
+        __cusparseCreateConstDnVec = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstDnVec')
 
         global __cusparseDestroyDnVec
-        __cusparseDestroyDnVec = GetProcAddress(handle, 'cusparseDestroyDnVec')
+        __cusparseDestroyDnVec = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyDnVec')
 
         global __cusparseDnVecGet
-        __cusparseDnVecGet = GetProcAddress(handle, 'cusparseDnVecGet')
+        __cusparseDnVecGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnVecGet')
 
         global __cusparseConstDnVecGet
-        __cusparseConstDnVecGet = GetProcAddress(handle, 'cusparseConstDnVecGet')
+        __cusparseConstDnVecGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstDnVecGet')
 
         global __cusparseDnVecGetValues
-        __cusparseDnVecGetValues = GetProcAddress(handle, 'cusparseDnVecGetValues')
+        __cusparseDnVecGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnVecGetValues')
 
         global __cusparseConstDnVecGetValues
-        __cusparseConstDnVecGetValues = GetProcAddress(handle, 'cusparseConstDnVecGetValues')
+        __cusparseConstDnVecGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstDnVecGetValues')
 
         global __cusparseDnVecSetValues
-        __cusparseDnVecSetValues = GetProcAddress(handle, 'cusparseDnVecSetValues')
+        __cusparseDnVecSetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnVecSetValues')
 
         global __cusparseDestroySpMat
-        __cusparseDestroySpMat = GetProcAddress(handle, 'cusparseDestroySpMat')
+        __cusparseDestroySpMat = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroySpMat')
 
         global __cusparseSpMatGetFormat
-        __cusparseSpMatGetFormat = GetProcAddress(handle, 'cusparseSpMatGetFormat')
+        __cusparseSpMatGetFormat = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetFormat')
 
         global __cusparseSpMatGetIndexBase
-        __cusparseSpMatGetIndexBase = GetProcAddress(handle, 'cusparseSpMatGetIndexBase')
+        __cusparseSpMatGetIndexBase = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetIndexBase')
 
         global __cusparseSpMatGetValues
-        __cusparseSpMatGetValues = GetProcAddress(handle, 'cusparseSpMatGetValues')
+        __cusparseSpMatGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetValues')
 
         global __cusparseConstSpMatGetValues
-        __cusparseConstSpMatGetValues = GetProcAddress(handle, 'cusparseConstSpMatGetValues')
+        __cusparseConstSpMatGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstSpMatGetValues')
 
         global __cusparseSpMatSetValues
-        __cusparseSpMatSetValues = GetProcAddress(handle, 'cusparseSpMatSetValues')
+        __cusparseSpMatSetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatSetValues')
 
         global __cusparseSpMatGetSize
-        __cusparseSpMatGetSize = GetProcAddress(handle, 'cusparseSpMatGetSize')
+        __cusparseSpMatGetSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetSize')
 
         global __cusparseSpMatGetStridedBatch
-        __cusparseSpMatGetStridedBatch = GetProcAddress(handle, 'cusparseSpMatGetStridedBatch')
+        __cusparseSpMatGetStridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetStridedBatch')
 
         global __cusparseCooSetStridedBatch
-        __cusparseCooSetStridedBatch = GetProcAddress(handle, 'cusparseCooSetStridedBatch')
+        __cusparseCooSetStridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCooSetStridedBatch')
 
         global __cusparseCsrSetStridedBatch
-        __cusparseCsrSetStridedBatch = GetProcAddress(handle, 'cusparseCsrSetStridedBatch')
+        __cusparseCsrSetStridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCsrSetStridedBatch')
 
         global __cusparseSpMatGetAttribute
-        __cusparseSpMatGetAttribute = GetProcAddress(handle, 'cusparseSpMatGetAttribute')
+        __cusparseSpMatGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetAttribute')
 
         global __cusparseSpMatSetAttribute
-        __cusparseSpMatSetAttribute = GetProcAddress(handle, 'cusparseSpMatSetAttribute')
+        __cusparseSpMatSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatSetAttribute')
 
         global __cusparseCreateCsr
-        __cusparseCreateCsr = GetProcAddress(handle, 'cusparseCreateCsr')
+        __cusparseCreateCsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateCsr')
 
         global __cusparseCreateConstCsr
-        __cusparseCreateConstCsr = GetProcAddress(handle, 'cusparseCreateConstCsr')
+        __cusparseCreateConstCsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstCsr')
 
         global __cusparseCreateCsc
-        __cusparseCreateCsc = GetProcAddress(handle, 'cusparseCreateCsc')
+        __cusparseCreateCsc = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateCsc')
 
         global __cusparseCreateConstCsc
-        __cusparseCreateConstCsc = GetProcAddress(handle, 'cusparseCreateConstCsc')
+        __cusparseCreateConstCsc = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstCsc')
 
         global __cusparseCsrGet
-        __cusparseCsrGet = GetProcAddress(handle, 'cusparseCsrGet')
+        __cusparseCsrGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCsrGet')
 
         global __cusparseConstCsrGet
-        __cusparseConstCsrGet = GetProcAddress(handle, 'cusparseConstCsrGet')
+        __cusparseConstCsrGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstCsrGet')
 
         global __cusparseCscGet
-        __cusparseCscGet = GetProcAddress(handle, 'cusparseCscGet')
+        __cusparseCscGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCscGet')
 
         global __cusparseConstCscGet
-        __cusparseConstCscGet = GetProcAddress(handle, 'cusparseConstCscGet')
+        __cusparseConstCscGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstCscGet')
 
         global __cusparseCsrSetPointers
-        __cusparseCsrSetPointers = GetProcAddress(handle, 'cusparseCsrSetPointers')
+        __cusparseCsrSetPointers = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCsrSetPointers')
 
         global __cusparseCscSetPointers
-        __cusparseCscSetPointers = GetProcAddress(handle, 'cusparseCscSetPointers')
+        __cusparseCscSetPointers = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCscSetPointers')
 
         global __cusparseCreateCoo
-        __cusparseCreateCoo = GetProcAddress(handle, 'cusparseCreateCoo')
+        __cusparseCreateCoo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateCoo')
 
         global __cusparseCreateConstCoo
-        __cusparseCreateConstCoo = GetProcAddress(handle, 'cusparseCreateConstCoo')
+        __cusparseCreateConstCoo = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstCoo')
 
         global __cusparseCooGet
-        __cusparseCooGet = GetProcAddress(handle, 'cusparseCooGet')
+        __cusparseCooGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCooGet')
 
         global __cusparseConstCooGet
-        __cusparseConstCooGet = GetProcAddress(handle, 'cusparseConstCooGet')
+        __cusparseConstCooGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstCooGet')
 
         global __cusparseCooSetPointers
-        __cusparseCooSetPointers = GetProcAddress(handle, 'cusparseCooSetPointers')
+        __cusparseCooSetPointers = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCooSetPointers')
 
         global __cusparseCreateBlockedEll
-        __cusparseCreateBlockedEll = GetProcAddress(handle, 'cusparseCreateBlockedEll')
+        __cusparseCreateBlockedEll = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateBlockedEll')
 
         global __cusparseCreateConstBlockedEll
-        __cusparseCreateConstBlockedEll = GetProcAddress(handle, 'cusparseCreateConstBlockedEll')
+        __cusparseCreateConstBlockedEll = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstBlockedEll')
 
         global __cusparseBlockedEllGet
-        __cusparseBlockedEllGet = GetProcAddress(handle, 'cusparseBlockedEllGet')
+        __cusparseBlockedEllGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseBlockedEllGet')
 
         global __cusparseConstBlockedEllGet
-        __cusparseConstBlockedEllGet = GetProcAddress(handle, 'cusparseConstBlockedEllGet')
+        __cusparseConstBlockedEllGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstBlockedEllGet')
 
         global __cusparseCreateDnMat
-        __cusparseCreateDnMat = GetProcAddress(handle, 'cusparseCreateDnMat')
+        __cusparseCreateDnMat = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateDnMat')
 
         global __cusparseCreateConstDnMat
-        __cusparseCreateConstDnMat = GetProcAddress(handle, 'cusparseCreateConstDnMat')
+        __cusparseCreateConstDnMat = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstDnMat')
 
         global __cusparseDestroyDnMat
-        __cusparseDestroyDnMat = GetProcAddress(handle, 'cusparseDestroyDnMat')
+        __cusparseDestroyDnMat = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDestroyDnMat')
 
         global __cusparseDnMatGet
-        __cusparseDnMatGet = GetProcAddress(handle, 'cusparseDnMatGet')
+        __cusparseDnMatGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnMatGet')
 
         global __cusparseConstDnMatGet
-        __cusparseConstDnMatGet = GetProcAddress(handle, 'cusparseConstDnMatGet')
+        __cusparseConstDnMatGet = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstDnMatGet')
 
         global __cusparseDnMatGetValues
-        __cusparseDnMatGetValues = GetProcAddress(handle, 'cusparseDnMatGetValues')
+        __cusparseDnMatGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnMatGetValues')
 
         global __cusparseConstDnMatGetValues
-        __cusparseConstDnMatGetValues = GetProcAddress(handle, 'cusparseConstDnMatGetValues')
+        __cusparseConstDnMatGetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseConstDnMatGetValues')
 
         global __cusparseDnMatSetValues
-        __cusparseDnMatSetValues = GetProcAddress(handle, 'cusparseDnMatSetValues')
+        __cusparseDnMatSetValues = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnMatSetValues')
 
         global __cusparseDnMatSetStridedBatch
-        __cusparseDnMatSetStridedBatch = GetProcAddress(handle, 'cusparseDnMatSetStridedBatch')
+        __cusparseDnMatSetStridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnMatSetStridedBatch')
 
         global __cusparseDnMatGetStridedBatch
-        __cusparseDnMatGetStridedBatch = GetProcAddress(handle, 'cusparseDnMatGetStridedBatch')
+        __cusparseDnMatGetStridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDnMatGetStridedBatch')
 
         global __cusparseAxpby
-        __cusparseAxpby = GetProcAddress(handle, 'cusparseAxpby')
+        __cusparseAxpby = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseAxpby')
 
         global __cusparseGather
-        __cusparseGather = GetProcAddress(handle, 'cusparseGather')
+        __cusparseGather = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseGather')
 
         global __cusparseScatter
-        __cusparseScatter = GetProcAddress(handle, 'cusparseScatter')
+        __cusparseScatter = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseScatter')
 
         global __cusparseRot
-        __cusparseRot = GetProcAddress(handle, 'cusparseRot')
+        __cusparseRot = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseRot')
 
         global __cusparseSpVV_bufferSize
-        __cusparseSpVV_bufferSize = GetProcAddress(handle, 'cusparseSpVV_bufferSize')
+        __cusparseSpVV_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpVV_bufferSize')
 
         global __cusparseSpVV
-        __cusparseSpVV = GetProcAddress(handle, 'cusparseSpVV')
+        __cusparseSpVV = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpVV')
 
         global __cusparseSparseToDense_bufferSize
-        __cusparseSparseToDense_bufferSize = GetProcAddress(handle, 'cusparseSparseToDense_bufferSize')
+        __cusparseSparseToDense_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSparseToDense_bufferSize')
 
         global __cusparseSparseToDense
-        __cusparseSparseToDense = GetProcAddress(handle, 'cusparseSparseToDense')
+        __cusparseSparseToDense = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSparseToDense')
 
         global __cusparseDenseToSparse_bufferSize
-        __cusparseDenseToSparse_bufferSize = GetProcAddress(handle, 'cusparseDenseToSparse_bufferSize')
+        __cusparseDenseToSparse_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDenseToSparse_bufferSize')
 
         global __cusparseDenseToSparse_analysis
-        __cusparseDenseToSparse_analysis = GetProcAddress(handle, 'cusparseDenseToSparse_analysis')
+        __cusparseDenseToSparse_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDenseToSparse_analysis')
 
         global __cusparseDenseToSparse_convert
-        __cusparseDenseToSparse_convert = GetProcAddress(handle, 'cusparseDenseToSparse_convert')
+        __cusparseDenseToSparse_convert = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseDenseToSparse_convert')
 
         global __cusparseSpMV
-        __cusparseSpMV = GetProcAddress(handle, 'cusparseSpMV')
+        __cusparseSpMV = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMV')
 
         global __cusparseSpMV_bufferSize
-        __cusparseSpMV_bufferSize = GetProcAddress(handle, 'cusparseSpMV_bufferSize')
+        __cusparseSpMV_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMV_bufferSize')
 
         global __cusparseSpSV_createDescr
-        __cusparseSpSV_createDescr = GetProcAddress(handle, 'cusparseSpSV_createDescr')
+        __cusparseSpSV_createDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSV_createDescr')
 
         global __cusparseSpSV_destroyDescr
-        __cusparseSpSV_destroyDescr = GetProcAddress(handle, 'cusparseSpSV_destroyDescr')
+        __cusparseSpSV_destroyDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSV_destroyDescr')
 
         global __cusparseSpSV_bufferSize
-        __cusparseSpSV_bufferSize = GetProcAddress(handle, 'cusparseSpSV_bufferSize')
+        __cusparseSpSV_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSV_bufferSize')
 
         global __cusparseSpSV_analysis
-        __cusparseSpSV_analysis = GetProcAddress(handle, 'cusparseSpSV_analysis')
+        __cusparseSpSV_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSV_analysis')
 
         global __cusparseSpSV_solve
-        __cusparseSpSV_solve = GetProcAddress(handle, 'cusparseSpSV_solve')
+        __cusparseSpSV_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSV_solve')
 
         global __cusparseSpSM_createDescr
-        __cusparseSpSM_createDescr = GetProcAddress(handle, 'cusparseSpSM_createDescr')
+        __cusparseSpSM_createDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSM_createDescr')
 
         global __cusparseSpSM_destroyDescr
-        __cusparseSpSM_destroyDescr = GetProcAddress(handle, 'cusparseSpSM_destroyDescr')
+        __cusparseSpSM_destroyDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSM_destroyDescr')
 
         global __cusparseSpSM_bufferSize
-        __cusparseSpSM_bufferSize = GetProcAddress(handle, 'cusparseSpSM_bufferSize')
+        __cusparseSpSM_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSM_bufferSize')
 
         global __cusparseSpSM_analysis
-        __cusparseSpSM_analysis = GetProcAddress(handle, 'cusparseSpSM_analysis')
+        __cusparseSpSM_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSM_analysis')
 
         global __cusparseSpSM_solve
-        __cusparseSpSM_solve = GetProcAddress(handle, 'cusparseSpSM_solve')
+        __cusparseSpSM_solve = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSM_solve')
 
         global __cusparseSpMM_bufferSize
-        __cusparseSpMM_bufferSize = GetProcAddress(handle, 'cusparseSpMM_bufferSize')
+        __cusparseSpMM_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMM_bufferSize')
 
         global __cusparseSpMM_preprocess
-        __cusparseSpMM_preprocess = GetProcAddress(handle, 'cusparseSpMM_preprocess')
+        __cusparseSpMM_preprocess = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMM_preprocess')
 
         global __cusparseSpMM
-        __cusparseSpMM = GetProcAddress(handle, 'cusparseSpMM')
+        __cusparseSpMM = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMM')
 
         global __cusparseSpGEMM_createDescr
-        __cusparseSpGEMM_createDescr = GetProcAddress(handle, 'cusparseSpGEMM_createDescr')
+        __cusparseSpGEMM_createDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_createDescr')
 
         global __cusparseSpGEMM_destroyDescr
-        __cusparseSpGEMM_destroyDescr = GetProcAddress(handle, 'cusparseSpGEMM_destroyDescr')
+        __cusparseSpGEMM_destroyDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_destroyDescr')
 
         global __cusparseSpGEMM_workEstimation
-        __cusparseSpGEMM_workEstimation = GetProcAddress(handle, 'cusparseSpGEMM_workEstimation')
+        __cusparseSpGEMM_workEstimation = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_workEstimation')
 
         global __cusparseSpGEMM_getNumProducts
-        __cusparseSpGEMM_getNumProducts = GetProcAddress(handle, 'cusparseSpGEMM_getNumProducts')
+        __cusparseSpGEMM_getNumProducts = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_getNumProducts')
 
         global __cusparseSpGEMM_estimateMemory
-        __cusparseSpGEMM_estimateMemory = GetProcAddress(handle, 'cusparseSpGEMM_estimateMemory')
+        __cusparseSpGEMM_estimateMemory = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_estimateMemory')
 
         global __cusparseSpGEMM_compute
-        __cusparseSpGEMM_compute = GetProcAddress(handle, 'cusparseSpGEMM_compute')
+        __cusparseSpGEMM_compute = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_compute')
 
         global __cusparseSpGEMM_copy
-        __cusparseSpGEMM_copy = GetProcAddress(handle, 'cusparseSpGEMM_copy')
+        __cusparseSpGEMM_copy = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMM_copy')
 
         global __cusparseSpGEMMreuse_workEstimation
-        __cusparseSpGEMMreuse_workEstimation = GetProcAddress(handle, 'cusparseSpGEMMreuse_workEstimation')
+        __cusparseSpGEMMreuse_workEstimation = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMMreuse_workEstimation')
 
         global __cusparseSpGEMMreuse_nnz
-        __cusparseSpGEMMreuse_nnz = GetProcAddress(handle, 'cusparseSpGEMMreuse_nnz')
+        __cusparseSpGEMMreuse_nnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMMreuse_nnz')
 
         global __cusparseSpGEMMreuse_copy
-        __cusparseSpGEMMreuse_copy = GetProcAddress(handle, 'cusparseSpGEMMreuse_copy')
+        __cusparseSpGEMMreuse_copy = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMMreuse_copy')
 
         global __cusparseSpGEMMreuse_compute
-        __cusparseSpGEMMreuse_compute = GetProcAddress(handle, 'cusparseSpGEMMreuse_compute')
+        __cusparseSpGEMMreuse_compute = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEMMreuse_compute')
 
         global __cusparseSDDMM_bufferSize
-        __cusparseSDDMM_bufferSize = GetProcAddress(handle, 'cusparseSDDMM_bufferSize')
+        __cusparseSDDMM_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSDDMM_bufferSize')
 
         global __cusparseSDDMM_preprocess
-        __cusparseSDDMM_preprocess = GetProcAddress(handle, 'cusparseSDDMM_preprocess')
+        __cusparseSDDMM_preprocess = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSDDMM_preprocess')
 
         global __cusparseSDDMM
-        __cusparseSDDMM = GetProcAddress(handle, 'cusparseSDDMM')
+        __cusparseSDDMM = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSDDMM')
 
         global __cusparseSpMMOp_createPlan
-        __cusparseSpMMOp_createPlan = GetProcAddress(handle, 'cusparseSpMMOp_createPlan')
+        __cusparseSpMMOp_createPlan = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMMOp_createPlan')
 
         global __cusparseSpMMOp
-        __cusparseSpMMOp = GetProcAddress(handle, 'cusparseSpMMOp')
+        __cusparseSpMMOp = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMMOp')
 
         global __cusparseSpMMOp_destroyPlan
-        __cusparseSpMMOp_destroyPlan = GetProcAddress(handle, 'cusparseSpMMOp_destroyPlan')
+        __cusparseSpMMOp_destroyPlan = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMMOp_destroyPlan')
 
         global __cusparseBsrSetStridedBatch
-        __cusparseBsrSetStridedBatch = GetProcAddress(handle, 'cusparseBsrSetStridedBatch')
+        __cusparseBsrSetStridedBatch = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseBsrSetStridedBatch')
 
         global __cusparseCreateBsr
-        __cusparseCreateBsr = GetProcAddress(handle, 'cusparseCreateBsr')
+        __cusparseCreateBsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateBsr')
 
         global __cusparseCreateConstBsr
-        __cusparseCreateConstBsr = GetProcAddress(handle, 'cusparseCreateConstBsr')
+        __cusparseCreateConstBsr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstBsr')
 
         global __cusparseCreateSlicedEll
-        __cusparseCreateSlicedEll = GetProcAddress(handle, 'cusparseCreateSlicedEll')
+        __cusparseCreateSlicedEll = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateSlicedEll')
 
         global __cusparseCreateConstSlicedEll
-        __cusparseCreateConstSlicedEll = GetProcAddress(handle, 'cusparseCreateConstSlicedEll')
+        __cusparseCreateConstSlicedEll = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseCreateConstSlicedEll')
 
         global __cusparseSpSV_updateMatrix
-        __cusparseSpSV_updateMatrix = GetProcAddress(handle, 'cusparseSpSV_updateMatrix')
+        __cusparseSpSV_updateMatrix = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSV_updateMatrix')
 
         global __cusparseSpMV_preprocess
-        __cusparseSpMV_preprocess = GetProcAddress(handle, 'cusparseSpMV_preprocess')
+        __cusparseSpMV_preprocess = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMV_preprocess')
 
         global __cusparseSpSM_updateMatrix
-        __cusparseSpSM_updateMatrix = GetProcAddress(handle, 'cusparseSpSM_updateMatrix')
+        __cusparseSpSM_updateMatrix = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpSM_updateMatrix')
 
         global __cusparseSpMVOp_createDescr
-        __cusparseSpMVOp_createDescr = GetProcAddress(handle, 'cusparseSpMVOp_createDescr')
+        __cusparseSpMVOp_createDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp_createDescr')
 
         global __cusparseSpMVOp_destroyDescr
-        __cusparseSpMVOp_destroyDescr = GetProcAddress(handle, 'cusparseSpMVOp_destroyDescr')
+        __cusparseSpMVOp_destroyDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp_destroyDescr')
 
         global __cusparseSpMVOp_createPlan
-        __cusparseSpMVOp_createPlan = GetProcAddress(handle, 'cusparseSpMVOp_createPlan')
+        __cusparseSpMVOp_createPlan = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp_createPlan')
 
         global __cusparseSpMVOp_destroyPlan
-        __cusparseSpMVOp_destroyPlan = GetProcAddress(handle, 'cusparseSpMVOp_destroyPlan')
+        __cusparseSpMVOp_destroyPlan = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp_destroyPlan')
 
         global __cusparseSpMVOp_setGlobalUserData
-        __cusparseSpMVOp_setGlobalUserData = GetProcAddress(handle, 'cusparseSpMVOp_setGlobalUserData')
+        __cusparseSpMVOp_setGlobalUserData = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp_setGlobalUserData')
 
         global __cusparseSpMVOp
-        __cusparseSpMVOp = GetProcAddress(handle, 'cusparseSpMVOp')
+        __cusparseSpMVOp = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp')
 
         global __cusparseSpMVOp_bufferSize
-        __cusparseSpMVOp_bufferSize = GetProcAddress(handle, 'cusparseSpMVOp_bufferSize')
+        __cusparseSpMVOp_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVOp_bufferSize')
 
-        __py_cusparse_init = True
+        global __cusparseSpMV_createDescr
+        __cusparseSpMV_createDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMV_createDescr')
+
+        global __cusparseSpMV_destroyDescr
+        __cusparseSpMV_destroyDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMV_destroyDescr')
+
+        global __cusparseSpMVDescrSetParam
+        __cusparseSpMVDescrSetParam = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVDescrSetParam')
+
+        global __cusparseSpMVDescrGetParam
+        __cusparseSpMVDescrGetParam = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVDescrGetParam')
+
+        global __cusparseSpMVGeneric
+        __cusparseSpMVGeneric = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVGeneric')
+
+        global __cusparseSpMVGeneric_bufferSize
+        __cusparseSpMVGeneric_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVGeneric_bufferSize')
+
+        global __cusparseSpMVGeneric_preprocess
+        __cusparseSpMVGeneric_preprocess = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMVGeneric_preprocess')
+
+        global __cusparseSpMatGetSizes
+        __cusparseSpMatGetSizes = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetSizes')
+
+        global __cusparseSpMatSetPointers
+        __cusparseSpMatSetPointers = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatSetPointers')
+
+        global __cusparseSpMatGetPointers
+        __cusparseSpMatGetPointers = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatGetPointers')
+
+        global __cusparseSpMatConvertDescrCreate
+        __cusparseSpMatConvertDescrCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatConvertDescrCreate')
+
+        global __cusparseSpMatConvertDescrDestroy
+        __cusparseSpMatConvertDescrDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatConvertDescrDestroy')
+
+        global __cusparseSpMatConvert_bufferSize
+        __cusparseSpMatConvert_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatConvert_bufferSize')
+
+        global __cusparseSpMatConvert_analysis
+        __cusparseSpMatConvert_analysis = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatConvert_analysis')
+
+        global __cusparseSpMatConvert
+        __cusparseSpMatConvert = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpMatConvert')
+
+        global __cusparseSpGEAM_createDescr
+        __cusparseSpGEAM_createDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEAM_createDescr')
+
+        global __cusparseSpGEAM_destroyDescr
+        __cusparseSpGEAM_destroyDescr = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEAM_destroyDescr')
+
+        global __cusparseSpGEAM_bufferSize
+        __cusparseSpGEAM_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEAM_bufferSize')
+
+        global __cusparseSpGEAM_nnz
+        __cusparseSpGEAM_nnz = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEAM_nnz')
+
+        global __cusparseSpGEAM
+        __cusparseSpGEAM = _cyb_GetProcAddress(<HMODULE>handle, 'cusparseSpGEAM')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusparse_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusparse() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusparse_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusparse()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusparse()
     cdef dict data = {}
-
     global __cusparseCreate
     data["__cusparseCreate"] = <intptr_t>__cusparseCreate
 
@@ -3320,15 +3403,80 @@ cpdef dict _inspect_function_pointers():
     global __cusparseSpMVOp_bufferSize
     data["__cusparseSpMVOp_bufferSize"] = <intptr_t>__cusparseSpMVOp_bufferSize
 
-    func_ptrs = data
+    global __cusparseSpMV_createDescr
+    data["__cusparseSpMV_createDescr"] = <intptr_t>__cusparseSpMV_createDescr
+
+    global __cusparseSpMV_destroyDescr
+    data["__cusparseSpMV_destroyDescr"] = <intptr_t>__cusparseSpMV_destroyDescr
+
+    global __cusparseSpMVDescrSetParam
+    data["__cusparseSpMVDescrSetParam"] = <intptr_t>__cusparseSpMVDescrSetParam
+
+    global __cusparseSpMVDescrGetParam
+    data["__cusparseSpMVDescrGetParam"] = <intptr_t>__cusparseSpMVDescrGetParam
+
+    global __cusparseSpMVGeneric
+    data["__cusparseSpMVGeneric"] = <intptr_t>__cusparseSpMVGeneric
+
+    global __cusparseSpMVGeneric_bufferSize
+    data["__cusparseSpMVGeneric_bufferSize"] = <intptr_t>__cusparseSpMVGeneric_bufferSize
+
+    global __cusparseSpMVGeneric_preprocess
+    data["__cusparseSpMVGeneric_preprocess"] = <intptr_t>__cusparseSpMVGeneric_preprocess
+
+    global __cusparseSpMatGetSizes
+    data["__cusparseSpMatGetSizes"] = <intptr_t>__cusparseSpMatGetSizes
+
+    global __cusparseSpMatSetPointers
+    data["__cusparseSpMatSetPointers"] = <intptr_t>__cusparseSpMatSetPointers
+
+    global __cusparseSpMatGetPointers
+    data["__cusparseSpMatGetPointers"] = <intptr_t>__cusparseSpMatGetPointers
+
+    global __cusparseSpMatConvertDescrCreate
+    data["__cusparseSpMatConvertDescrCreate"] = <intptr_t>__cusparseSpMatConvertDescrCreate
+
+    global __cusparseSpMatConvertDescrDestroy
+    data["__cusparseSpMatConvertDescrDestroy"] = <intptr_t>__cusparseSpMatConvertDescrDestroy
+
+    global __cusparseSpMatConvert_bufferSize
+    data["__cusparseSpMatConvert_bufferSize"] = <intptr_t>__cusparseSpMatConvert_bufferSize
+
+    global __cusparseSpMatConvert_analysis
+    data["__cusparseSpMatConvert_analysis"] = <intptr_t>__cusparseSpMatConvert_analysis
+
+    global __cusparseSpMatConvert
+    data["__cusparseSpMatConvert"] = <intptr_t>__cusparseSpMatConvert
+
+    global __cusparseSpGEAM_createDescr
+    data["__cusparseSpGEAM_createDescr"] = <intptr_t>__cusparseSpGEAM_createDescr
+
+    global __cusparseSpGEAM_destroyDescr
+    data["__cusparseSpGEAM_destroyDescr"] = <intptr_t>__cusparseSpGEAM_destroyDescr
+
+    global __cusparseSpGEAM_bufferSize
+    data["__cusparseSpGEAM_bufferSize"] = <intptr_t>__cusparseSpGEAM_bufferSize
+
+    global __cusparseSpGEAM_nnz
+    data["__cusparseSpGEAM_nnz"] = <intptr_t>__cusparseSpGEAM_nnz
+
+    global __cusparseSpGEAM
+    data["__cusparseSpGEAM"] = <intptr_t>__cusparseSpGEAM
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library(const int driver_ver) except* with gil:
+    return load_nvidia_dynamic_lib("cusparse")._handle_uint
 
 
 ###############################################################################
@@ -7835,14 +7983,14 @@ cdef cusparseStatus_t _cusparseSpSM_updateMatrix(cusparseHandle_t handle, cuspar
         handle, spsmDescr, newValues, updatePart)
 
 
-cdef cusparseStatus_t _cusparseSpMVOp_createDescr(cusparseHandle_t handle, cusparseSpMVOpDescr_t* desc, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, void* buffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusparseStatus_t _cusparseSpMVOp_createDescr(cusparseHandle_t handle, cusparseSpMVOpDescr_t* desc, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVOpAlg_t alg, void* buffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusparseSpMVOp_createDescr
     _check_or_init_cusparse()
     if __cusparseSpMVOp_createDescr == NULL:
         with gil:
             raise FunctionNotFoundError("function cusparseSpMVOp_createDescr is not found")
-    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseSpMVOpDescr_t*, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, void*) noexcept nogil>__cusparseSpMVOp_createDescr)(
-        handle, desc, opA, matA, vecX, vecY, vecZ, computeType, buffer)
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseSpMVOpDescr_t*, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, cusparseSpMVOpAlg_t, void*) noexcept nogil>__cusparseSpMVOp_createDescr)(
+        handle, desc, opA, matA, vecX, vecY, vecZ, computeType, alg, buffer)
 
 
 cdef cusparseStatus_t _cusparseSpMVOp_destroyDescr(cusparseSpMVOpDescr_t desc) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -7895,11 +8043,211 @@ cdef cusparseStatus_t _cusparseSpMVOp(cusparseHandle_t handle, cusparseSpMVOpPla
         handle, plan, alpha, beta, vecX, vecY, vecZ)
 
 
-cdef cusparseStatus_t _cusparseSpMVOp_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusparseStatus_t _cusparseSpMVOp_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVOpAlg_t alg, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusparseSpMVOp_bufferSize
     _check_or_init_cusparse()
     if __cusparseSpMVOp_bufferSize == NULL:
         with gil:
             raise FunctionNotFoundError("function cusparseSpMVOp_bufferSize is not found")
-    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, size_t*) noexcept nogil>__cusparseSpMVOp_bufferSize)(
-        handle, opA, matA, vecX, vecY, vecZ, computeType, bufferSize)
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, cusparseSpMVOpAlg_t, size_t*) noexcept nogil>__cusparseSpMVOp_bufferSize)(
+        handle, opA, matA, vecX, vecY, vecZ, computeType, alg, bufferSize)
+
+
+cdef cusparseStatus_t _cusparseSpMV_createDescr(cusparseSpMVDescr_t* descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMV_createDescr
+    _check_or_init_cusparse()
+    if __cusparseSpMV_createDescr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMV_createDescr is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMVDescr_t*) noexcept nogil>__cusparseSpMV_createDescr)(
+        descr)
+
+
+cdef cusparseStatus_t _cusparseSpMV_destroyDescr(cusparseSpMVDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMV_destroyDescr
+    _check_or_init_cusparse()
+    if __cusparseSpMV_destroyDescr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMV_destroyDescr is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMVDescr_t) noexcept nogil>__cusparseSpMV_destroyDescr)(
+        descr)
+
+
+cdef cusparseStatus_t _cusparseSpMVDescrSetParam(cusparseSpMVDescr_t descr, cusparseApiParam_t param, void* data, size_t dataSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMVDescrSetParam
+    _check_or_init_cusparse()
+    if __cusparseSpMVDescrSetParam == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMVDescrSetParam is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMVDescr_t, cusparseApiParam_t, void*, size_t) noexcept nogil>__cusparseSpMVDescrSetParam)(
+        descr, param, data, dataSize)
+
+
+cdef cusparseStatus_t _cusparseSpMVDescrGetParam(cusparseSpMVDescr_t descr, cusparseApiParam_t param, void* data, size_t dataSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMVDescrGetParam
+    _check_or_init_cusparse()
+    if __cusparseSpMVDescrGetParam == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMVDescrGetParam is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMVDescr_t, cusparseApiParam_t, void*, size_t) noexcept nogil>__cusparseSpMVDescrGetParam)(
+        descr, param, data, dataSize)
+
+
+cdef cusparseStatus_t _cusparseSpMVGeneric(cusparseHandle_t handle, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMVGeneric
+    _check_or_init_cusparse()
+    if __cusparseSpMVGeneric == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMVGeneric is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, const void*, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, const void*, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, cusparseSpMVDescr_t) noexcept nogil>__cusparseSpMVGeneric)(
+        handle, alpha, matA, vecX, beta, vecY, vecZ, computeType, descr)
+
+
+cdef cusparseStatus_t _cusparseSpMVGeneric_bufferSize(cusparseHandle_t handle, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVDescr_t descr, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMVGeneric_bufferSize
+    _check_or_init_cusparse()
+    if __cusparseSpMVGeneric_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMVGeneric_bufferSize is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, const void*, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, const void*, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, cusparseSpMVDescr_t, size_t*) noexcept nogil>__cusparseSpMVGeneric_bufferSize)(
+        handle, alpha, matA, vecX, beta, vecY, vecZ, computeType, descr, bufferSize)
+
+
+cdef cusparseStatus_t _cusparseSpMVGeneric_preprocess(cusparseHandle_t handle, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMVGeneric_preprocess
+    _check_or_init_cusparse()
+    if __cusparseSpMVGeneric_preprocess == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMVGeneric_preprocess is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, const void*, cusparseConstSpMatDescr_t, cusparseConstDnVecDescr_t, const void*, cusparseConstDnVecDescr_t, cusparseDnVecDescr_t, cudaDataType, cusparseSpMVDescr_t) noexcept nogil>__cusparseSpMVGeneric_preprocess)(
+        handle, alpha, matA, vecX, beta, vecY, vecZ, computeType, descr)
+
+
+cdef cusparseStatus_t _cusparseSpMatGetSizes(cusparseConstSpMatDescr_t spMatDescr, cusparseSpMatSizes_t* sizes) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatGetSizes
+    _check_or_init_cusparse()
+    if __cusparseSpMatGetSizes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatGetSizes is not found")
+    return (<cusparseStatus_t (*)(cusparseConstSpMatDescr_t, cusparseSpMatSizes_t*) noexcept nogil>__cusparseSpMatGetSizes)(
+        spMatDescr, sizes)
+
+
+cdef cusparseStatus_t _cusparseSpMatSetPointers(cusparseSpMatDescr_t spMatDescr, const cusparseSpMatPointers_t* pointers) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatSetPointers
+    _check_or_init_cusparse()
+    if __cusparseSpMatSetPointers == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatSetPointers is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMatDescr_t, const cusparseSpMatPointers_t*) noexcept nogil>__cusparseSpMatSetPointers)(
+        spMatDescr, pointers)
+
+
+cdef cusparseStatus_t _cusparseSpMatGetPointers(cusparseSpMatDescr_t spMatDescr, cusparseSpMatPointers_t* pointers) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatGetPointers
+    _check_or_init_cusparse()
+    if __cusparseSpMatGetPointers == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatGetPointers is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMatDescr_t, cusparseSpMatPointers_t*) noexcept nogil>__cusparseSpMatGetPointers)(
+        spMatDescr, pointers)
+
+
+cdef cusparseStatus_t _cusparseSpMatConvertDescrCreate(cusparseSpMatConvertDescr_t* descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatConvertDescrCreate
+    _check_or_init_cusparse()
+    if __cusparseSpMatConvertDescrCreate == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatConvertDescrCreate is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMatConvertDescr_t*) noexcept nogil>__cusparseSpMatConvertDescrCreate)(
+        descr)
+
+
+cdef cusparseStatus_t _cusparseSpMatConvertDescrDestroy(cusparseSpMatConvertDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatConvertDescrDestroy
+    _check_or_init_cusparse()
+    if __cusparseSpMatConvertDescrDestroy == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatConvertDescrDestroy is not found")
+    return (<cusparseStatus_t (*)(cusparseSpMatConvertDescr_t) noexcept nogil>__cusparseSpMatConvertDescrDestroy)(
+        descr)
+
+
+cdef cusparseStatus_t _cusparseSpMatConvert_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t sourceDescr, cusparseSpMatDescr_t targetDescr, cusparseAction_t copyValues, cusparseSpMatConvertAlg_t alg, cusparseSpMatConvertDescr_t convertDescr, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatConvert_bufferSize
+    _check_or_init_cusparse()
+    if __cusparseSpMatConvert_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatConvert_bufferSize is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseSpMatDescr_t, cusparseAction_t, cusparseSpMatConvertAlg_t, cusparseSpMatConvertDescr_t, size_t*) noexcept nogil>__cusparseSpMatConvert_bufferSize)(
+        handle, opA, sourceDescr, targetDescr, copyValues, alg, convertDescr, bufferSize)
+
+
+cdef cusparseStatus_t _cusparseSpMatConvert_analysis(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t sourceDescr, cusparseSpMatDescr_t targetDescr, cusparseAction_t copyValues, cusparseSpMatConvertAlg_t alg, cusparseSpMatConvertDescr_t convertDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatConvert_analysis
+    _check_or_init_cusparse()
+    if __cusparseSpMatConvert_analysis == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatConvert_analysis is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseSpMatDescr_t, cusparseAction_t, cusparseSpMatConvertAlg_t, cusparseSpMatConvertDescr_t, void*) noexcept nogil>__cusparseSpMatConvert_analysis)(
+        handle, opA, sourceDescr, targetDescr, copyValues, alg, convertDescr, externalBuffer)
+
+
+cdef cusparseStatus_t _cusparseSpMatConvert(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t sourceDescr, cusparseSpMatDescr_t targetDescr, cusparseAction_t copyValues, cusparseSpMatConvertAlg_t alg, cusparseSpMatConvertDescr_t convertDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpMatConvert
+    _check_or_init_cusparse()
+    if __cusparseSpMatConvert == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpMatConvert is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseConstSpMatDescr_t, cusparseSpMatDescr_t, cusparseAction_t, cusparseSpMatConvertAlg_t, cusparseSpMatConvertDescr_t, void*) noexcept nogil>__cusparseSpMatConvert)(
+        handle, opA, sourceDescr, targetDescr, copyValues, alg, convertDescr, externalBuffer)
+
+
+cdef cusparseStatus_t _cusparseSpGEAM_createDescr(cusparseSpGEAMDescr_t* descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpGEAM_createDescr
+    _check_or_init_cusparse()
+    if __cusparseSpGEAM_createDescr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpGEAM_createDescr is not found")
+    return (<cusparseStatus_t (*)(cusparseSpGEAMDescr_t*) noexcept nogil>__cusparseSpGEAM_createDescr)(
+        descr)
+
+
+cdef cusparseStatus_t _cusparseSpGEAM_destroyDescr(cusparseSpGEAMDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpGEAM_destroyDescr
+    _check_or_init_cusparse()
+    if __cusparseSpGEAM_destroyDescr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpGEAM_destroyDescr is not found")
+    return (<cusparseStatus_t (*)(cusparseSpGEAMDescr_t) noexcept nogil>__cusparseSpGEAM_destroyDescr)(
+        descr)
+
+
+cdef cusparseStatus_t _cusparseSpGEAM_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha, cusparseSpMatDescr_t matA, const void* beta, cusparseSpMatDescr_t matB, cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEAMAlg_t alg, cusparseSpGEAMDescr_t spgeamDescr, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpGEAM_bufferSize
+    _check_or_init_cusparse()
+    if __cusparseSpGEAM_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpGEAM_bufferSize is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseOperation_t, const void*, cusparseSpMatDescr_t, const void*, cusparseSpMatDescr_t, cusparseSpMatDescr_t, cudaDataType, cusparseSpGEAMAlg_t, cusparseSpGEAMDescr_t, size_t*) noexcept nogil>__cusparseSpGEAM_bufferSize)(
+        handle, opA, opB, alpha, matA, beta, matB, matC, computeType, alg, spgeamDescr, bufferSize)
+
+
+cdef cusparseStatus_t _cusparseSpGEAM_nnz(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha, cusparseSpMatDescr_t matA, const void* beta, cusparseSpMatDescr_t matB, cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEAMAlg_t alg, cusparseSpGEAMDescr_t spgeamDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpGEAM_nnz
+    _check_or_init_cusparse()
+    if __cusparseSpGEAM_nnz == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpGEAM_nnz is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseOperation_t, const void*, cusparseSpMatDescr_t, const void*, cusparseSpMatDescr_t, cusparseSpMatDescr_t, cudaDataType, cusparseSpGEAMAlg_t, cusparseSpGEAMDescr_t, void*) noexcept nogil>__cusparseSpGEAM_nnz)(
+        handle, opA, opB, alpha, matA, beta, matB, matC, computeType, alg, spgeamDescr, externalBuffer)
+
+
+cdef cusparseStatus_t _cusparseSpGEAM(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha, cusparseSpMatDescr_t matA, const void* beta, cusparseSpMatDescr_t matB, cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEAMAlg_t alg, cusparseSpGEAMDescr_t spgeamDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusparseSpGEAM
+    _check_or_init_cusparse()
+    if __cusparseSpGEAM == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusparseSpGEAM is not found")
+    return (<cusparseStatus_t (*)(cusparseHandle_t, cusparseOperation_t, cusparseOperation_t, const void*, cusparseSpMatDescr_t, const void*, cusparseSpMatDescr_t, cusparseSpMatDescr_t, cudaDataType, cusparseSpGEAMAlg_t, cusparseSpGEAMDescr_t, void*) noexcept nogil>__cusparseSpGEAM)(
+        handle, opA, opB, alpha, matA, beta, matB, matC, computeType, alg, spgeamDescr, externalBuffer)

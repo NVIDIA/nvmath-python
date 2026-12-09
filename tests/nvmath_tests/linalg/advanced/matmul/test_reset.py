@@ -6,6 +6,7 @@
 This set of tests checks reset_operands
 """
 
+import numpy as np
 import pytest
 
 import nvmath
@@ -481,6 +482,59 @@ def test_conjugate_flag(b_conj_init, b_conj_reset):
             mm.reset_operands(b=b)
 
 
+@pytest.mark.parametrize("b_conj_init", (True, False))
+@pytest.mark.parametrize("b_conj_reset", (True, False))
+def test_conjugate_flag_cpu(b_conj_init, b_conj_reset):
+    """
+    Tests that the conjugate flag of CPU torch tensors may change on reset, since the H2D
+    copy into the internal device buffer resolves the conjugation.
+    """
+    pytest.importorskip("torch")
+    m, k, n = 3, 4, 5
+
+    a = random_torch_complex((m, k), False, True)
+    b = random_torch_complex((k, n), False, True)
+    c = random_torch_complex((m, n), False, False)
+
+    if b_conj_init:
+        b = b.conj()
+
+    b_reset = random_torch_complex((k, n), False, True)
+    if b_conj_reset:
+        b_reset = b_reset.conj()
+
+    with nvmath.linalg.advanced.Matmul(a, b, c=c, beta=1) as mm:
+        mm.plan()
+        mm.reset_operands(b=b_reset)
+        result = mm.execute()
+        assert_tensors_equal(result, a @ b_reset + c)
+
+
+@pytest.mark.parametrize("use_cuda", (False, True))
+def test_lazy_conjugation_c_rejected(use_cuda):
+    """
+    Tests that a lazily conjugated operand C is rejected by the constructor and by
+    reset_operands(), for both CPU and GPU operands.
+    """
+    pytest.importorskip("torch")
+    m, k, n = 3, 4, 5
+
+    a = random_torch_complex((m, k), use_cuda, True)
+    b = random_torch_complex((k, n), use_cuda, True)
+    c = random_torch_complex((m, n), use_cuda)
+    match = "PyTorch lazy conjugation of operand C"
+
+    with pytest.raises(ValueError, match=match):
+        nvmath.linalg.advanced.Matmul(a, b, c=c.conj(), beta=1)
+
+    with nvmath.linalg.advanced.Matmul(a, b, c=c, beta=1) as mm:
+        mm.plan()
+        with pytest.raises(ValueError, match=match):
+            mm.reset_operands(c=c.conj())
+        mm.reset_operands(c=c.conj().resolve_conj())
+        assert_tensors_equal(mm.execute(), a @ b + c.conj())
+
+
 def test_device_mismatch():
     """
     Tests if resetting epilog inputs with device mismatching
@@ -523,3 +577,156 @@ def test_reset_operands_all_none(with_release):
             single_operand=False,
             obj=mm,
         )
+
+
+def _offset_matrix(xp, shape, dtype, alignment):
+    """
+    A C-ordered matrix whose base pointer is aligned to exactly `alignment` bytes
+    (256 bytes for alignment=256).
+    """
+    rows, cols = shape
+    itemsize = xp.dtype(dtype).itemsize
+    offset = 0 if alignment == 256 else alignment // itemsize
+    flat = xp.zeros(rows * cols + 256, dtype=dtype)
+    x = flat[offset : offset + rows * cols].reshape(rows, cols)
+    x[...] = xp.asarray(np.random.rand(rows, cols) - 0.5).astype(dtype)
+    if xp.__name__ == "cupy":
+        assert x.data.ptr % (2 * alignment) == alignment or alignment == 256
+    return x
+
+
+def _abc(xp, dtype, alignment, m=256, n=256, k=256):
+    return {name: _offset_matrix(xp, shape, dtype, alignment) for name, shape in (("a", (m, k)), ("b", (k, n)), ("c", (m, n)))}
+
+
+@pytest.mark.parametrize("operand, planned", (("a", True), ("b", False), ("c", True)))
+def test_alignment_reduction(operand, planned):
+    """
+    Resetting a GPU operand to a lower alignment than at construction must raise, whether
+    or not the operation has been planned.
+    """
+    cp = pytest.importorskip("cupy")
+    operands = _abc(cp, "float32", 256)
+    with nvmath.linalg.advanced.Matmul(operands["a"], operands["b"], c=operands["c"], beta=1.0) as mm:
+        if planned:
+            mm.plan()
+        new_operand = _offset_matrix(cp, operands[operand].shape, "float32", 8)
+        with pytest.raises(ValueError, match="alignment cannot be reduced"):
+            mm.reset_operands(**{operand: new_operand})
+
+
+@pytest.mark.parametrize("reset_alignment", (16, 256))
+def test_alignment_no_reduction(reset_alignment):
+    """
+    Resetting a GPU operand to the same or a higher alignment than at construction is
+    allowed.
+    """
+    cp = pytest.importorskip("cupy")
+    operands = _abc(cp, "float32", 16)
+    with nvmath.linalg.advanced.Matmul(operands["a"], operands["b"], c=operands["c"], beta=1.0) as mm:
+        mm.plan()
+        operands = _abc(cp, "float32", reset_alignment)
+        mm.reset_operands(**operands)
+        expected = operands["a"] @ operands["b"] + operands["c"]
+        assert_tensors_equal(mm.execute(), expected)
+
+
+def test_alignment_inplace():
+    """
+    For an inplace operation, the result D is written to C, so it is planned for the
+    alignment of C.
+    """
+    cp = pytest.importorskip("cupy")
+    operands = _abc(cp, "float16", 256)
+    operands["c"] = _offset_matrix(cp, operands["c"].shape, "float16", 8)
+    expected = operands["a"] @ operands["b"] + operands["c"]
+    options = {"inplace": True}
+    with nvmath.linalg.advanced.Matmul(operands["a"], operands["b"], c=operands["c"], beta=1.0, options=options) as mm:
+        mm.plan()
+        assert mm.matmul_preference.min_alignment_d_bytes == 8
+        mm.execute()
+        assert_tensors_equal(operands["c"], expected)
+
+
+def test_alignment_reduction_cpu_operands():
+    """
+    CPU operands are copied into internal device buffers, so their alignment is not checked.
+    """
+    a = _offset_matrix(np, (256, 256), "float32", 256)
+    b = _offset_matrix(np, (256, 256), "float32", 256)
+    with nvmath.linalg.advanced.Matmul(a, b) as mm:
+        mm.plan()
+        a = _offset_matrix(np, (256, 256), "float32", 4)
+        mm.reset_operands(a=a)
+        result = mm.execute()
+        assert np.allclose(result, a.astype(np.float32) @ b.astype(np.float32), rtol=1e-2, atol=1e-2)
+
+
+@pytest.mark.parametrize("reset_stage", ("before_plan", "after_plan", "after_release"))
+@pytest.mark.parametrize("reset_method", ("reset_operands", "reset_operands_unchecked"))
+@pytest.mark.parametrize("framework", ("numpy", "torch"))
+def test_reset_cpu_matrix_strides(framework, reset_method, reset_stage):
+    m, n, k = 32, 16, 24
+
+    def matrix(rows, cols):
+        return sample_matrix(framework, "float32", (rows, cols), use_cuda=False)
+
+    def operands():
+        # A's CPU row stride includes padding that its GPU mirror omits.
+        return {"a": matrix(m, 2 * k)[:, ::2], "b": matrix(n, k).T, "c": matrix(m, n)}
+
+    original = operands()
+    with nvmath.linalg.advanced.Matmul(original["a"], original["b"], c=original["c"], beta=1, options={"inplace": True}) as mm:
+        reset = getattr(mm, reset_method)
+        if reset_stage != "before_plan":
+            mm.plan()
+        if reset_stage == "after_release":
+            reset(**operands())
+            mm.release_operands()
+
+        replacements = operands()
+        if reset_method == "reset_operands":
+            mismatches = {"a": matrix(m, k), "b": matrix(k, n), "c": matrix(n, m).T}
+            for name, replacement in mismatches.items():
+                with pytest.raises(ValueError, match="The strides .* must match"):
+                    reset(**(replacements | {name: replacement}))
+
+        c = replacements["c"]
+        expected = replacements["a"] @ replacements["b"] + c
+        reset(**replacements)
+        if reset_stage == "before_plan":
+            mm.plan()
+        result = mm.execute()
+        assert result is c
+        assert_tensors_equal(result, expected)
+
+
+@pytest.mark.parametrize("with_release", (False, True), ids=("without_release", "after_release"))
+@pytest.mark.parametrize("reset_method", ("reset_operands", "reset_operands_unchecked"))
+@pytest.mark.parametrize("framework", ("numpy", "torch"))
+def test_reset_cpu_epilog_strides(framework, reset_method, with_release):
+    skip_if_cublas_before(11703, message="Batched bias requires cuBLASLt 11.7.3 or newer.")
+    batch, m, n, k = 3, 32, 16, 24
+
+    def tensor(shape):
+        return sample_matrix(framework, "float32", shape, use_cuda=False)
+
+    a, b = tensor((batch, m, k)), tensor((batch, k, n))
+    bias = tensor((batch, 2 * m, 1))[:, ::2, :]
+    with nvmath.linalg.advanced.Matmul(a, b) as mm:
+        mm.plan(epilog=nvmath.linalg.advanced.MatmulEpilog.BIAS, epilog_inputs={"bias": bias})
+        reset = getattr(mm, reset_method)
+        operands = {}
+        if with_release:
+            mm.release_operands()
+            operands = {"a": a, "b": b}
+
+        if reset_method == "reset_operands":
+            different_strides = tensor((m, batch)).T[:, :, None]
+            with pytest.raises(ValueError, match="The strides .* must match"):
+                reset(**operands, epilog_inputs={"bias": different_strides})
+
+        # The replacement keeps the original padded host layout.
+        bias = tensor((batch, 2 * m, 1))[:, ::2, :]
+        reset(**operands, epilog_inputs={"bias": bias})
+        assert_tensors_equal(mm.execute(), a @ b + bias)

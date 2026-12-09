@@ -20,18 +20,15 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 nranks = comm.Get_size()
 device_id = rank % cp.cuda.runtime.getDeviceCount()
-nvmath.distributed.initialize(device_id, comm, backends=["nvshmem"])
+nvmath.distributed.initialize(device_id, comm, backends=["nccl"])
 
 # The global 3-D problem size is (512, 512, 512), initially partitioned on the Y
 # axes across processes.
 X, Y, Z = (512, 512, 512)
 shape = X, Y // nranks, Z
 
-# The redistribute implementation uses the NVSHMEM PGAS model for GPU-GPU transfers,
-# which requires GPU operands to be on the symmetric heap.
-a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=cp.complex64)
 with cp.cuda.Device(device_id):
-    a[:] = cp.random.rand(*shape, dtype=cp.float32) + 1j * cp.random.rand(*shape, dtype=cp.float32)
+    a = cp.random.rand(*shape, dtype=cp.float32) + 1j * cp.random.rand(*shape, dtype=cp.float32)
 
 # We're going to redistribute the operand so that it is partitioned on the X axis.
 
@@ -45,9 +42,8 @@ with nvmath.distributed.distribution.Redistribute(a, Slab.Y, Slab.X) as r:
 
     # Reset the operand. Note that the new operand must have the same distribution,
     # based on the same global shape (partitioned on Y axis).
-    c = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=cp.complex64)
     with cp.cuda.Device(device_id):
-        c[:] = cp.random.rand(*shape, dtype=cp.float32) + 1j * cp.random.rand(*shape, dtype=cp.float32)
+        c = cp.random.rand(*shape, dtype=cp.float32) + 1j * cp.random.rand(*shape, dtype=cp.float32)
     r.reset_operand(c)
 
     # Execute a new redistribution with the modified operand. Operand c will be partitioned
@@ -61,8 +57,3 @@ with nvmath.distributed.distribution.Redistribute(a, Slab.Y, Slab.X) as r:
         print(f"Input type = {type(a)}, device = {a.device}")
         print(f"Redistribute output type (1) = {type(b)}, device = {b.device}")
         print(f"Redistribute output type (2) = {type(c)}, device = {c.device}")
-
-# GPU operands on the symmetric heap are not garbage-collected and the user is
-# responsible for freeing any that they own (this deallocation is a collective
-# operation that must be called by all processes at the same point in the execution).
-nvmath.distributed.free_symmetric_memory(a, b, c, d)

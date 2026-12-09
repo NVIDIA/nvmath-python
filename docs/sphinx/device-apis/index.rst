@@ -9,52 +9,67 @@ nvmath-python Device APIs
 
 .. _device-api-overview:
 
-The device module of nvmath-python :mod:`nvmath.device` offers integration with NVIDIA's
-high-performance computing libraries through device APIs for
-:cufftdx_doc:`cuFFTDx <index.html>`,
-:cublasdx_doc:`cuBLASDx <index.html>`,
-:cusolverdx_doc:`cuSOLVERDx <index.html>`,
-and `cuRAND
-<https://docs.nvidia.com/cuda/curand/group__DEVICE.html#group__DEVICE>`_.
-Device APIs can only be called from CUDA device or kernel code, and execute on the GPU.
+The device module of nvmath-python :mod:`nvmath.device` offers device APIs for NVIDIA
+device libraries, mostly the MathDx libraries such as cuBLASDx or cuFFTDx (see
+:ref:`device-api-supported-libraries`). Device APIs run only on the GPU.
 
-Users may take advantage of the device module via the approaches below:
+The device APIs can be used in two ways:
 
-- ``numba-cuda`` Extensions: Users can access these device APIs via Numba by utilizing
-  specific extensions that simplify the process of defining functions, querying device
-  traits, and calling device functions.
-- ``numba-cuda-mlir`` Extensions: The same extensions are available with the MLIR-based
-  Numba CUDA compiler. See :ref:`device-api-supported-compilers` for the current
-  support status.
-- Third-party JIT Compilers: The APIs are also available through low-level interfaces in
-  other JIT compilers, allowing advanced users to work directly with the raw device code.
+- Compiler extensions: nvmath-python provides extensions for the
+  :ref:`supported compilers <device-api-supported-compilers>`.
+- Third-party compilers: other JIT compilers can link the raw device code directly.
   See :ref:`device-api-third-party-ltoir`.
-
-.. note::
-
-   The :class:`~nvmath.device.FFT`, :class:`~nvmath.device.Matmul`, and
-   :class:`~nvmath.device.Solver` device APIs in module :mod:`nvmath.device`
-   currently support cuFFTDx |cufftdx_version|, cuBLASDx |cublasdx_version|, and
-   cuSOLVERDx |cusolverdx_version|, also available as part of MathDx
-   |mathdx_version|. Refer to the per-library pages below for the supported
-   functionality. Notably, cuFFTDx C++ APIs with a workspace argument are
-   currently not available in nvmath-python.
 
 .. _device-api-supported-compilers:
 
 Supported Compilers
 ===================
 
-The device API objects (:class:`~nvmath.device.FFT`, :class:`~nvmath.device.Matmul`,
-and :class:`~nvmath.device.Solver`) can be used
-with both the ``numba-cuda`` and ``numba-cuda-mlir`` compilers. Switching between the
-compilers requires changing only the import of the ``cuda`` module:
+The table below lists which device libraries each compiler supports.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Library
+     - ``numba-cuda`` (deprecated)
+     - ``numba-cuda-mlir``
+     - CuTe DSL
+   * - :doc:`cuBLASDx <cublas>`
+     - ✅
+     - ✅
+     - ❌
+   * - :doc:`cuFFTDx <cufft>`
+     - ✅
+     - ✅
+     - ✅
+   * - :doc:`cuSOLVERDx <cusolver>`
+     - ✅
+     - ✅
+     - ❌
+   * - :doc:`nvCOMPDx <nvcomp>`
+     - ❌
+     - ✅
+     - ✅
+   * - :doc:`cuRAND <curand>`
+     - ✅
+     - ✅
+     - ❌
+
+.. _device-api-numba:
+
+Numba
+-----
+
+``numba-cuda`` and its support in nvmath-python are deprecated in favor of
+``numba-cuda-mlir``, which supports everything that ``numba-cuda`` supports, and more.
+The features are at parity, so the transition is easy: in most cases only the import of
+the ``cuda`` module changes:
 
 .. code-block:: python
 
     import numpy as np
+    # from numba import cuda  # use numba-cuda instead of numba-cuda-mlir
     from numba_cuda_mlir import cuda
-    # from numba import cuda  # the only change needed to use numba-cuda
 
     from nvmath.device import Matmul
 
@@ -74,24 +89,186 @@ compilers requires changing only the import of the ``cuda`` module:
         # store the result back to global memory
         ...
 
+Kernels that take a :class:`~nvmath.device.DevicePipeline` argument are the exception: they
+must be compiled with the pipeline extensions of the compiler, which pass the pipeline to
+the kernel:
+
+.. code-block:: python
+
+    from numba_cuda_mlir import cuda
+    # with numba-cuda: from nvmath.device.cublasdx_numba import pipeline_extensions
+    from nvmath.device.cublasdx_numba_cuda_mlir import pipeline_extensions
+
+    @cuda.jit(extensions=pipeline_extensions)
+    def kernel(alpha, beta, c, device_pipeline):
+        ...
+
+.. _device-api-cutedsl:
+
+CuTe DSL
+--------
+
+The :class:`~nvmath.device.FFT` and :class:`~nvmath.device.Compressor` device APIs may
+be called from ``@cute.kernel`` functions written with CuTe DSL, which is installed with
+the ``cutedsl`` extra (``nvidia-cutlass-dsl``; see :doc:`../installation`). CuTe DSL has
+no complex element type, so the FFT data is passed as interleaved ``(real, imag)`` values
+of the matching real type:
+
+.. code-block:: python
+
+    import cutlass
+    import cutlass.cute as cute
+    import numpy as np
+
+    from nvmath.device import FFT
+
+    fft = FFT(size=8, precision=np.float64, fft_type="c2c", direction="forward", execution="Thread")
+
+    @cute.kernel
+    def kernel(data: cute.Tensor):
+        thread_data = cute.make_rmem_tensor((2 * fft.storage_size,), cutlass.Float64)
+        # load the data from global memory
+        ...
+        fft.execute(thread_data)
+        # store the result back to global memory
+        ...
+
+Unlike the FFT data, which must be a ``cute.Tensor`` of the matching real type, the
+:class:`~nvmath.device.Compressor` ``execute`` buffers can be ``cute.Tensor`` or
+``cute.Pointer`` values of any element type, since nvCOMPDx treats them as bytes: only
+their data pointer is used, and all sizes are in bytes. ``output_size`` must have a
+64-bit integer element type (``cutlass.Uint64``). ``shmem`` and ``tmp`` default to
+``None``, which is allowed only when the corresponding scratch size is zero, and for
+decompression ``output`` may be ``None`` to only query the decompressed size.
+
+.. _device-api-cutedsl-restrictions:
+
 .. note::
 
-   There are currently two limitations when using ``numba-cuda-mlir``:
+   CuTe DSL support has the following restrictions:
 
-   - the :mod:`nvmath.device.random` APIs are available only with ``numba-cuda``,
-   - the advanced :class:`~nvmath.device.Matmul` APIs (opaque tensors, accumulators,
-     and pipelines) are available only with ``numba-cuda``.
+   1. Only CUDA 13 is supported. CuTe DSL 4.9 cannot link the device functions with its
+      CUDA 12 backend, so the ``cutedsl`` extra installs the CUDA 13 CuTe DSL libraries
+      and requires a driver supporting CUDA 13.
+   2. NVRTC must be 13.4 or older. CuTe DSL 4.9 links with its own nvJitLink 13.4, which
+      rejects LTO-IR generated by newer NVRTC versions. The restriction comes from CuTe
+      DSL and will be lifted once CuTe DSL ships a newer nvJitLink.
+   3. Only Linux, Python 3.11-3.14 and GPUs with Compute Capability 8.0+ (Ampere and
+      above) are supported.
+
+.. _device-api-supported-libraries:
+
+Supported Libraries
+===================
+
+The table below lists the supported version of each device library and its support with
+each CUDA Toolkit major version. The MathDx libraries are also available as part of MathDx
+|mathdx_version|.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Library
+     - Version
+     - CUDA 12
+     - CUDA 13
+   * - :doc:`cuBLASDx <cublas>`
+     - |cublasdx_version|
+     - ⚠️ [#ctk12-cublasdx]_
+     - ✅
+   * - :doc:`cuFFTDx <cufft>`
+     - |cufftdx_version|
+     - ✅
+     - ✅
+   * - :doc:`cuSOLVERDx <cusolver>`
+     - |cusolverdx_version|
+     - ⚠️ [#ctk12-cusolverdx]_
+     - ✅
+   * - :doc:`nvCOMPDx <nvcomp>`
+     - |nvcompdx_version|
+     - ❌
+     - ✅
+   * - :doc:`cuRAND <curand>`
+     - CUDA Toolkit
+     - ✅
+     - ✅
+
+.. [#ctk12-cublasdx] Pipelines (:class:`~nvmath.device.DevicePipeline`) require CUDA 13, and
+   CUDA 13.1 or newer on GPUs of compute capability 10.0 and higher.
+.. [#ctk12-cusolverdx] cuSOLVERDx requires CUDA 12.6 Update 3 or later. ``'Thread'``
+   execution, :attr:`~nvmath.device.Solver.workspace_size`, the ``job`` and ``eig_type``
+   arguments, and the functions marked with a superscript in
+   :ref:`the function table <device-api-cusolver-supported-functions>` require CUDA 13.
+
+.. _device-api-concepts:
+
+Concepts
+========
+
+The MathDx device APIs follow the same pattern as the MathDx C++ libraries:
+
+- Descriptor: an object created on the host, such as :class:`~nvmath.device.Matmul` or
+  :class:`~nvmath.device.FFT`, describes the operation. It is the Python counterpart of a
+  Dx C++ descriptor type, and its arguments map to the Dx operators.
+- Traits: properties and methods of the descriptor, such as ``block_dim`` or the shared
+  memory size, describe how to launch the kernel. They map to the Dx traits.
+- Device functions: methods of the descriptor, such as ``execute``, are called inside the
+  kernel. The device code is generated as LTO-IR and linked into the kernel automatically.
+
+.. note::
+
+   The :doc:`cuRAND <curand>` device APIs have no descriptor. Like the cuRAND C device API,
+   they are device functions, such as ``random.init`` and ``random.normal``, called on bit
+   generator states.
+
+For example, with cuBLASDx:
+
+.. code-block:: python
+
+    # Descriptor, the cuBLASDx equivalent is:
+    #   using MM = decltype(Size<32, 32, 32>() + Precision<double>() + Type<type::real>()
+    #                       + Arrangement<row_major, col_major, col_major>()
+    #                       + Function<function::MM>() + Block());
+    MM = Matmul(
+        size=(32, 32, 32),                                     # Size<32, 32, 32>
+        precision=np.float64,                                  # Precision<double>
+        data_type="real",                                      # Type<type::real>
+        arrangement=("row_major", "col_major", "col_major"),   # Arrangement<...>
+        execution="Block",                                     # Block
+    )
+
+    @cuda.jit
+    def kernel(alpha, a, b, beta, c):
+        # stage the a, b and c matrices in shared memory
+        ...
+        # Device function, the cuBLASDx equivalent is MM().execute(alpha, a, b, beta, c)
+        MM.execute(alpha, smem_a, smem_b, beta, smem_c)
+        # store the result back to global memory
+        ...
+
+    # Traits, the cuBLASDx equivalents are MM::block_dim and
+    # cublasdx::get_shared_storage_size<MM>()
+    kernel[1, MM.block_dim, 0, MM.get_shared_storage_size()](alpha, a, b, beta, c)
+
+Complete examples for each library and compiler are available in the
+`examples/device <https://github.com/NVIDIA/nvmath-python/tree/main/examples/device>`_
+directory.
 
 .. _device-api-third-party-ltoir:
 
 Using Device APIs with Third-party Compilers
 ============================================
 
-For JIT compilers other than the supported Numba compilers, the device functions can be
-obtained directly in the LTO-IR format with the ``compile_blas_execute``,
-``compile_fft_execute``, and ``compile_solver_execute`` functions. The example below
-compiles the execute function of a Matmul object. It returns the LTO-IR code together
-with the name of the C-ABI symbol to link against:
+For compilers without an nvmath-python extension (see
+:ref:`device-api-supported-compilers`), the device functions can be obtained directly in
+LTO-IR format with the :func:`~nvmath.device.compile_blas_execute`,
+:func:`~nvmath.device.compile_fft_execute`, :func:`~nvmath.device.compile_solver_execute`,
+and :func:`~nvmath.device.compile_compressor_execute` functions. For cuBLASDx, the
+tensor utilities are also available as :func:`~nvmath.device.compile_blas_copy`,
+:func:`~nvmath.device.compile_blas_clear`, and :func:`~nvmath.device.compile_blas_axpby`,
+which take their tensors as opaque tensors (see :ref:`device-api-opaque-tensors`).
+The example below compiles the execute function of a Matmul object. It returns
+the LTO-IR code together with the name of the C-ABI symbol to link against:
 
 .. code-block:: python
 
@@ -113,12 +290,18 @@ with the name of the C-ABI symbol to link against:
 
     ltoir = code.data  # the LTO-IR buffer to pass to the compiler or linker
 
+The LTO-IR for cuSOLVERDx and nvCOMPDx calls into pre-compiled implementations, so it must
+be linked together with the universal fatbin returned by
+:func:`~nvmath.device.get_solver_universal_fatbin` or
+:func:`~nvmath.device.get_compressor_universal_fatbin`, respectively.
+
 .. toctree::
    :caption: Contents
    :maxdepth: 1
 
-   Device API utilities <utils.rst>
    cuBLASDx <cublas.rst>
    cuFFTDx <cufft.rst>
    cuSOLVERDx <cusolver.rst>
-   cuRAND Device APIs <curand.rst>
+   nvCOMPDx <nvcomp.rst>
+   cuRAND <curand.rst>
+   Utilities <utils.rst>

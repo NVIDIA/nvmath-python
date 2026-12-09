@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Fixed :func:`nvmath.distributed.allocate_symmetric_memory` raising
+    ``ValueError: CudaDistributedTensor only supports 'C' or 'F' order`` when
+    ``package=cupy`` and ``axis_order`` is a dense axis permutation that is
+    neither C- nor F-order (3-D shapes and higher). Any dense (possibly
+    permuted) ``axis_order`` is now accepted, as documented.

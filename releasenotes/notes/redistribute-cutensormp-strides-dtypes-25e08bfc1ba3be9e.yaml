@@ -1,0 +1,22 @@
+---
+features:
+  - >
+    :class:`nvmath.distributed.distribution.Redistribute` API now accepts any local input
+    memory layout (strides) when the redistribution is performed with the cuTENSORMp backend
+    (i.e. when both the input and output distributions are compatible with BlockCyclic
+    and the NCCL backend is available). Note that when the input is not in compact
+    Fortran order, cuTENSORMp requires the local strides to be identical on all ranks.
+    Redistributions performed with the cuFFTMp backend (Box distributions) are unchanged:
+    the input must still be in C or Fortran order.
+  - >
+    A new ``result_layout`` option has been added to ``RedistributeOptions`` to control
+    the memory layout of the result: ``"auto"`` (the default), which gives the result
+    the same layout as the input operand; ``"C"`` (row-major); ``"F"`` (column-major);
+    or an explicit axis order. For redistributions performed with the cuFFTMp
+    backend, the input and the result must use the same C or Fortran order.
+  - >
+    Redistribution with the cuTENSORMp backend supports exactly the following data
+    types: ``float16``, ``bfloat16``, ``float32``, ``float64``, ``complex64`` and
+    ``complex128``. Redistributions performed with
+    the cuFFTMp backend are unchanged and continue to support any data type whose
+    element size is 4, 8, or 16 bytes.

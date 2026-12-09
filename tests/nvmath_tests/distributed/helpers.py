@@ -7,12 +7,14 @@ import math
 import numpy as np
 
 import nvmath.distributed
+from nvmath._internal._strides_helpers import compute_strides
 from nvmath.distributed._internal.tensor_ifc import DistributedTensor
 from nvmath.distributed._internal.tensor_wrapper import _TENSOR_TYPES as _DIST_TENSOR_TYPES
 from nvmath.distributed._internal.tensor_wrapper import wrap_operand as dist_wrap_operand
 from nvmath.distributed.process_group import MPIProcessGroup, ReductionOp, TorchProcessGroup
 from nvmath.internal.tensor_ifc import TensorHolder
 from nvmath.internal.tensor_ifc_ndbuffer import NDBufferTensor
+from nvmath.internal.tensor_ifc_numpy import NumpyTensor
 from nvmath.internal.tensor_wrapper import wrap_operand
 from nvmath.internal.typemaps import NAME_TO_DATA_WIDTH
 from nvmath.internal.utils import device_ctx
@@ -34,10 +36,7 @@ def to_gpu(data_cpu, device_id, stream, symmetric_memory):
 
 def numpy2cupy(data_cpu, device_id, stream, symmetric_memory):
     """
-    Convert numpy tensor to cupy tensor. While we use cupy wrapper
-    to allocate the nvshmem-based tensor, we use cupy to copy the
-    data to the GPU (and not ndbuffer) to limit usage of
-    internal utils that we tests in test data preparation.
+    Convert numpy tensor to cupy tensor.
     """
     cupy_wrapper = _DIST_TENSOR_TYPES["cupy"]
     import cupy as cp
@@ -54,7 +53,7 @@ def numpy2cupy(data_cpu, device_id, stream, symmetric_memory):
             stream_holder=stream,
         )
         with stream.ctx:
-            tensor_device.tensor.set(data_cpu.tensor, stream=stream.external)
+            tensor_device.copy_(data_cpu, stream)
         stream.external.synchronize()
     return tensor_device
 
@@ -71,9 +70,7 @@ def to_host(data_gpu, device_id, stream):
 
 def cupy2numpy(data_gpu, device_id, stream):
     """
-    Convert cupy tensor to numpy tensor. We explicitly use
-    numpy/cupy to limit usage of internal utils that we test
-    in test data preparation.
+    Convert cupy tensor to numpy tensor.
     """
     numpy_wrapper = _DIST_TENSOR_TYPES["numpy"]
     numpy_tensor = numpy_wrapper.empty(data_gpu.shape, dtype=data_gpu.dtype, strides=data_gpu.strides)
@@ -82,7 +79,7 @@ def cupy2numpy(data_gpu, device_id, stream):
     assert stream.package == "cupy", f"stream.package: {stream.package}"
     with cp.cuda.Device(device_id):
         with stream.ctx:
-            data_gpu.tensor.get(stream=stream.external, out=numpy_tensor.tensor)
+            numpy_tensor.copy_(data_gpu, stream)
         stream.external.synchronize()
     return numpy_tensor
 
@@ -109,20 +106,6 @@ def ndbuffer_as_array(ndbuffer):
         )
 
 
-def calculate_strides(shape, axis_order):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    strides = [0] * len(shape)
-
-    stride = 1
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return strides
-
-
 def generate_random_data(package, memory_space, shape, dtype, stream, memory_layout="C", symmetric_memory="nvshmem"):
     """Generate random data of the given shape and dtype.
     Returns instance of data on CPU, and a copy on the specified memory_space ("cpu", "gpu")
@@ -138,13 +121,20 @@ def generate_random_data(package, memory_space, shape, dtype, stream, memory_lay
 
     assert symmetric_memory in ("nvshmem", "nccl", None)
 
-    if np.issubdtype(dtype, np.complexfloating):
-        data_cpu = (np.random.rand(*shape) + 1j * np.random.rand(*shape)).astype(dtype)
+    if memory_layout == "C":
+        axis_order = list(reversed(range(len(shape))))
+    elif memory_layout == "F":
+        axis_order = list(range(len(shape)))
     else:
-        data_cpu = np.random.rand(*shape).astype(dtype)
+        assert isinstance(memory_layout, tuple)
+        axis_order = memory_layout
+    strides = compute_strides(shape, axis_order)
+    data_cpu = NumpyTensor.empty(shape, dtype=np.dtype(dtype).name, strides=strides).tensor
 
-    if memory_layout == "F":
-        data_cpu = np.asfortranarray(data_cpu)
+    if np.issubdtype(dtype, np.complexfloating):
+        data_cpu[:] = (np.random.rand(*shape) + 1j * np.random.rand(*shape)).astype(dtype)
+    else:
+        data_cpu[:] = np.random.rand(*shape).astype(dtype)
 
     if package.__name__ == "torch":
         data_cpu = package.from_numpy(data_cpu)
@@ -153,10 +143,12 @@ def generate_random_data(package, memory_space, shape, dtype, stream, memory_lay
 
     data_cpu = dist_wrap_operand(data_cpu)
     assert isinstance(data_cpu, DistributedTensor)
+    assert data_cpu.strides == strides
     if memory_space == "gpu":
         device_id = nvmath.distributed.get_context().device_id
         data_gpu = to_gpu(data_cpu, device_id, stream, symmetric_memory)
         assert isinstance(data_gpu, DistributedTensor)
+        assert data_gpu.strides == strides
         assert data_gpu.is_symmetric_memory == (symmetric_memory == "nvshmem")
         return data_cpu, data_gpu
     else:

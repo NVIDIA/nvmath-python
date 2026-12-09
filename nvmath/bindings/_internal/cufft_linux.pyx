@@ -2,47 +2,65 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
-
-from libc.stdint cimport intptr_t, uintptr_t
-
-import threading
-
-from .utils import FunctionNotFoundError, NotSupportedError
-
-from cuda.pathfinder import load_nvidia_dynamic_lib
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
 
-###############################################################################
-# Extern
-###############################################################################
+# <<<< PREAMBLE CONTENT >>>>
 
-# You must 'from .utils import NotSupportedError' before using this template
+from libc.stdint cimport intptr_t
 
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlopen "dlopen"(const char*, int) nogil
+    const char* _cyb_dlerror "dlerror"() nogil
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    enum: _cyb_RTLD_NOW "RTLD_NOW"
+    enum: _cyb_RTLD_GLOBAL "RTLD_GLOBAL"
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
 
-cdef int get_cuda_version():
+import threading as _cyb_threading
+
+cdef int _cyb_get_cuda_version():
     cdef void* handle = NULL
     cdef int err, driver_ver = 0
 
     # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
+    handle = _cyb_dlopen('libcuda.so.1', _cyb_RTLD_NOW | _cyb_RTLD_GLOBAL)
     if handle == NULL:
-        err_msg = dlerror()
+        err_msg = _cyb_dlerror()
         raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
+    cuDriverGetVersion = _cyb_dlsym(handle, "cuDriverGetVersion")
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -51,14 +69,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cufft_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cufft_init = False
 
 cdef void* __cufftPlan1d = NULL
 cdef void* __cufftPlan2d = NULL
@@ -118,441 +144,430 @@ cdef void* __cufftGetPlanPropertyInt64 = NULL
 cdef void* __cufftResetPlanProperty = NULL
 cdef void* ____cufftXtSetJITCallback_12_7 = NULL
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cufft")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cufft() except -1 nogil:
-    global __py_cufft_init
-    if __py_cufft_init:
-        return 0
-
+cdef int _init_cufft() except -1 nogil:
+    global _cyb___py_cufft_init
     cdef void* handle = NULL
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cufft_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cufft_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load function
+        driver_ver = _cyb_get_cuda_version()
         global __cufftPlan1d
-        __cufftPlan1d = dlsym(RTLD_DEFAULT, 'cufftPlan1d')
+        __cufftPlan1d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftPlan1d')
         if __cufftPlan1d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftPlan1d = dlsym(handle, 'cufftPlan1d')
+            __cufftPlan1d = _cyb_dlsym(handle, 'cufftPlan1d')
 
         global __cufftPlan2d
-        __cufftPlan2d = dlsym(RTLD_DEFAULT, 'cufftPlan2d')
+        __cufftPlan2d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftPlan2d')
         if __cufftPlan2d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftPlan2d = dlsym(handle, 'cufftPlan2d')
+            __cufftPlan2d = _cyb_dlsym(handle, 'cufftPlan2d')
 
         global __cufftPlan3d
-        __cufftPlan3d = dlsym(RTLD_DEFAULT, 'cufftPlan3d')
+        __cufftPlan3d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftPlan3d')
         if __cufftPlan3d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftPlan3d = dlsym(handle, 'cufftPlan3d')
+            __cufftPlan3d = _cyb_dlsym(handle, 'cufftPlan3d')
 
         global __cufftPlanMany
-        __cufftPlanMany = dlsym(RTLD_DEFAULT, 'cufftPlanMany')
+        __cufftPlanMany = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftPlanMany')
         if __cufftPlanMany == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftPlanMany = dlsym(handle, 'cufftPlanMany')
+            __cufftPlanMany = _cyb_dlsym(handle, 'cufftPlanMany')
 
         global __cufftMakePlan1d
-        __cufftMakePlan1d = dlsym(RTLD_DEFAULT, 'cufftMakePlan1d')
+        __cufftMakePlan1d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftMakePlan1d')
         if __cufftMakePlan1d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftMakePlan1d = dlsym(handle, 'cufftMakePlan1d')
+            __cufftMakePlan1d = _cyb_dlsym(handle, 'cufftMakePlan1d')
 
         global __cufftMakePlan2d
-        __cufftMakePlan2d = dlsym(RTLD_DEFAULT, 'cufftMakePlan2d')
+        __cufftMakePlan2d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftMakePlan2d')
         if __cufftMakePlan2d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftMakePlan2d = dlsym(handle, 'cufftMakePlan2d')
+            __cufftMakePlan2d = _cyb_dlsym(handle, 'cufftMakePlan2d')
 
         global __cufftMakePlan3d
-        __cufftMakePlan3d = dlsym(RTLD_DEFAULT, 'cufftMakePlan3d')
+        __cufftMakePlan3d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftMakePlan3d')
         if __cufftMakePlan3d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftMakePlan3d = dlsym(handle, 'cufftMakePlan3d')
+            __cufftMakePlan3d = _cyb_dlsym(handle, 'cufftMakePlan3d')
 
         global __cufftMakePlanMany
-        __cufftMakePlanMany = dlsym(RTLD_DEFAULT, 'cufftMakePlanMany')
+        __cufftMakePlanMany = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftMakePlanMany')
         if __cufftMakePlanMany == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftMakePlanMany = dlsym(handle, 'cufftMakePlanMany')
+            __cufftMakePlanMany = _cyb_dlsym(handle, 'cufftMakePlanMany')
 
         global __cufftMakePlanMany64
-        __cufftMakePlanMany64 = dlsym(RTLD_DEFAULT, 'cufftMakePlanMany64')
+        __cufftMakePlanMany64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftMakePlanMany64')
         if __cufftMakePlanMany64 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftMakePlanMany64 = dlsym(handle, 'cufftMakePlanMany64')
+            __cufftMakePlanMany64 = _cyb_dlsym(handle, 'cufftMakePlanMany64')
 
         global __cufftGetSizeMany64
-        __cufftGetSizeMany64 = dlsym(RTLD_DEFAULT, 'cufftGetSizeMany64')
+        __cufftGetSizeMany64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetSizeMany64')
         if __cufftGetSizeMany64 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetSizeMany64 = dlsym(handle, 'cufftGetSizeMany64')
+            __cufftGetSizeMany64 = _cyb_dlsym(handle, 'cufftGetSizeMany64')
 
         global __cufftEstimate1d
-        __cufftEstimate1d = dlsym(RTLD_DEFAULT, 'cufftEstimate1d')
+        __cufftEstimate1d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftEstimate1d')
         if __cufftEstimate1d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftEstimate1d = dlsym(handle, 'cufftEstimate1d')
+            __cufftEstimate1d = _cyb_dlsym(handle, 'cufftEstimate1d')
 
         global __cufftEstimate2d
-        __cufftEstimate2d = dlsym(RTLD_DEFAULT, 'cufftEstimate2d')
+        __cufftEstimate2d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftEstimate2d')
         if __cufftEstimate2d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftEstimate2d = dlsym(handle, 'cufftEstimate2d')
+            __cufftEstimate2d = _cyb_dlsym(handle, 'cufftEstimate2d')
 
         global __cufftEstimate3d
-        __cufftEstimate3d = dlsym(RTLD_DEFAULT, 'cufftEstimate3d')
+        __cufftEstimate3d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftEstimate3d')
         if __cufftEstimate3d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftEstimate3d = dlsym(handle, 'cufftEstimate3d')
+            __cufftEstimate3d = _cyb_dlsym(handle, 'cufftEstimate3d')
 
         global __cufftEstimateMany
-        __cufftEstimateMany = dlsym(RTLD_DEFAULT, 'cufftEstimateMany')
+        __cufftEstimateMany = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftEstimateMany')
         if __cufftEstimateMany == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftEstimateMany = dlsym(handle, 'cufftEstimateMany')
+            __cufftEstimateMany = _cyb_dlsym(handle, 'cufftEstimateMany')
 
         global __cufftCreate
-        __cufftCreate = dlsym(RTLD_DEFAULT, 'cufftCreate')
+        __cufftCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftCreate')
         if __cufftCreate == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftCreate = dlsym(handle, 'cufftCreate')
+            __cufftCreate = _cyb_dlsym(handle, 'cufftCreate')
 
         global __cufftGetSize1d
-        __cufftGetSize1d = dlsym(RTLD_DEFAULT, 'cufftGetSize1d')
+        __cufftGetSize1d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetSize1d')
         if __cufftGetSize1d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetSize1d = dlsym(handle, 'cufftGetSize1d')
+            __cufftGetSize1d = _cyb_dlsym(handle, 'cufftGetSize1d')
 
         global __cufftGetSize2d
-        __cufftGetSize2d = dlsym(RTLD_DEFAULT, 'cufftGetSize2d')
+        __cufftGetSize2d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetSize2d')
         if __cufftGetSize2d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetSize2d = dlsym(handle, 'cufftGetSize2d')
+            __cufftGetSize2d = _cyb_dlsym(handle, 'cufftGetSize2d')
 
         global __cufftGetSize3d
-        __cufftGetSize3d = dlsym(RTLD_DEFAULT, 'cufftGetSize3d')
+        __cufftGetSize3d = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetSize3d')
         if __cufftGetSize3d == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetSize3d = dlsym(handle, 'cufftGetSize3d')
+            __cufftGetSize3d = _cyb_dlsym(handle, 'cufftGetSize3d')
 
         global __cufftGetSizeMany
-        __cufftGetSizeMany = dlsym(RTLD_DEFAULT, 'cufftGetSizeMany')
+        __cufftGetSizeMany = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetSizeMany')
         if __cufftGetSizeMany == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetSizeMany = dlsym(handle, 'cufftGetSizeMany')
+            __cufftGetSizeMany = _cyb_dlsym(handle, 'cufftGetSizeMany')
 
         global __cufftGetSize
-        __cufftGetSize = dlsym(RTLD_DEFAULT, 'cufftGetSize')
+        __cufftGetSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetSize')
         if __cufftGetSize == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetSize = dlsym(handle, 'cufftGetSize')
+            __cufftGetSize = _cyb_dlsym(handle, 'cufftGetSize')
 
         global __cufftSetWorkArea
-        __cufftSetWorkArea = dlsym(RTLD_DEFAULT, 'cufftSetWorkArea')
+        __cufftSetWorkArea = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftSetWorkArea')
         if __cufftSetWorkArea == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftSetWorkArea = dlsym(handle, 'cufftSetWorkArea')
+            __cufftSetWorkArea = _cyb_dlsym(handle, 'cufftSetWorkArea')
 
         global __cufftSetAutoAllocation
-        __cufftSetAutoAllocation = dlsym(RTLD_DEFAULT, 'cufftSetAutoAllocation')
+        __cufftSetAutoAllocation = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftSetAutoAllocation')
         if __cufftSetAutoAllocation == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftSetAutoAllocation = dlsym(handle, 'cufftSetAutoAllocation')
+            __cufftSetAutoAllocation = _cyb_dlsym(handle, 'cufftSetAutoAllocation')
 
         global __cufftExecC2C
-        __cufftExecC2C = dlsym(RTLD_DEFAULT, 'cufftExecC2C')
+        __cufftExecC2C = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftExecC2C')
         if __cufftExecC2C == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftExecC2C = dlsym(handle, 'cufftExecC2C')
+            __cufftExecC2C = _cyb_dlsym(handle, 'cufftExecC2C')
 
         global __cufftExecR2C
-        __cufftExecR2C = dlsym(RTLD_DEFAULT, 'cufftExecR2C')
+        __cufftExecR2C = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftExecR2C')
         if __cufftExecR2C == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftExecR2C = dlsym(handle, 'cufftExecR2C')
+            __cufftExecR2C = _cyb_dlsym(handle, 'cufftExecR2C')
 
         global __cufftExecC2R
-        __cufftExecC2R = dlsym(RTLD_DEFAULT, 'cufftExecC2R')
+        __cufftExecC2R = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftExecC2R')
         if __cufftExecC2R == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftExecC2R = dlsym(handle, 'cufftExecC2R')
+            __cufftExecC2R = _cyb_dlsym(handle, 'cufftExecC2R')
 
         global __cufftExecZ2Z
-        __cufftExecZ2Z = dlsym(RTLD_DEFAULT, 'cufftExecZ2Z')
+        __cufftExecZ2Z = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftExecZ2Z')
         if __cufftExecZ2Z == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftExecZ2Z = dlsym(handle, 'cufftExecZ2Z')
+            __cufftExecZ2Z = _cyb_dlsym(handle, 'cufftExecZ2Z')
 
         global __cufftExecD2Z
-        __cufftExecD2Z = dlsym(RTLD_DEFAULT, 'cufftExecD2Z')
+        __cufftExecD2Z = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftExecD2Z')
         if __cufftExecD2Z == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftExecD2Z = dlsym(handle, 'cufftExecD2Z')
+            __cufftExecD2Z = _cyb_dlsym(handle, 'cufftExecD2Z')
 
         global __cufftExecZ2D
-        __cufftExecZ2D = dlsym(RTLD_DEFAULT, 'cufftExecZ2D')
+        __cufftExecZ2D = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftExecZ2D')
         if __cufftExecZ2D == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftExecZ2D = dlsym(handle, 'cufftExecZ2D')
+            __cufftExecZ2D = _cyb_dlsym(handle, 'cufftExecZ2D')
 
         global __cufftSetStream
-        __cufftSetStream = dlsym(RTLD_DEFAULT, 'cufftSetStream')
+        __cufftSetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftSetStream')
         if __cufftSetStream == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftSetStream = dlsym(handle, 'cufftSetStream')
+            __cufftSetStream = _cyb_dlsym(handle, 'cufftSetStream')
 
         global __cufftDestroy
-        __cufftDestroy = dlsym(RTLD_DEFAULT, 'cufftDestroy')
+        __cufftDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftDestroy')
         if __cufftDestroy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftDestroy = dlsym(handle, 'cufftDestroy')
+            __cufftDestroy = _cyb_dlsym(handle, 'cufftDestroy')
 
         global __cufftGetVersion
-        __cufftGetVersion = dlsym(RTLD_DEFAULT, 'cufftGetVersion')
+        __cufftGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetVersion')
         if __cufftGetVersion == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetVersion = dlsym(handle, 'cufftGetVersion')
+            __cufftGetVersion = _cyb_dlsym(handle, 'cufftGetVersion')
 
         global __cufftGetProperty
-        __cufftGetProperty = dlsym(RTLD_DEFAULT, 'cufftGetProperty')
+        __cufftGetProperty = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetProperty')
         if __cufftGetProperty == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetProperty = dlsym(handle, 'cufftGetProperty')
+            __cufftGetProperty = _cyb_dlsym(handle, 'cufftGetProperty')
 
         global __cufftXtSetGPUs
-        __cufftXtSetGPUs = dlsym(RTLD_DEFAULT, 'cufftXtSetGPUs')
+        __cufftXtSetGPUs = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtSetGPUs')
         if __cufftXtSetGPUs == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtSetGPUs = dlsym(handle, 'cufftXtSetGPUs')
+            __cufftXtSetGPUs = _cyb_dlsym(handle, 'cufftXtSetGPUs')
 
         global __cufftXtMalloc
-        __cufftXtMalloc = dlsym(RTLD_DEFAULT, 'cufftXtMalloc')
+        __cufftXtMalloc = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtMalloc')
         if __cufftXtMalloc == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtMalloc = dlsym(handle, 'cufftXtMalloc')
+            __cufftXtMalloc = _cyb_dlsym(handle, 'cufftXtMalloc')
 
         global __cufftXtMemcpy
-        __cufftXtMemcpy = dlsym(RTLD_DEFAULT, 'cufftXtMemcpy')
+        __cufftXtMemcpy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtMemcpy')
         if __cufftXtMemcpy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtMemcpy = dlsym(handle, 'cufftXtMemcpy')
+            __cufftXtMemcpy = _cyb_dlsym(handle, 'cufftXtMemcpy')
 
         global __cufftXtFree
-        __cufftXtFree = dlsym(RTLD_DEFAULT, 'cufftXtFree')
+        __cufftXtFree = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtFree')
         if __cufftXtFree == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtFree = dlsym(handle, 'cufftXtFree')
+            __cufftXtFree = _cyb_dlsym(handle, 'cufftXtFree')
 
         global __cufftXtSetWorkArea
-        __cufftXtSetWorkArea = dlsym(RTLD_DEFAULT, 'cufftXtSetWorkArea')
+        __cufftXtSetWorkArea = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtSetWorkArea')
         if __cufftXtSetWorkArea == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtSetWorkArea = dlsym(handle, 'cufftXtSetWorkArea')
+            __cufftXtSetWorkArea = _cyb_dlsym(handle, 'cufftXtSetWorkArea')
 
         global __cufftXtExecDescriptorC2C
-        __cufftXtExecDescriptorC2C = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptorC2C')
+        __cufftXtExecDescriptorC2C = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptorC2C')
         if __cufftXtExecDescriptorC2C == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptorC2C = dlsym(handle, 'cufftXtExecDescriptorC2C')
+            __cufftXtExecDescriptorC2C = _cyb_dlsym(handle, 'cufftXtExecDescriptorC2C')
 
         global __cufftXtExecDescriptorR2C
-        __cufftXtExecDescriptorR2C = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptorR2C')
+        __cufftXtExecDescriptorR2C = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptorR2C')
         if __cufftXtExecDescriptorR2C == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptorR2C = dlsym(handle, 'cufftXtExecDescriptorR2C')
+            __cufftXtExecDescriptorR2C = _cyb_dlsym(handle, 'cufftXtExecDescriptorR2C')
 
         global __cufftXtExecDescriptorC2R
-        __cufftXtExecDescriptorC2R = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptorC2R')
+        __cufftXtExecDescriptorC2R = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptorC2R')
         if __cufftXtExecDescriptorC2R == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptorC2R = dlsym(handle, 'cufftXtExecDescriptorC2R')
+            __cufftXtExecDescriptorC2R = _cyb_dlsym(handle, 'cufftXtExecDescriptorC2R')
 
         global __cufftXtExecDescriptorZ2Z
-        __cufftXtExecDescriptorZ2Z = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptorZ2Z')
+        __cufftXtExecDescriptorZ2Z = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptorZ2Z')
         if __cufftXtExecDescriptorZ2Z == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptorZ2Z = dlsym(handle, 'cufftXtExecDescriptorZ2Z')
+            __cufftXtExecDescriptorZ2Z = _cyb_dlsym(handle, 'cufftXtExecDescriptorZ2Z')
 
         global __cufftXtExecDescriptorD2Z
-        __cufftXtExecDescriptorD2Z = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptorD2Z')
+        __cufftXtExecDescriptorD2Z = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptorD2Z')
         if __cufftXtExecDescriptorD2Z == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptorD2Z = dlsym(handle, 'cufftXtExecDescriptorD2Z')
+            __cufftXtExecDescriptorD2Z = _cyb_dlsym(handle, 'cufftXtExecDescriptorD2Z')
 
         global __cufftXtExecDescriptorZ2D
-        __cufftXtExecDescriptorZ2D = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptorZ2D')
+        __cufftXtExecDescriptorZ2D = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptorZ2D')
         if __cufftXtExecDescriptorZ2D == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptorZ2D = dlsym(handle, 'cufftXtExecDescriptorZ2D')
+            __cufftXtExecDescriptorZ2D = _cyb_dlsym(handle, 'cufftXtExecDescriptorZ2D')
 
         global __cufftXtQueryPlan
-        __cufftXtQueryPlan = dlsym(RTLD_DEFAULT, 'cufftXtQueryPlan')
+        __cufftXtQueryPlan = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtQueryPlan')
         if __cufftXtQueryPlan == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtQueryPlan = dlsym(handle, 'cufftXtQueryPlan')
+            __cufftXtQueryPlan = _cyb_dlsym(handle, 'cufftXtQueryPlan')
 
         global __cufftXtClearCallback
-        __cufftXtClearCallback = dlsym(RTLD_DEFAULT, 'cufftXtClearCallback')
+        __cufftXtClearCallback = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtClearCallback')
         if __cufftXtClearCallback == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtClearCallback = dlsym(handle, 'cufftXtClearCallback')
+            __cufftXtClearCallback = _cyb_dlsym(handle, 'cufftXtClearCallback')
 
         global __cufftXtSetCallbackSharedSize
-        __cufftXtSetCallbackSharedSize = dlsym(RTLD_DEFAULT, 'cufftXtSetCallbackSharedSize')
+        __cufftXtSetCallbackSharedSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtSetCallbackSharedSize')
         if __cufftXtSetCallbackSharedSize == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtSetCallbackSharedSize = dlsym(handle, 'cufftXtSetCallbackSharedSize')
+            __cufftXtSetCallbackSharedSize = _cyb_dlsym(handle, 'cufftXtSetCallbackSharedSize')
 
         global __cufftXtMakePlanMany
-        __cufftXtMakePlanMany = dlsym(RTLD_DEFAULT, 'cufftXtMakePlanMany')
+        __cufftXtMakePlanMany = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtMakePlanMany')
         if __cufftXtMakePlanMany == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtMakePlanMany = dlsym(handle, 'cufftXtMakePlanMany')
+            __cufftXtMakePlanMany = _cyb_dlsym(handle, 'cufftXtMakePlanMany')
 
         global __cufftXtGetSizeMany
-        __cufftXtGetSizeMany = dlsym(RTLD_DEFAULT, 'cufftXtGetSizeMany')
+        __cufftXtGetSizeMany = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtGetSizeMany')
         if __cufftXtGetSizeMany == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtGetSizeMany = dlsym(handle, 'cufftXtGetSizeMany')
+            __cufftXtGetSizeMany = _cyb_dlsym(handle, 'cufftXtGetSizeMany')
 
         global __cufftXtExec
-        __cufftXtExec = dlsym(RTLD_DEFAULT, 'cufftXtExec')
+        __cufftXtExec = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExec')
         if __cufftXtExec == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExec = dlsym(handle, 'cufftXtExec')
+            __cufftXtExec = _cyb_dlsym(handle, 'cufftXtExec')
 
         global __cufftXtExecDescriptor
-        __cufftXtExecDescriptor = dlsym(RTLD_DEFAULT, 'cufftXtExecDescriptor')
+        __cufftXtExecDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtExecDescriptor')
         if __cufftXtExecDescriptor == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtExecDescriptor = dlsym(handle, 'cufftXtExecDescriptor')
+            __cufftXtExecDescriptor = _cyb_dlsym(handle, 'cufftXtExecDescriptor')
 
         global __cufftXtSetWorkAreaPolicy
-        __cufftXtSetWorkAreaPolicy = dlsym(RTLD_DEFAULT, 'cufftXtSetWorkAreaPolicy')
+        __cufftXtSetWorkAreaPolicy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtSetWorkAreaPolicy')
         if __cufftXtSetWorkAreaPolicy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtSetWorkAreaPolicy = dlsym(handle, 'cufftXtSetWorkAreaPolicy')
+            __cufftXtSetWorkAreaPolicy = _cyb_dlsym(handle, 'cufftXtSetWorkAreaPolicy')
 
         global __cufftXtSetJITCallback
-        __cufftXtSetJITCallback = dlsym(RTLD_DEFAULT, 'cufftXtSetJITCallback')
+        __cufftXtSetJITCallback = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtSetJITCallback')
         if __cufftXtSetJITCallback == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtSetJITCallback = dlsym(handle, 'cufftXtSetJITCallback')
+            __cufftXtSetJITCallback = _cyb_dlsym(handle, 'cufftXtSetJITCallback')
 
         global __cufftXtSetSubformatDefault
-        __cufftXtSetSubformatDefault = dlsym(RTLD_DEFAULT, 'cufftXtSetSubformatDefault')
+        __cufftXtSetSubformatDefault = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftXtSetSubformatDefault')
         if __cufftXtSetSubformatDefault == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftXtSetSubformatDefault = dlsym(handle, 'cufftXtSetSubformatDefault')
+            __cufftXtSetSubformatDefault = _cyb_dlsym(handle, 'cufftXtSetSubformatDefault')
 
         global __cufftSetPlanPropertyInt64
-        __cufftSetPlanPropertyInt64 = dlsym(RTLD_DEFAULT, 'cufftSetPlanPropertyInt64')
+        __cufftSetPlanPropertyInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftSetPlanPropertyInt64')
         if __cufftSetPlanPropertyInt64 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftSetPlanPropertyInt64 = dlsym(handle, 'cufftSetPlanPropertyInt64')
+            __cufftSetPlanPropertyInt64 = _cyb_dlsym(handle, 'cufftSetPlanPropertyInt64')
 
         global __cufftGetPlanPropertyInt64
-        __cufftGetPlanPropertyInt64 = dlsym(RTLD_DEFAULT, 'cufftGetPlanPropertyInt64')
+        __cufftGetPlanPropertyInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftGetPlanPropertyInt64')
         if __cufftGetPlanPropertyInt64 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftGetPlanPropertyInt64 = dlsym(handle, 'cufftGetPlanPropertyInt64')
+            __cufftGetPlanPropertyInt64 = _cyb_dlsym(handle, 'cufftGetPlanPropertyInt64')
 
         global __cufftResetPlanProperty
-        __cufftResetPlanProperty = dlsym(RTLD_DEFAULT, 'cufftResetPlanProperty')
+        __cufftResetPlanProperty = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cufftResetPlanProperty')
         if __cufftResetPlanProperty == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cufftResetPlanProperty = dlsym(handle, 'cufftResetPlanProperty')
+            __cufftResetPlanProperty = _cyb_dlsym(handle, 'cufftResetPlanProperty')
 
         global ____cufftXtSetJITCallback_12_7
-        ____cufftXtSetJITCallback_12_7 = dlsym(RTLD_DEFAULT, '__cufftXtSetJITCallback_12_7')
+        ____cufftXtSetJITCallback_12_7 = _cyb_dlsym(_cyb_RTLD_DEFAULT, '__cufftXtSetJITCallback_12_7')
         if ____cufftXtSetJITCallback_12_7 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            ____cufftXtSetJITCallback_12_7 = dlsym(handle, '__cufftXtSetJITCallback_12_7')
+            ____cufftXtSetJITCallback_12_7 = _cyb_dlsym(handle, '__cufftXtSetJITCallback_12_7')
 
-        __py_cufft_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cufft_init, 1)
         return 0
 
+cdef inline int _check_or_init_cufft() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cufft_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cufft()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cufft()
     cdef dict data = {}
-
     global __cufftPlan1d
     data["__cufftPlan1d"] = <intptr_t>__cufftPlan1d
 
@@ -723,16 +738,22 @@ cpdef dict _inspect_function_pointers():
 
     global ____cufftXtSetJITCallback_12_7
     data["____cufftXtSetJITCallback_12_7"] = <intptr_t>____cufftXtSetJITCallback_12_7
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library(const int driver_ver) except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cufft")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

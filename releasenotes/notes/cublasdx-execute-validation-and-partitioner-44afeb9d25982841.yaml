@@ -1,0 +1,26 @@
+---
+deprecations:
+  - |
+    Calling ``compile_blas_map_idx2crd_partitioner``, ``compile_blas_is_thread_active``,
+    ``compile_blas_is_predicated`` and ``compile_blas_is_index_in_bounds`` from
+    ``nvmath.device.cublasdx`` without an ``accumulator`` layout is deprecated and emits
+    a ``DeprecationWarning``. Without it they keep the previous behavior and compile from
+    the suggested register layout of C, which matches only accumulators from
+    ``Matmul.suggest_accumulator()``. Pass the layout of the accumulator the device
+    function is called on.
+fixes:
+  - |
+    :meth:`nvmath.device.Matmul.execute` with opaque tensors now raises a typing error
+    when a tensor was created from a :class:`nvmath.device.Matmul` with a different
+    definition. Previously such tensors were silently reinterpreted with the receiver's
+    layout and produced wrong results. To reuse a buffer, wrap it again with
+    ``make_tensor(buffer, MM.get_layout_*())``.
+  - |
+    :meth:`nvmath.device.Matmul.execute` with opaque tensors now raises a typing error
+    when the tensors are not passed in A, B, C order. Previously swapped operands
+    compiled and produced wrong results.
+  - |
+    ``map_fragment_index``, ``is_thread_active``, ``is_predicated`` and
+    ``is_index_in_bounds`` on an accumulator from ``Matmul.get_accumulator()`` now use
+    that accumulator's layout. Previously they always used the suggested layout, so
+    a manual epilogue wrote fragment elements to wrong coordinates of C.

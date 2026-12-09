@@ -1,0 +1,7 @@
+---
+fixes:
+ - |
+   Fixed an issue where ``nvmath.distributed`` operations on PyTorch CPU tensors with
+   an explicit ``stream`` could leave the caller's current PyTorch CUDA stream set to
+   that stream after the call returned, instead of restoring the stream that was
+   current before the call.

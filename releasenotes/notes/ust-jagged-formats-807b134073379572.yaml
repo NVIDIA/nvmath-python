@@ -1,0 +1,8 @@
+---
+features:
+ - |
+   Added the ``ConstJagged`` (fixed offset) and ``VarJagged`` (per-row offset)
+   formats to :class:`nvmath.sparse.ust.NamedFormats`, based on the new
+   ``CONST_OFFSET`` and ``VAR_OFFSET`` level formats. The
+   :class:`nvmath.sparse.Matmul` and :func:`nvmath.sparse.matmul` APIs support
+   them through code generation.

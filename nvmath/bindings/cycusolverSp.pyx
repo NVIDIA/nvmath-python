@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport int64_t
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from ._internal cimport cusolverSp as _cusolverSp
 

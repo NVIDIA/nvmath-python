@@ -14,11 +14,17 @@ by raising inside the block.
 import contextlib
 import logging
 
+import numpy as np
 import pytest
 from cuda.core import MemoryResource
 
-from nvmath._internal.workspace import NumpyMemoryResource, Workspace
-from nvmath.memory import MemoryPointer
+from nvmath._internal.workspace import HostMemoryManager, MirroredWorkspace, Workspace, numpy_from_pointer
+from nvmath.memory import (
+    BaseCUDAMemoryManager,
+    BaseCUDAMemoryManagerAsync,
+    MemoryPointer,
+    _BaseCUDAMemoryManagerUnordered,
+)
 
 
 class _Sentinel(Exception):
@@ -48,19 +54,43 @@ class _FakeBuffer:
 # ---------------------------------------------------------------------------
 
 
+class FakeEvent:
+    """Stand-in for cuda.core.Event. Records host-blocking `sync()` calls.
+
+    Pass ``log`` to also append "event-sync" to a shared, ordered log — the unordered
+    release path syncs the event rather than the stream, so tests need to tell the two
+    host blocks apart."""
+
+    def __init__(self, log: list[str] | None = None):
+        self.syncs: int = 0
+        self._log = log
+
+    def sync(self) -> None:
+        self.syncs += 1
+        if self._log is not None:
+            self._log.append("event-sync")
+
+
 class FakeStream:
-    """Minimal Stream stand-in that records `wait()` and `sync()` calls."""
+    """Minimal Stream stand-in that records `wait()`, `sync()` and `record()` calls."""
 
     def __init__(self, name: str = "stream"):
         self.name = name
         self.waits: list = []
         self.syncs: int = 0
+        self.recorded: list[FakeEvent] = []
 
     def wait(self, event) -> None:
         self.waits.append(event)
 
     def sync(self) -> None:
         self.syncs += 1
+
+    def record(self, event: FakeEvent | None = None) -> FakeEvent:
+        # Mirrors cuda.core Stream.record(): no arg creates+returns a fresh Event.
+        ev = event if event is not None else FakeEvent()
+        self.recorded.append(ev)
+        return ev
 
     def __repr__(self) -> str:
         return f"FakeStream({self.name})"
@@ -69,44 +99,94 @@ class FakeStream:
 class FakeStreamHolder:
     """Mimics StreamHolder for the fields Workspace touches."""
 
-    def __init__(self, stream: FakeStream | None = None):
+    def __init__(self, stream: FakeStream | None = None, ptr: int | None = None):
         self.obj = stream if stream is not None else FakeStream()
         self.ctx = contextlib.nullcontext()
+        # Raw cudaStream_t handle; MirroredWorkspace passes it to memcpy_async.
+        self.ptr = ptr if ptr is not None else id(self.obj)
 
 
-class FakeAllocator:
-    """Synchronous allocator (`memalloc` only). Records calls; the produced
-    MemoryPointer carries a finalizer that records its address on free."""
+class _FakeAllocatorBase:
+    """Shared bookkeeping for the allocator doubles: bump-pointer addresses, a record of
+    every allocation call, and a finalizer that records the freed address.
 
-    def __init__(self, device_id: int = 0, logger=None, base_addr: int = 0x1000):
+    Subclasses add exactly one method — the protocol's allocation entry point — which is
+    what makes them match a single ``runtime_checkable`` Protocol.
+
+    ``log``, when given, additionally receives "alloc"/"free" entries so a test can assert
+    the ordering of allocator calls against the stream's and the event's ops.
+    """
+
+    _base_addr: int = 0x1000
+
+    def __init__(self, log: list[str] | None = None, device_id: int = 0, logger=None, base_addr: int | None = None):
         self.device_id = device_id
         self.logger = logger
         self.calls: list = []
-        self._next_addr = base_addr
         self.freed: list[int] = []
+        self._next_addr = self._base_addr if base_addr is None else base_addr
+        self._log = log
+
+    def _allocate(self, record: tuple) -> MemoryPointer:
+        addr = self._next_addr
+        self._next_addr += max(record[1], 1)
+        self.calls.append(record)
+        if self._log is not None:
+            self._log.append("alloc")
+
+        def _finalize(a=addr):
+            self.freed.append(a)
+            if self._log is not None:
+                self._log.append("free")
+
+        return MemoryPointer(addr, record[1], finalizer=_finalize)
+
+
+class FakeAllocator(_FakeAllocatorBase):
+    """Synchronous allocator (`memalloc` only)."""
+
+    _base_addr = 0x1000
 
     def memalloc(self, size: int) -> MemoryPointer:
-        addr = self._next_addr
-        self._next_addr += max(size, 1)
-        self.calls.append(("memalloc", size))
-        return MemoryPointer(addr, size, finalizer=lambda a=addr: self.freed.append(a))
+        return self._allocate(("memalloc", size))
 
 
-class FakeAsyncAllocator:
+class FakeAsyncAllocator(_FakeAllocatorBase):
     """Async allocator (`memalloc_async` only)."""
 
-    def __init__(self, device_id: int = 0, logger=None, base_addr: int = 0x2000):
-        self.device_id = device_id
-        self.logger = logger
-        self.calls: list = []
-        self._next_addr = base_addr
-        self.freed: list[int] = []
+    _base_addr = 0x2000
 
     def memalloc_async(self, size: int, stream) -> MemoryPointer:
-        addr = self._next_addr
-        self._next_addr += max(size, 1)
-        self.calls.append(("memalloc_async", size, stream))
-        return MemoryPointer(addr, size, finalizer=lambda a=addr: self.freed.append(a))
+        return self._allocate(("memalloc_async", size, stream))
+
+
+class LoggingStream(FakeStream):
+    """FakeStream that also appends each ordering op to a shared, ordered log.
+
+    Stream ops go into the same log as the allocator's and the event's, so a
+    ``log == ["event-sync", "free"]`` assertion is simultaneously a positive check on
+    the ordering and a negative check that the stream was never waited on or drained."""
+
+    def __init__(self, log: list[str], name: str = "stream"):
+        super().__init__(name)
+        self._log = log
+
+    def wait(self, event) -> None:
+        self._log.append("wait")
+        super().wait(event)
+
+    def sync(self) -> None:
+        self._log.append("sync")
+        super().sync()
+
+
+class FakeUnorderedAllocator(_FakeAllocatorBase):
+    """Unordered allocator (`memalloc_unordered` only) — accepts no stream anywhere."""
+
+    _base_addr = 0x7000
+
+    def memalloc_unordered(self, size: int) -> MemoryPointer:
+        return self._allocate(("memalloc_unordered", size))
 
 
 class BadAllocator:
@@ -900,92 +980,80 @@ def test_grow_late_binds_event(make_workspace):
 
 
 # ---------------------------------------------------------------------------
-# NumpyMemoryResource (host-only MemoryResource, no CUDA driver involvement)
+# HostMemoryManager (host-only _BaseCUDAMemoryManagerUnordered, no cuda.core)
 # ---------------------------------------------------------------------------
 
 
-class TestNumpyMemoryResource:
-    """Unit tests for NumpyMemoryResource in isolation.
+class TestHostMemoryManager:
+    """Unit tests for HostMemoryManager in isolation.
 
-    These tests do not exercise Workspace; they verify the MR satisfies the
-    cuda.core.MemoryResource contract on its own — same level of granularity
-    as the existing _FakeResource / FakePinnedResource tests, but with real
-    NumPy-backed allocations so we can also assert ctypes round-trip.
+    These tests do not exercise Workspace; they verify the class satisfies the
+    _BaseCUDAMemoryManagerUnordered contract on its own — real NumPy-backed
+    allocations, so we can also assert ctypes round-trip and real GC behavior.
     """
 
     def test_accessibility_flags(self):
-        mr = NumpyMemoryResource()
-        assert mr.is_host_accessible is True
-        assert mr.is_device_accessible is False
-        assert mr.device_id == -1
+        # device_id is fixed at -1 (not a constructor argument): host memory isn't
+        # bound to a device, and Workspace never dereferences it into a device
+        # context because is_device_accessible=False.
+        hm = HostMemoryManager()
+        assert hm.is_device_accessible is False
+        assert hm.device_id == -1
 
-    def test_allocate_returns_buffer_with_size_and_handle(self):
-        mr = NumpyMemoryResource()
-        buf = mr.allocate(64)
-        assert buf.size == 64
-        assert int(buf.handle) != 0  # numpy.empty(64) yields a real address
+    def test_memalloc_unordered_returns_pointer_with_size_and_device_ptr(self):
+        hm = HostMemoryManager()
+        ptr = hm.memalloc_unordered(64)
+        assert isinstance(ptr, MemoryPointer)
+        assert ptr.size == 64
+        assert ptr.device_ptr != 0  # numpy.empty(64) yields a real address
 
-    def test_distinct_allocations_have_distinct_handles(self):
-        mr = NumpyMemoryResource()
-        a = mr.allocate(64)
-        b = mr.allocate(64)
-        assert int(a.handle) != int(b.handle)
+    def test_distinct_allocations_have_distinct_device_ptr(self):
+        hm = HostMemoryManager()
+        a = hm.memalloc_unordered(64)
+        b = hm.memalloc_unordered(64)
+        assert a.device_ptr != b.device_ptr
 
-    def test_deallocate_removes_strong_ref_from_held(self):
-        mr = NumpyMemoryResource()
-        buf = mr.allocate(32)
-        ptr = int(buf.handle)
-        assert ptr in mr._held  # white-box: held keyed by ptr
-        mr.deallocate(ptr, 32)
-        assert ptr not in mr._held
+    def test_free_releases_backing_array(self, np_empty_spy):
+        """free() must drop the last strong reference to the backing ndarray, so it
+        becomes collectable — not just marked freed."""
+        hm = HostMemoryManager()
+        ptr = hm.memalloc_unordered(32)
+        (arr_ref,) = np_empty_spy
+        assert arr_ref() is not None  # still alive: finalizer hasn't run
 
-    def test_deallocate_unknown_ptr_is_noop(self):
-        # We use dict.pop(..., None), so a stray deallocate must not raise.
-        mr = NumpyMemoryResource()
-        mr.deallocate(0xDEADBEEF, 16)  # never allocated through us
+        ptr.free()
+        assert arr_ref() is None  # finalizer's `del arr` was the last reference
 
-    def test_ctypes_roundtrip_writes_visible_in_held_array(self):
-        """Bytes written through Buffer.handle land in the retained ndarray."""
+    def test_double_free_raises(self):
+        hm = HostMemoryManager()
+        ptr = hm.memalloc_unordered(16)
+        ptr.free()
+        with pytest.raises(RuntimeError, match="already been freed"):
+            ptr.free()
+
+    def test_ctypes_roundtrip_before_free(self):
+        """Bytes written through device_ptr are readable back through a second
+        ctypes view at the same address, while the buffer is still live."""
         import ctypes
 
-        import numpy as np
-
-        mr = NumpyMemoryResource()
-        buf = mr.allocate(32)
-        ptr = int(buf.handle)
-        c_view = (ctypes.c_char * 32).from_address(ptr)
-        # Write a known pattern via the raw C buffer view.
-        c_view[:8] = b"abcdefgh"
-        retained = mr._held[ptr]
-        # The retained ndarray (uint8) must reflect the same bytes.
-        assert bytes(retained[:8].tobytes()) == b"abcdefgh"
-        # And a NumPy view built from the address agrees.
-        ndview = np.ndarray(shape=(32,), dtype=np.uint8, buffer=c_view)
-        assert bytes(ndview[:8].tobytes()) == b"abcdefgh"
+        hm = HostMemoryManager()
+        ptr = hm.memalloc_unordered(32)
+        write_view = (ctypes.c_char * 32).from_address(ptr.device_ptr)
+        write_view[:8] = b"abcdefgh"
+        read_view = (ctypes.c_char * 8).from_address(ptr.device_ptr)
+        assert bytes(read_view) == b"abcdefgh"
+        ptr.free()
 
     def test_zero_byte_allocation_safe(self):
-        """allocate(0) must not crash; deallocate(0-sized) must be balanced.
+        """memalloc_unordered(0) must not crash; free() must not raise.
 
         numpy.empty(0) is well-defined and has a valid (if non-dereferenceable)
         ctypes.data; we just need the lifecycle to round-trip cleanly.
         """
-        mr = NumpyMemoryResource()
-        buf = mr.allocate(0)
-        assert buf.size == 0
-        ptr = int(buf.handle)
-        # ptr may be zero or non-zero depending on platform/NumPy version; either
-        # way the resource must allow deallocation without raising.
-        mr.deallocate(ptr, 0)
-        assert ptr not in mr._held
-
-    def test_allocate_ignores_stream_argument(self):
-        """Stream argument is documented as ignored on host-only MRs."""
-        mr = NumpyMemoryResource()
-        # Pass an arbitrary non-None object to confirm we don't try to use it.
-        sentinel = object()
-        buf = mr.allocate(8, stream=sentinel)
-        assert buf.size == 8
-        mr.deallocate(int(buf.handle), 8, stream=sentinel)
+        hm = HostMemoryManager()
+        ptr = hm.memalloc_unordered(0)
+        assert ptr.size == 0
+        ptr.free()
 
 
 # ---------------------------------------------------------------------------
@@ -1012,27 +1080,30 @@ def trip_device_ctx(monkeypatch):
 class TestCUDAlessWorkspace:
     """Workspace running with no CUDA driver involvement.
 
-    Triggered when the allocator is a ``cuda.core.MemoryResource`` with
-    ``is_device_accessible=False`` (e.g. ``NumpyMemoryResource``). These tests
-    install a tripwire on ``utils.device_ctx`` to assert the host-only path
-    really doesn't reach into the CUDA driver.
+    Triggered when the allocator's ``is_device_accessible`` attribute is ``False`` —
+    a ``cuda.core.MemoryResource`` with that flag set, or a
+    ``_BaseCUDAMemoryManagerUnordered`` implementation that opts out of it (e.g.
+    ``HostMemoryManager``). These tests install a tripwire on ``utils.device_ctx`` to
+    assert the host-only path really doesn't reach into the CUDA driver.
     """
 
-    def test_numpy_mr_no_device_ctx_no_stream(self, logger, trip_device_ctx):
-        """Allocate via NumpyMemoryResource without entering device_ctx or
-        a stream context. raw_ptr is a usable host address (ctypes round-trip)."""
+    def test_host_memory_manager_no_device_ctx_no_stream(self, logger, trip_device_ctx):
+        """Allocate via HostMemoryManager without entering device_ctx or a stream
+        context. raw_ptr is a usable host address (ctypes round-trip)."""
         import ctypes
 
-        mr = NumpyMemoryResource()
-        ws = Workspace(mr, logger=logger)
+        hm = HostMemoryManager()
+        ws = Workspace(hm, logger=logger)
         ws.set_size(64)
         with ws.allocate_perhaps(None, get_last_event=None):
             addr = ws.raw_ptr
             assert addr != 0
-            buf = (ctypes.c_char * 64).from_address(addr)
-            buf[:8] = b"abcdefgh"
-            # The retained ndarray reflects what we wrote through ctypes.
-            assert bytes(mr._held[addr][:8].tobytes()) == b"abcdefgh"
+            write_view = (ctypes.c_char * 64).from_address(addr)
+            write_view[:8] = b"abcdefgh"
+            # A second ctypes view at the same address confirms the write landed in
+            # real, independently-addressable memory (not e.g. a Python-side copy).
+            read_view = (ctypes.c_char * 8).from_address(addr)
+            assert bytes(read_view) == b"abcdefgh"
             # No CUDA stream was retained on Workspace.
             assert ws.stream is None
         # On normal exit the buffer is kept for reuse, like every other path.
@@ -1062,62 +1133,104 @@ class TestCUDAlessWorkspace:
         with pytest.raises(TypeError, match="requires stream_holder"), ws.allocate_perhaps(None, get_last_event=None):
             pass
 
-    def test_release_passes_none_stream_to_buffer_close(self, logger, trip_device_ctx):
-        """release() in host-only mode (NumpyMemoryResource) must invoke
-        Buffer.close(stream=None) — no stream wait, no device_ctx, but the
-        dealloc must still fire."""
-        mr = NumpyMemoryResource()  # is_device_accessible=False → host-only path
-        ws = Workspace(mr, logger=logger)
+    def test_release_frees_without_device_ctx_or_stream(self, logger, trip_device_ctx, np_empty_spy):
+        """release() in host-only mode (HostMemoryManager) must free the buffer with
+        no stream wait and no device_ctx — but the dealloc must still fire."""
+        hm = HostMemoryManager()
+        ws = Workspace(hm, logger=logger)
         ws.set_size(64)
         with ws.allocate_perhaps(None, get_last_event=None) as ws_ctx:
-            addr = ws_ctx.raw_ptr
-            assert addr in mr._held
+            (arr_ref,) = np_empty_spy
+            assert arr_ref() is not None
             ws_ctx.release(None)
-            assert addr not in mr._held  # deallocate fired with stream=None
+            assert arr_ref() is None  # the backing array was actually released
         assert ws.ptr is None
 
     def test_is_device_accessible_cache_per_allocator_kind(self, logger):
-        """_is_device_accessible mirrors the allocator's cuda.core property and
-        drives the device + stream context dispatch."""
-        # Numpy MR (not device-accessible).
-        assert Workspace(NumpyMemoryResource(), logger=logger)._is_device_accessible is False
+        """_is_device_accessible mirrors the allocator's is_device_accessible attribute
+        and drives the device + stream context dispatch."""
+        # HostMemoryManager (unordered protocol, opts out of device-accessibility).
+        assert Workspace(HostMemoryManager(), logger=logger)._is_device_accessible is False
         # Pinned MR (host-accessible AND device-accessible — pinned memory is mapped).
         assert Workspace(FakePinnedResource(), logger=logger)._is_device_accessible is True
         # Device-only MR.
         assert Workspace(FakeDeviceResource(), logger=logger)._is_device_accessible is True
-        # Legacy allocators are not MemoryResource — device-accessible by default.
+        # Legacy allocators with no is_device_accessible attribute — device-accessible
+        # by default (FakeAllocator is BaseCUDAMemoryManager, not the unordered protocol).
         assert Workspace(FakeAllocator(), logger=logger)._is_device_accessible is True
+        # An unordered allocator that does NOT opt out is also device-accessible by
+        # default (e.g. NvshmemMemoryManager, CublasMpMemoryManager).
+        assert Workspace(FakeUnorderedAllocator(), logger=logger, device_id=0)._is_device_accessible is True
 
-    def test_grow_path_works_without_cuda(self, logger, trip_device_ctx):
+    def test_grow_path_works_without_cuda(self, logger, trip_device_ctx, np_empty_spy):
         """set_size(small) -> allocate -> set_size(big) -> allocate releases
         the old buffer and allocates a new one, all without CUDA."""
-        mr = NumpyMemoryResource()
-        ws = Workspace(mr, logger=logger)
+        hm = HostMemoryManager()
+        ws = Workspace(hm, logger=logger)
         ws.set_size(32)
         with ws.allocate_perhaps(None, get_last_event=None):
             small_addr = ws.raw_ptr
-        assert small_addr in mr._held
+        (small_ref,) = np_empty_spy
         ws.set_size(256)
         with ws.allocate_perhaps(None, get_last_event=None):
             big_addr = ws.raw_ptr
             assert big_addr != small_addr
             assert ws.allocated_size == 256
         # Old buffer was released on the grow path.
-        assert small_addr not in mr._held
+        assert small_ref() is None
+
+    def test_zero_byte_with_host_memory_manager_takes_legacy_shortcut(self, logger, trip_device_ctx, np_empty_spy):
+        """The 0-byte fast path that returns a MemoryPointer(0,0) sentinel fires for
+        every non-MemoryResource allocator, including HostMemoryManager — the
+        allocator's memalloc_unordered is never called."""
+        hm = HostMemoryManager()
+        ws = Workspace(hm, logger=logger)
+        ws.set_size(0)
+        with ws.allocate_perhaps(None, get_last_event=None):
+            assert ws.ptr is not None
+            assert ws.size == 0
+            assert ws.raw_ptr == 0
+        assert np_empty_spy == []  # memalloc_unordered(0) never reached numpy.empty
 
     def test_zero_byte_with_memory_resource_does_not_take_legacy_shortcut(self, logger, trip_device_ctx):
-        """The 0-byte fast path that returns a MemoryPointer(0,0) sentinel only
-        fires for legacy allocators. With a MemoryResource (NumpyMemoryResource
-        here), allocate(0) is dispatched normally and yields a real Buffer."""
-        mr = NumpyMemoryResource()
+        """The 0-byte sentinel shortcut is specific to non-MemoryResource allocators
+        (Workspace._allocate_perhaps checks `not isinstance(allocator, MemoryResource)`).
+        A host-only MemoryResource — no longer shipped in-tree, since HostMemoryManager
+        replaced that role, but still a valid third-party shape — must keep dispatching
+        through allocate(0) for a real Buffer rather than taking the sentinel shortcut."""
+
+        class HostOnlyResource(MemoryResource):
+            def __init__(self):
+                self.calls: list = []
+
+            def allocate(self, size: int, *, stream=None):
+                self.calls.append(size)
+                return _FakeBuffer(handle=0x9000, size=size, mr=self)
+
+            def deallocate(self, ptr, size, stream=None):
+                pass
+
+            @property
+            def is_device_accessible(self) -> bool:
+                return False
+
+            @property
+            def is_host_accessible(self) -> bool:
+                return True
+
+            @property
+            def device_id(self) -> int:
+                return -1
+
+        mr = HostOnlyResource()
         ws = Workspace(mr, logger=logger)
         ws.set_size(0)
         with ws.allocate_perhaps(None, get_last_event=None):
             # Real Buffer of size 0, not a sentinel MemoryPointer.
             assert ws.ptr is not None
             assert ws.size == 0
-            # raw_ptr returns whatever numpy.empty(0) yielded (well-defined int).
             _ = ws.raw_ptr  # must not raise
+        assert mr.calls == [0]  # allocate(0) was actually called, unlike the sentinel path
 
     def test_device_path_unchanged_with_real_stream_holder(self, logger, stub_device_ctx):
         """Regression guard: a device-accessible MR with a real stream_holder
@@ -1137,15 +1250,15 @@ class TestCUDAlessWorkspace:
         typed numpy view over the workspace buffer, fill via numpy, read back.
 
         Until NumPyWorkspaceView lands (see internal/design/NUMPYVIEW.md), this
-        validates the underlying contract: NumpyMemoryResource + Workspace +
+        validates the underlying contract: HostMemoryManager + Workspace +
         ctypes.from_address + np.ndarray(buffer=...) round-trip cleanly.
         """
         import ctypes
 
         import numpy as np
 
-        mr = NumpyMemoryResource()
-        ws = Workspace(mr, logger=logger)
+        hm = HostMemoryManager()
+        ws = Workspace(hm, logger=logger)
         ws.set_size(64)  # 16 float32 elements
         with ws.allocate_perhaps(None, get_last_event=None):
             addr = ws.raw_ptr
@@ -1176,4 +1289,367 @@ class TestCUDAlessWorkspace:
         # Escape hatch: passing device_id explicitly succeeds.
         ws = Workspace(ThirdPartyAlloc(), logger=logger, device_id=0)
         assert ws._device_id == 0
-        assert ws._is_device_accessible is True
+
+
+# ---------------------------------------------------------------------------
+# MirroredWorkspace: host<->device copies and the raw_ptr_host barrier
+# ---------------------------------------------------------------------------
+
+
+def _make_mirror(logger, size, *, host_base=0x4000, dev_base=0x5000):
+    """Build a MirroredWorkspace over host-pinned + device MemoryResource doubles."""
+    host = FakePinnedResource(base_addr=host_base)
+    dev = FakeDeviceResource(base_addr=dev_base)
+    mw = MirroredWorkspace(host, dev, logger, device_id=0, label="mw")
+    mw.set_size(size)
+    return mw, host, dev
+
+
+@pytest.fixture
+def memcpy_spy(monkeypatch):
+    """Capture (dst, src, size, stream_ptr) for each memcpy_async the module issues."""
+    calls: list[tuple[int, int, int, int]] = []
+
+    def _spy(dst, src, size, stream):
+        calls.append((dst, src, size, stream))
+
+    monkeypatch.setattr("nvmath._internal.workspace.memcpy_async", _spy)
+    return calls
+
+
+class TestMirroredWorkspaceSync:
+    def test_copy_to_device_copies_and_records(self, logger, stub_device_ctx, memcpy_spy):
+        mw, host, dev = _make_mirror(logger, 64)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            dev_ptr = mw.raw_ptr_device
+            host_ptr = mw._host.raw_ptr
+            mw.copy_to_device(holder)
+            # H->D: destination is device, source is host.
+            assert memcpy_spy == [(dev_ptr, host_ptr, 64, holder.ptr)]
+            assert isinstance(mw.last_copy_event, FakeEvent)
+            assert mw.last_copy_event is holder.obj.recorded[-1]
+
+    def test_copy_to_host_copies_and_records(self, logger, stub_device_ctx, memcpy_spy):
+        mw, host, dev = _make_mirror(logger, 64)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            dev_ptr = mw.raw_ptr_device
+            host_ptr = mw._host.raw_ptr
+            mw.copy_to_host(holder)
+            # D->H: destination is host, source is device.
+            assert memcpy_spy == [(host_ptr, dev_ptr, 64, holder.ptr)]
+            assert mw.last_copy_event is holder.obj.recorded[-1]
+
+    def test_raw_ptr_host_is_plain_no_barrier(self, logger, stub_device_ctx, memcpy_spy):
+        # raw_ptr_host is a plain property — it does NOT auto-sync last_copy_event.
+        # The consumer must drain the event manually before accessing the host buffer.
+        mw, host, dev = _make_mirror(logger, 32)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            mw.copy_to_host(holder)
+            ev = mw.last_copy_event
+            assert ev.syncs == 0
+            _ = mw.raw_ptr_host  # plain property: does not touch ev
+            assert ev.syncs == 0
+            assert mw.last_copy_event is ev  # event still pending
+            # Consumer is responsible for syncing before reading the host buffer.
+            mw.last_copy_event.sync()
+            mw.last_copy_event = None
+            assert ev.syncs == 1
+            assert mw.last_copy_event is None
+
+    def test_raw_ptr_device_never_drains(self, logger, stub_device_ctx, memcpy_spy):
+        mw, host, dev = _make_mirror(logger, 32)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            mw.copy_to_device(holder)
+            ev = mw.last_copy_event
+            _ = mw.raw_ptr_device  # device access is stream-ordered: no host block
+            assert ev.syncs == 0
+            assert mw.last_copy_event is ev
+
+    def test_size_zero_no_copy_no_event(self, logger, stub_device_ctx, memcpy_spy):
+        mw, host, dev = _make_mirror(logger, 0)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            mw.copy_to_device(holder)
+            mw.copy_to_host(holder)
+            assert memcpy_spy == []
+            assert holder.obj.recorded == []
+            assert mw.last_copy_event is None
+            _ = mw.raw_ptr_host  # safe: no pending event, plain property
+
+    def test_release_clears_pending_event(self, logger, stub_device_ctx, memcpy_spy):
+        mw, host, dev = _make_mirror(logger, 16)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            mw.copy_to_device(holder)
+            assert mw.last_copy_event is not None
+            mw.release(None)  # buffer freed: pending event must be dropped
+            assert mw.last_copy_event is None
+
+    def test_normal_exit_preserves_pending_event(self, logger, stub_device_ctx, memcpy_spy):
+        # Buffers are kept for reuse on normal exit, so a copy enqueued but not yet
+        # drained must still be honored by the consumer at the next execute call.
+        mw, host, dev = _make_mirror(logger, 16)
+        holder = FakeStreamHolder()
+        with mw.allocate_perhaps(holder, get_last_event=None):
+            mw.copy_to_host(holder)
+            ev = mw.last_copy_event
+        assert mw.last_copy_event is ev  # survived normal exit
+        with mw.allocate_perhaps(holder, get_last_event=None):  # reuse (no realloc)
+            # Consumer must drain manually before accessing the host buffer.
+            mw.last_copy_event.sync()
+            mw.last_copy_event = None
+            assert ev.syncs == 1
+            assert mw.last_copy_event is None
+
+    def test_exception_exit_clears_pending_event(self, logger, stub_device_ctx, memcpy_spy):
+        mw, host, dev = _make_mirror(logger, 16)
+        holder = FakeStreamHolder()
+        with pytest.raises(_Sentinel), mw.allocate_perhaps(holder, get_last_event=None):
+            mw.copy_to_device(holder)
+            assert mw.last_copy_event is not None
+            raise _Sentinel  # inner halves release; event must be dropped
+        assert mw.last_copy_event is None
+
+
+class TestNumpyFromPointer:
+    """`numpy_from_pointer` wraps a raw host address as a zero-copy numpy view.
+
+    Each case keeps a live `np.empty`/`np.zeros` buffer as the address owner so the
+    pointer stays valid for the test's duration; the view aliases `owner.ctypes.data`.
+    Pure host — no CUDA device or `Fake*` doubles needed.
+    """
+
+    def test_aliases_zero_copy_writethrough(self):
+        owner = np.zeros(16, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, (4,), np.int32)
+        assert view.flags.writeable
+        # Write through the view -> visible in the backing buffer.
+        view[:] = [1, 2, 3, 4]
+        assert list(owner.view(np.int32)) == [1, 2, 3, 4]
+        # Write through the backing buffer -> visible in the view (vice-versa).
+        owner.view(np.int32)[2] = 99
+        assert view[2] == 99
+
+    def test_scalar_shape_is_zero_d(self):
+        owner = np.zeros(4, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, (), np.int32)
+        assert view.shape == ()
+        view[()] = 7
+        assert view.item() == 7
+
+    def test_int_shape_gives_1d(self):
+        owner = np.zeros(5 * 4, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, 5, np.int32)
+        assert view.shape == (5,)
+
+    def test_2d_shape_c_contiguous(self):
+        owner = np.zeros(2 * 3 * 4, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, (2, 3), np.int32)
+        assert view.shape == (2, 3)
+        assert view.flags.c_contiguous
+        view[:] = [[1, 2, 3], [4, 5, 6]]
+        assert list(owner.view(np.int32)) == [1, 2, 3, 4, 5, 6]
+
+    def test_byte_span_matches_shape_times_itemsize(self):
+        owner = np.zeros(64, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, (3, 5), np.float64)
+        assert view.size == 15
+        assert view.nbytes == 15 * np.dtype(np.float64).itemsize
+
+    def test_dtype_by_name(self):
+        owner = np.zeros(8, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, 2, "int32")
+        view[:] = [10, 20]
+        assert list(owner.view(np.int32)) == [10, 20]
+
+    def test_complex128_dtype(self):
+        # complex128 is exactly the dtype np.ctypeslib.as_ctypes_type rejects; the
+        # c_byte + frombuffer path handles it.
+        owner = np.zeros(2 * 16, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, 2, np.complex128)
+        view[:] = [1 + 2j, 3 - 4j]
+        assert list(owner.view(np.complex128)) == [1 + 2j, 3 - 4j]
+
+    def test_structured_dtype(self):
+        # Structured dtypes also defeat as_ctypes_type in general; verify field access.
+        dt = np.dtype([("a", np.int32), ("b", np.float64)])
+        owner = np.zeros(dt.itemsize, dtype=np.uint8)
+        view = numpy_from_pointer(owner.ctypes.data, 1, dt)
+        view[0]["a"] = 5
+        view[0]["b"] = 2.5
+        readback = owner.view(dt)
+        assert readback[0]["a"] == 5
+        assert readback[0]["b"] == 2.5
+
+    def test_reinterpret_same_address_different_dtype(self):
+        owner = np.zeros(8, dtype=np.uint8)
+        as_i32 = numpy_from_pointer(owner.ctypes.data, 2, np.int32)
+        as_i64 = numpy_from_pointer(owner.ctypes.data, 1, np.int64)
+        as_i32[:] = [0, 1]  # low word 0, high word 1
+        assert as_i64.item() == (1 << 32)
+
+
+# ---------------------------------------------------------------------------
+# _BaseCUDAMemoryManagerUnordered
+# ---------------------------------------------------------------------------
+
+
+def _make_unordered(logger, size, **kwargs):
+    """Workspace over a FakeUnorderedAllocator, plus the shared log and stream holder."""
+    log: list[str] = []
+    alloc = FakeUnorderedAllocator(log)
+    ws = Workspace(alloc, logger=logger, label="unordered ws", **kwargs)
+    ws.set_size(size)
+    return ws, alloc, log, FakeStreamHolder(LoggingStream(log))
+
+
+class TestUnorderedProtocolDispatch:
+    """The three legacy protocols must stay mutually exclusive: dispatch is
+    structural, and each protocol declares a differently-named allocation method.
+    If these ever overlap, Workspace silently picks the wrong ordering strategy."""
+
+    def test_unordered_allocator_matches_only_its_own_protocol(self):
+        alloc = FakeUnorderedAllocator()
+        assert isinstance(alloc, _BaseCUDAMemoryManagerUnordered)
+        assert not isinstance(alloc, BaseCUDAMemoryManager)
+        assert not isinstance(alloc, BaseCUDAMemoryManagerAsync)
+
+    def test_ordered_allocators_do_not_match_unordered(self):
+        assert not isinstance(FakeAllocator(), _BaseCUDAMemoryManagerUnordered)
+        assert not isinstance(FakeAsyncAllocator(), _BaseCUDAMemoryManagerUnordered)
+
+    def test_uses_memalloc_unordered_with_no_stream(self, logger, stub_device_ctx):
+        ws, alloc, _log, holder = _make_unordered(logger, 128)
+        with ws.allocate_perhaps(holder, get_last_event=None):
+            pass
+        # No stream argument anywhere in the call — that's the whole point.
+        assert alloc.calls == [("memalloc_unordered", 128)]
+
+
+class TestUnorderedStreamOrdering:
+    """Workspace owns the ordering for this protocol: a host drain of the
+    allocation stream before freeing. Allocation needs no drain — a fresh buffer
+    cannot be referenced by work already enqueued on the stream."""
+
+    def test_allocation_does_not_drain(self, logger, stub_device_ctx):
+        ws, _alloc, log, holder = _make_unordered(logger, 128)
+        with ws.allocate_perhaps(holder, get_last_event=None):
+            assert log == ["alloc"]
+        assert holder.obj.syncs == 0
+
+    def test_release_syncs_the_event_then_frees(self, logger, stub_device_ctx):
+        ws, alloc, log, holder = _make_unordered(logger, 128)
+        event = FakeEvent(log)
+        with ws.allocate_perhaps(holder, get_last_event=lambda: event):
+            del log[:]  # drop the allocation-side ops; assert on the release only
+            ws.release(event)
+        # The event is synced directly: no stream.wait is enqueued (the free blocks the
+        # host anyway) and the stream is never drained (that would also wait for
+        # unrelated work queued behind the compute).
+        assert log == ["event-sync", "free"]
+        assert holder.obj.waits == []
+        assert holder.obj.syncs == 0
+        assert alloc.freed == [0x7000]
+
+    def test_release_without_event_does_not_block(self, logger, stub_device_ctx):
+        # last_compute_event is a required argument precisely so the consumer must state
+        # whether there is pending compute. None is that statement, so there is nothing
+        # to order against and the release must not host-block.
+        ws, _alloc, log, holder = _make_unordered(logger, 128)
+        with ws.allocate_perhaps(holder, get_last_event=None):
+            del log[:]
+            ws.release(None)
+        assert log == ["free"]
+        assert holder.obj.syncs == 0
+
+    def test_grow_path_syncs_event_before_releasing_old_buffer(self, logger, stub_device_ctx):
+        ws, alloc, log, holder = _make_unordered(logger, 64)
+        event = FakeEvent(log)
+        with ws.allocate_perhaps(holder, get_last_event=lambda: event):
+            pass
+        ws.set_size(256)
+        del log[:]
+        with ws.allocate_perhaps(holder, get_last_event=lambda: event):
+            pass
+        # Old buffer: sync the event, then free. New buffer: allocated without any wait.
+        assert log == ["event-sync", "free", "alloc"]
+        assert alloc.calls == [("memalloc_unordered", 64), ("memalloc_unordered", 256)]
+
+    def test_exception_path_syncs_event_before_free(self, logger, stub_device_ctx):
+        ws, alloc, log, holder = _make_unordered(logger, 128)
+        event = FakeEvent(log)
+        with pytest.raises(_Sentinel):  # noqa: SIM117
+            with ws.allocate_perhaps(holder, get_last_event=lambda: event):
+                del log[:]
+                raise _Sentinel
+        assert log == ["event-sync", "free"]
+        assert ws.ptr is None
+        assert alloc.freed == [0x7000]
+
+    def test_reuse_does_not_redrain(self, logger, stub_device_ctx):
+        # A reused buffer never touches the allocator, so there is nothing to order.
+        ws, alloc, log, holder = _make_unordered(logger, 128)
+        with ws.allocate_perhaps(holder, get_last_event=None):
+            pass
+        del log[:]
+        with ws.allocate_perhaps(holder, get_last_event=None):
+            pass
+        assert log == []
+        assert len(alloc.calls) == 1
+
+    def test_zero_size_bypasses_allocator_and_drain(self, logger, stub_device_ctx):
+        # The 0-byte sentinel never reaches the allocator, and no kernel can be reading
+        # zero bytes, so the release-side drain is skipped too.
+        ws, alloc, log, holder = _make_unordered(logger, 0)
+        with ws.allocate_perhaps(holder, get_last_event=None):
+            assert ws.raw_ptr == 0
+        assert alloc.calls == []
+        assert log == []
+        ws.release(FakeEvent(log))
+        assert log == []
+
+
+class TestOrderedAllocatorsUnaffected:
+    """Guards against the unordered branch capturing the stream-ordered
+    allocators — that would add a host block to every cupy/torch release."""
+
+    @pytest.mark.parametrize("alloc_factory", [FakeAllocator, FakeAsyncAllocator], ids=["sync", "async"])
+    def test_enqueues_wait_and_never_host_blocks(self, logger, stub_device_ctx, alloc_factory):
+        """The ordered protocols keep the enqueue-a-wait behaviour. Only the unordered
+        path host-blocks, so a regression that collapsed the two would show up here as a
+        stray event sync."""
+        alloc = alloc_factory()
+        ws = Workspace(alloc, logger=logger, label="ws")
+        ws.set_size(128)
+        holder = FakeStreamHolder()
+        event = FakeEvent()
+        with ws.allocate_perhaps(holder, get_last_event=lambda: event):
+            ws.release(event)
+        assert holder.obj.waits == [event]
+        assert event.syncs == 0
+        assert holder.obj.syncs == 0
+
+
+class TestMirroredWorkspaceUnorderedDevice:
+    def test_both_halves_release(self, logger, stub_device_ctx):
+        log: list[str] = []
+        host = FakePinnedResource(base_addr=0x4000)
+        dev = FakeUnorderedAllocator(log, base_addr=0x7000)
+        mw = MirroredWorkspace(host, dev, logger, device_id=0, label="mw")
+        mw.set_size(64)
+        holder = FakeStreamHolder(LoggingStream(log))
+        event = FakeEvent(log)
+        with mw.allocate_perhaps(holder, get_last_event=lambda: event):
+            assert mw.raw_ptr_device == 0x7000
+        mw.release(event)
+        assert dev.freed == [0x7000]
+        assert host.freed == [0x4000]
+        # Device half is unordered → the event is synced; host half is a stream-ordered
+        # MemoryResource → closed on the stream without a host block.
+        assert "event-sync" in log
+        assert holder.obj.syncs == 0
+        assert host.deallocate_streams == [holder.obj]

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed unexpected ``DeprecationWarning`` messages about ``transpose_mode``
+    caused by internal property access when compiling device matrix multiplication
+    operations or creating their Numba types.

@@ -1,0 +1,60 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+experimental:
+#  - Backward incompatible changes
+  - |
+    When ``arrangement`` of ``Solver`` is given as a single element, the
+    omitted trailing elements now default to that element instead of
+    ``'col_major'``, which matches the cuSOLVERDx default. Passing
+    ``arrangement=('row_major',)`` therefore lays out B and C as row major,
+    where it previously laid out B as column major.
+  - |
+    When ``leading_dimensions`` of ``Solver`` is given as a single element,
+    ``ldb`` now defaults to ``lda`` instead of the value deduced from ``size``
+    and ``arrangement``, which matches the cuSOLVERDx default.
+  - |
+    The ``job`` property of ``Solver`` now returns a tuple of two values
+    instead of a single string, so code reading ``solver.job`` for ``'htev'``
+    and ``'heev'`` has to compare against ``job_u`` and ``job_vt``.
+  - |
+    The ``arrangement`` and ``leading_dimensions`` properties of ``Solver`` now
+    return three elements instead of two.
+  - |
+    The default leading dimensions deduced for functions that take no B matrix,
+    such as ``'geqrf'`` and ``'heev'``, are no longer reported as 0.
+features:
+#  - Non-breaking additions or performance improvements
+  - |
+    The ``Solver`` device API now exposes the cuSOLVERDx ``'modified_lu'``,
+    ``'bdsvd'`` and ``'gesvd'`` functions, adding modified LU factorization of
+    an orthonormal matrix and singular value decomposition of bidiagonal and
+    general matrices. They require libmathdx 0.4.2 or later (CUDA Toolkit 13).
+  - |
+    The ``job`` parameter of ``Solver`` now also accepts a sequence of two
+    values, ``(job_u, job_vt)``, which selects the left and the right singular
+    vectors separately for ``'bdsvd'`` and ``'gesvd'``. A single value is
+    applied to both sides.
+  - |
+    The ``arrangement`` and ``leading_dimensions`` parameters of ``Solver`` now
+    accept up to three elements, describing the third matrix used by the
+    singular value decomposition functions. Omitted trailing elements of
+    ``arrangement`` default to ``arr_A``, and ``leading_dimensions`` accepts 0
+    for a matrix that the function does not use. The new ``c_arrangement`` and
+    ``ldc`` properties expose the third element.
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+doc:
+#  - Notable documentation changes
+  - |
+    The cuSOLVERDx device API documentation now lists the ``'modified_lu'``,
+    ``'bdsvd'`` and ``'gesvd'`` functions, and marks each function with the
+    libmathdx version that introduced it.

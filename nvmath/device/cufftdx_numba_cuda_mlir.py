@@ -12,7 +12,7 @@ from nvmath.device.common_cuda import get_default_code_type
 from nvmath.device.common_numba_cuda_mlir import HostDescriptorBase, get_array_pointer, register_dummy_type
 from nvmath.device.cufftdx import FFT, compile_fft_execute
 
-from .cufftdx_backend import _FFT_COMPILED_ARGS, _FFT_DEFINITION_ARGS
+from .cufftdx_backend import _FFT_COMPILED_ARGS, _FFT_DEFINITION_ARGS, select_execute_api
 
 
 class FFTType(HostDescriptorBase):
@@ -48,21 +48,17 @@ def ol_execute(fft_numba, thread_data, smem=None):
     if is_smem and smem.dtype != value_type:
         raise ValueError(f"Smem dtype {smem.dtype} does not match value type {value_type}")
 
-    execute_api = (
-        "register_memory" if fft.execution == "Block" and is_smem else "shared_memory" if fft.execution == "Block" else None
-    )
-
     code, symbol = compile_fft_execute(
         fft,
         code_type=get_default_code_type(),
-        execute_api=execute_api,
+        execute_api=select_execute_api(fft.execution, has_workspace=is_smem),
     )
 
     if not is_smem:
         sig = types.void(types.CPointer(value_type))
         device_func = declare_device(symbol, sig, link=LTOIR(code.data), abi="c")
 
-        def impl(fft_numba, thread_data, smem=None):
+        def impl(_, thread_data, smem=None):
             ptr = get_array_pointer(thread_data)
             device_func(ptr)
 
@@ -71,7 +67,7 @@ def ol_execute(fft_numba, thread_data, smem=None):
         sig = types.void(types.CPointer(value_type), types.CPointer(value_type))
         device_func = declare_device(symbol, sig, link=LTOIR(code.data), abi="c")
 
-        def impl(fft_numba, thread_data, smem=None):
+        def impl(_, thread_data, smem=None):
             tptr = get_array_pointer(thread_data)
             sptr = get_array_pointer(smem)
             device_func(tptr, sptr)

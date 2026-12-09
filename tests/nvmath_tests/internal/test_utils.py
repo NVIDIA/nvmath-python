@@ -5,7 +5,7 @@
 import numpy as np
 import pytest
 
-from nvmath._internal.utils import get_addresses_of_elements
+from nvmath._internal.utils import check_no_lazy_conjugation, get_addresses_of_elements, lazy_conjugation_error
 
 # ---------------------------------------------------------------------------
 # Helpers shared by get_addresses_of_elements tests
@@ -128,3 +128,43 @@ def test_traversal_order_2d_last_axis_fastest():
         for col in range(ncols - 1):
             idx = row * ncols + col
             assert addrs[idx + 1] - addrs[idx] == expected_step
+
+
+# ---------------------------------------------------------------------------
+# check_no_lazy_conjugation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["single", "sequence"])
+def test_check_no_lazy_conjugation(batched):
+    torch = pytest.importorskip("torch")
+    from nvmath.internal import tensor_wrapper
+
+    x = torch.randn(4, dtype=torch.complex64)
+    wrap = tensor_wrapper.wrap_operand
+    plain = wrap(x)
+    conj = wrap(x.conj())
+
+    def operands(*holders):
+        return list(holders) if batched else holders[-1]
+
+    # No flag set, or the conjugation is resolved.
+    check_no_lazy_conjugation(operands(plain), name="operand 'x'")
+    check_no_lazy_conjugation(operands(wrap(x.conj().resolve_conj())), name="operand 'x'")
+
+    # A lazily conjugated operand is rejected, and the error names it and the fix.
+    with pytest.raises(ValueError, match=r"lazy conjugation of operand 'x'.*resolve_conj\(\)"):
+        check_no_lazy_conjugation(operands(plain, conj), name="operand 'x'")
+
+    # The returning variant gives the same error without raising it.
+    assert lazy_conjugation_error(operands(plain), name="operand 'x'") is None
+    error = lazy_conjugation_error(operands(plain, conj), name="operand 'x'")
+    assert isinstance(error, ValueError)
+    assert "lazy conjugation of operand 'x'" in str(error)
+
+
+def test_check_no_lazy_conjugation_numpy():
+    from nvmath.internal import tensor_wrapper
+
+    # Frameworks without lazy flags never raise.
+    check_no_lazy_conjugation(tensor_wrapper.wrap_operand(np.ones(4, dtype=np.complex64)), name="operand 'x'")

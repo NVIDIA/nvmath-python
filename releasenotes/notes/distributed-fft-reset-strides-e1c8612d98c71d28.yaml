@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Fixed :meth:`nvmath.distributed.fft.FFT.reset_operand` to reject GPU replacement
+    operands whose strides differ from those expected by the FFT plan. Previously,
+    these resets could silently produce incorrect results.

@@ -8,6 +8,12 @@ from libc.stdint cimport (
     int64_t,
     intptr_t,
 )
+from libcpp.vector cimport vector as _cyb_vector
+from nvmath.bindings._internal.utils cimport (
+    get_resource_ptr as _cyb_get_resource_ptr,
+    get_resource_ptrs as _cyb_get_resource_ptrs,
+    nullable_unique_ptr as _cyb_nullable_unique_ptr,
+)
 
 from enum import IntEnum as _cyb_IntEnum
 
@@ -27,13 +33,12 @@ cdef intptr_t _cyb_get_buffer_pointer(buf, Py_ssize_t size, readonly=True) excep
             status = _cyb_cpython.PyObject_GetBuffer(buf, &view, flags)
             if size != -1:
                 assert view.len == size
-            assert view.ndim == 1
         except Exception as e:
             adj = "writable " if not readonly else ""
             raise ValueError(
                 "buf must be None, a Python int representing the pointer "
-                f"address to a valid buffer, or a 1D contiguous {adj}"
-                f"buffer, of size {size}"
+                f"address to a valid buffer, or a contiguous {adj}"
+                f"buffer (a ctypes object, NumPy array, bytes, ...), of size {size}"
             ) from e
         else:
             ptr = <intptr_t>view.buf
@@ -1019,6 +1024,91 @@ class CusolverdxJob(_cyb_IntEnum):
     OVERWRITE_VECTORS = CUSOLVERDX_JOB_OVERWRITE_VECTORS
     SOME_VECTORS = CUSOLVERDX_JOB_SOME_VECTORS
 
+class NvcompdxAlgorithm(_cyb_IntEnum):
+    """
+    Compression algorithm.
+
+    See `nvcompdxAlgorithm`.
+    """
+    LZ4 = NVCOMPDX_ALGORITHM_LZ4
+    ANS = NVCOMPDX_ALGORITHM_ANS
+
+class NvcompdxDirection(_cyb_IntEnum):
+    """
+    Compression direction.  For `NVCOMPDX_DIRECTION_COMPRESS` the device
+    function signature is: `void compress(const void* input, void* output,
+    const unsigned long long* input_size, unsigned long long* output_size,
+    unsigned char* shmem, unsigned char* tmp)` where `input` points to
+    uncompressed data, `output` receives compressed data, `*input_size` is
+    the uncompressed chunk size in bytes, `*output_size` is written with
+    the compressed size, `shmem` is a shared-memory scratch buffer of at
+    least `NVCOMPDX_TRAIT_SHMEM_SIZE_GROUP` bytes, and `tmp` is a global-
+    memory scratch buffer of at least `NVCOMPDX_TRAIT_TMP_SIZE_GROUP`
+    bytes.  For `NVCOMPDX_DIRECTION_DECOMPRESS` the device function
+    signature is: `void decompress(const void* input, void* output, const
+    unsigned long long* input_size, unsigned long long* output_size,
+    unsigned char* shmem, unsigned char* tmp)` where `input` points to
+    compressed data, `output` receives decompressed data, `*input_size` is
+    the compressed chunk size, and `*output_size` is written with the
+    decompressed size. Pass `output = nullptr` to query only the
+    decompressed size without decompressing.  With
+    `COMMONDX_FUNCTION_ABI_TILE`, both directions use: `void symbol(const
+    void* input, const unsigned long long input_size, unsigned char* tmp,
+    void* output, unsigned long long* output_size, void* shmem)` where
+    `input_size` and the global-memory scratch pointer `tmp` are passed by
+    value.  The actual symbol name can be retrieved using
+    `NVCOMPDX_TRAIT_SYMBOL_NAME` .
+
+    See `nvcompdxDirection`.
+    """
+    COMPRESS = NVCOMPDX_DIRECTION_COMPRESS
+    DECOMPRESS = NVCOMPDX_DIRECTION_DECOMPRESS
+
+class NvcompdxBlockWarpCompleteness(_cyb_IntEnum):
+    """
+    Whether every warp in a block is complete.  Used as the second element
+    of `NVCOMPDX_OPERATOR_BLOCK_WARP` and `NVCOMPDX_TRAIT_BLOCK_WARP`. The
+    first element is the warp count.
+
+    See `nvcompdxBlockWarpCompleteness`.
+    """
+    INCOMPLETE = NVCOMPDX_BLOCK_WARP_INCOMPLETE
+    COMPLETE = NVCOMPDX_BLOCK_WARP_COMPLETE
+
+class NvcompdxOperatorType(_cyb_IntEnum):
+    """
+    Operators.  The set of supported nvCOMPDx operators.
+
+    See `nvcompdxOperatorType`.
+    """
+    ALGORITHM = NVCOMPDX_OPERATOR_ALGORITHM
+    DIRECTION = NVCOMPDX_OPERATOR_DIRECTION
+    DATATYPE = NVCOMPDX_OPERATOR_DATATYPE
+    MAX_UNCOMP_CHUNK_SIZE = NVCOMPDX_OPERATOR_MAX_UNCOMP_CHUNK_SIZE
+    SM = NVCOMPDX_OPERATOR_SM
+    EXECUTION = NVCOMPDX_OPERATOR_EXECUTION
+    BLOCK_DIM = NVCOMPDX_OPERATOR_BLOCK_DIM
+    BLOCK_WARP = NVCOMPDX_OPERATOR_BLOCK_WARP
+    FUNCTION_ABI = NVCOMPDX_OPERATOR_FUNCTION_ABI
+
+class NvcompdxTraitType(_cyb_IntEnum):
+    """
+    Traits.  The set of supported types of traits that can be accessed from
+    finalized sources that use nvCOMPDx.
+
+    See `nvcompdxTraitType`.
+    """
+    SHMEM_SIZE_GROUP = NVCOMPDX_TRAIT_SHMEM_SIZE_GROUP
+    TMP_SIZE_GROUP = NVCOMPDX_TRAIT_TMP_SIZE_GROUP
+    MAX_COMP_CHUNK_SIZE = NVCOMPDX_TRAIT_MAX_COMP_CHUNK_SIZE
+    SHMEM_ALIGNMENT = NVCOMPDX_TRAIT_SHMEM_ALIGNMENT
+    TMP_ALIGNMENT = NVCOMPDX_TRAIT_TMP_ALIGNMENT
+    INPUT_ALIGNMENT = NVCOMPDX_TRAIT_INPUT_ALIGNMENT
+    OUTPUT_ALIGNMENT = NVCOMPDX_TRAIT_OUTPUT_ALIGNMENT
+    BLOCK_DIM = NVCOMPDX_TRAIT_BLOCK_DIM
+    SYMBOL_NAME = NVCOMPDX_TRAIT_SYMBOL_NAME
+    BLOCK_WARP = NVCOMPDX_TRAIT_BLOCK_WARP
+
 
 ###############################################################################
 # Error handling
@@ -1107,8 +1197,8 @@ cpdef commondx_set_code_option_int64s(long long int code, int option, size_t cou
 
     .. seealso:: `commondxSetCodeOptionInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _values_
-    get_resource_ptr[int64_t](_values_, values, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _values_
+    _cyb_get_resource_ptr[int64_t](_values_, values, <int64_t*>NULL)
     with nogil:
         __status__ = commondxSetCodeOptionInt64s(<commondxCode>code, <_CommondxOption>option, count, <long long int*>(_values_.data()))
     check_status(__status__)
@@ -1168,8 +1258,8 @@ cpdef commondx_get_code_options_int64s(long long int code, int option, size_t si
 
     .. seealso:: `commondxGetCodeOptionsInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = commondxGetCodeOptionsInt64s(<commondxCode>code, <_CommondxOption>option, size, <long long int*>(_array_.data()))
     check_status(__status__)
@@ -1244,8 +1334,8 @@ cpdef commondx_get_code_ltoir_sizes(long long int code, size_t size, out):
 
     .. seealso:: `commondxGetCodeLTOIRSizes`
     """
-    cdef nullable_unique_ptr[ vector[size_t] ] _out_
-    get_resource_ptr[size_t](_out_, out, <size_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[size_t] ] _out_
+    _cyb_get_resource_ptr[size_t](_out_, out, <size_t*>NULL)
     with nogil:
         __status__ = commondxGetCodeLTOIRSizes(<commondxCode>code, size, <size_t*>(_out_.data()))
     check_status(__status__)
@@ -1268,8 +1358,8 @@ cpdef commondx_get_code_ltoirs(long long int code, size_t size, out):
 
     .. seealso:: `commondxGetCodeLTOIRs`
     """
-    cdef nullable_unique_ptr[ vector[void*] ] _out_
-    get_resource_ptrs[void](_out_, out, <void*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _out_
+    _cyb_get_resource_ptrs[void](_out_, out, <void*>NULL)
     with nogil:
         __status__ = commondxGetCodeLTOIRs(<commondxCode>code, size, <void**>(_out_.data()))
     check_status(__status__)
@@ -1407,8 +1497,8 @@ cpdef cublasdx_set_operator_int64s(long long int handle, int op, size_t count, a
 
     .. seealso:: `cublasdxSetOperatorInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxSetOperatorInt64s(<cublasdxDescriptor>handle, <_CublasdxOperatorType>op, count, <const long long int*>(_array_.data()))
     check_status(__status__)
@@ -1464,10 +1554,10 @@ cpdef long long int cublasdx_create_tensor_strided(int memory_space, int value_t
 
     .. seealso:: `cublasdxCreateTensorStrided`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _shape_
-    get_resource_ptr[int64_t](_shape_, shape, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _stride_
-    get_resource_ptr[int64_t](_stride_, stride, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _shape_
+    _cyb_get_resource_ptr[int64_t](_shape_, shape, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _stride_
+    _cyb_get_resource_ptr[int64_t](_stride_, stride, <int64_t*>NULL)
     cdef cublasdxTensor tensor
     with nogil:
         __status__ = cublasdxCreateTensorStrided(<_CublasdxMemorySpace>memory_space, <_CommondxValueType>value_type, <void*>ptr, rank, <long long int*>(_shape_.data()), <long long int*>(_stride_.data()), &tensor)
@@ -1602,8 +1692,8 @@ cpdef cublasdx_finalize_tensors(size_t count, array):
 
     .. seealso:: `cublasdxFinalizeTensors`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxFinalizeTensors(count, <const cublasdxTensor*>(_array_.data()))
     check_status(__status__)
@@ -1621,8 +1711,8 @@ cpdef cublasdx_finalize_pipelines(size_t count, array):
 
     .. seealso:: `cublasdxFinalizePipelines`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxFinalizePipelines(count, <const cublasdxPipeline*>(_array_.data()))
     check_status(__status__)
@@ -1645,10 +1735,10 @@ cpdef cublasdx_finalize(size_t count_tensors, tensors, size_t count_pipelines, p
 
     .. seealso:: `cublasdxFinalize`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _tensors_
-    get_resource_ptr[int64_t](_tensors_, tensors, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _pipelines_
-    get_resource_ptr[int64_t](_pipelines_, pipelines, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _tensors_
+    _cyb_get_resource_ptr[int64_t](_tensors_, tensors, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _pipelines_
+    _cyb_get_resource_ptr[int64_t](_pipelines_, pipelines, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxFinalize(count_tensors, <const cublasdxTensor*>(_tensors_.data()), count_pipelines, <const cublasdxPipeline*>(_pipelines_.data()))
     check_status(__status__)
@@ -1712,8 +1802,8 @@ cpdef cublasdx_get_pipeline_trait_int64s(long long int pipeline, int trait, size
 
     .. seealso:: `cublasdxGetPipelineTraitInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxGetPipelineTraitInt64s(<cublasdxPipeline>pipeline, <_CublasdxPipelineTrait>trait, count, <long long int*>(_array_.data()))
     check_status(__status__)
@@ -1820,8 +1910,8 @@ cpdef long long int cublasdx_create_device_function(long long int handle, int de
 
     .. seealso:: `cublasdxCreateDeviceFunction`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     cdef cublasdxDeviceFunction device_function
     with nogil:
         __status__ = cublasdxCreateDeviceFunction(<cublasdxDescriptor>handle, <_CublasdxDeviceFunctionType>device_function_type, count, <const cublasdxTensor*>(_array_.data()), &device_function)
@@ -1869,10 +1959,10 @@ cpdef long long int cublasdx_create_device_function_with_pipelines(long long int
 
     .. seealso:: `cublasdxCreateDeviceFunctionWithPipelines`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _tensors_
-    get_resource_ptr[int64_t](_tensors_, tensors, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _pipelines_
-    get_resource_ptr[int64_t](_pipelines_, pipelines, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _tensors_
+    _cyb_get_resource_ptr[int64_t](_tensors_, tensors, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _pipelines_
+    _cyb_get_resource_ptr[int64_t](_pipelines_, pipelines, <int64_t*>NULL)
     cdef cublasdxDeviceFunction device_function
     with nogil:
         __status__ = cublasdxCreateDeviceFunctionWithPipelines(<cublasdxDescriptor>handle, <_CublasdxDeviceFunctionType>device_function_type, tensor_count, <const cublasdxTensor*>(_tensors_.data()), pipeline_count, <const cublasdxPipeline*>(_pipelines_.data()), &device_function)
@@ -1894,8 +1984,8 @@ cpdef cublasdx_finalize_device_functions(long long int code, size_t count, array
 
     .. seealso:: `cublasdxFinalizeDeviceFunctions`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxFinalizeDeviceFunctions(<commondxCode>code, count, <const cublasdxDeviceFunction*>(_array_.data()))
     check_status(__status__)
@@ -2058,8 +2148,8 @@ cpdef cublasdx_get_trait_int64s(long long int handle, int trait, size_t count, a
 
     .. seealso:: `cublasdxGetTraitInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxGetTraitInt64s(<cublasdxDescriptor>handle, <_CublasdxTraitType>trait, count, <long long int*>(_array_.data()))
     check_status(__status__)
@@ -2179,8 +2269,8 @@ cpdef size_t cufftdx_get_knob_int64size(long long int handle, size_t num_knobs, 
 
     .. seealso:: `cufftdxGetKnobInt64Size`
     """
-    cdef nullable_unique_ptr[ vector[int] ] _knobs_ptr_
-    get_resource_ptr[int](_knobs_ptr_, knobs_ptr, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _knobs_ptr_
+    _cyb_get_resource_ptr[int](_knobs_ptr_, knobs_ptr, <int*>NULL)
     cdef size_t size
     with nogil:
         __status__ = cufftdxGetKnobInt64Size(<cufftdxDescriptor>handle, num_knobs, <_CufftdxKnobType*>(_knobs_ptr_.data()), &size)
@@ -2205,8 +2295,8 @@ cpdef cufftdx_get_knob_int64s(long long int handle, size_t num_knobs, knobs_ptr,
 
     .. seealso:: `cufftdxGetKnobInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int] ] _knobs_ptr_
-    get_resource_ptr[int](_knobs_ptr_, knobs_ptr, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _knobs_ptr_
+    _cyb_get_resource_ptr[int](_knobs_ptr_, knobs_ptr, <int*>NULL)
     with nogil:
         __status__ = cufftdxGetKnobInt64s(<cufftdxDescriptor>handle, num_knobs, <_CufftdxKnobType*>(_knobs_ptr_.data()), size, <long long int*>values)
     check_status(__status__)
@@ -2244,8 +2334,8 @@ cpdef cufftdx_set_operator_int64s(long long int handle, int op, size_t count, ar
 
     .. seealso:: `cufftdxSetOperatorInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cufftdxSetOperatorInt64s(<cufftdxDescriptor>handle, <_CufftdxOperatorType>op, count, <const long long int*>(_array_.data()))
     check_status(__status__)
@@ -2360,8 +2450,8 @@ cpdef cufftdx_get_trait_int64s(long long int handle, int trait, size_t count, ar
 
     .. seealso:: `cufftdxGetTraitInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cufftdxGetTraitInt64s(<cufftdxDescriptor>handle, <_CufftdxTraitType>trait, count, <long long int*>(_array_.data()))
     check_status(__status__)
@@ -2519,8 +2609,8 @@ cpdef cusolverdx_set_operator_int64s(long long int handle, int op, size_t count,
 
     .. seealso:: `cusolverdxSetOperatorInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _array_
-    get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
     with nogil:
         __status__ = cusolverdxSetOperatorInt64s(<cusolverdxDescriptor>handle, <_CusolverdxOperatorType>op, count, <const long long int*>(_array_.data()))
     check_status(__status__)
@@ -2677,8 +2767,8 @@ cpdef cusolverdx_get_trait_int64s(long long int handle, int trait, size_t count,
 
     .. seealso:: `cusolverdxGetTraitInt64s`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _values_
-    get_resource_ptr[int64_t](_values_, values, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _values_
+    _cyb_get_resource_ptr[int64_t](_values_, values, <int64_t*>NULL)
     with nogil:
         __status__ = cusolverdxGetTraitInt64s(<cusolverdxDescriptor>handle, <_CusolverdxTraitType>trait, count, <long long int*>(_values_.data()))
     check_status(__status__)
@@ -2833,8 +2923,8 @@ cpdef curanddx_set_operator_doubles(long long int handle, int op, size_t count, 
 
     .. seealso:: `curanddxSetOperatorDoubles`
     """
-    cdef nullable_unique_ptr[ vector[double] ] _values_
-    get_resource_ptr[double](_values_, values, <double*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[double] ] _values_
+    _cyb_get_resource_ptr[double](_values_, values, <double*>NULL)
     with nogil:
         __status__ = curanddxSetOperatorDoubles(<curanddxDescriptor>handle, <_CuranddxOperatorType>op, count, <double*>(_values_.data()))
     check_status(__status__)
@@ -3114,8 +3204,8 @@ cpdef cublasdx_finalize_codes(long long int code, size_t count, handles):
 
     .. seealso:: `cublasdxFinalizeCodes`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _handles_
-    get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _handles_
+    _cyb_get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
     with nogil:
         __status__ = cublasdxFinalizeCodes(<commondxCode>code, count, <const cublasdxDescriptor*>(_handles_.data()))
     check_status(__status__)
@@ -3135,8 +3225,8 @@ cpdef cufftdx_finalize_codes(long long int code, size_t count, handles):
 
     .. seealso:: `cufftdxFinalizeCodes`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _handles_
-    get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _handles_
+    _cyb_get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
     with nogil:
         __status__ = cufftdxFinalizeCodes(<commondxCode>code, count, <const cufftdxDescriptor*>(_handles_.data()))
     check_status(__status__)
@@ -3156,8 +3246,8 @@ cpdef cusolverdx_finalize_codes(long long int code, size_t count, handles):
 
     .. seealso:: `cusolverdxFinalizeCodes`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _handles_
-    get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _handles_
+    _cyb_get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
     with nogil:
         __status__ = cusolverdxFinalizeCodes(<commondxCode>code, count, <const cusolverdxDescriptor*>(_handles_.data()))
     check_status(__status__)
@@ -3177,9 +3267,374 @@ cpdef curanddx_finalize_codes(long long int code, size_t count, handles):
 
     .. seealso:: `curanddxFinalizeCodes`
     """
-    cdef nullable_unique_ptr[ vector[int64_t] ] _handles_
-    get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _handles_
+    _cyb_get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
     with nogil:
         __status__ = curanddxFinalizeCodes(<commondxCode>code, count, <const curanddxDescriptor*>(_handles_.data()))
     check_status(__status__)
+
+
+cpdef tuple nvcompdx_get_version():
+    """Returns the major.minor.patch version of nvCOMPDx.
+
+    Returns:
+        A 3-tuple containing:
+        - int: The major version.
+        - int: The minor version.
+        - int: The patch version.
+
+    .. seealso:: `nvcompdxGetVersion`
+    """
+    cdef int major
+    cdef int minor
+    cdef int patch
+    with nogil:
+        __status__ = nvcompdxGetVersion(&major, &minor, &patch)
+    check_status(__status__)
+    return (major, minor, patch)
+
+
+cpdef long long int nvcompdx_create_descriptor() except? 0:
+    """Creates an nvCOMPDx descriptor.
+
+    Returns:
+        long long int: A pointer to a descriptor handle. As output, an
+            initialized nvCOMPDx descriptor.
+
+    .. seealso:: `nvcompdxCreateDescriptor`
+    """
+    cdef nvcompdxDescriptor handle
+    with nogil:
+        __status__ = nvcompdxCreateDescriptor(&handle)
+    check_status(__status__)
+    return <long long int>handle
+
+
+cpdef nvcompdx_set_operator_int64(long long int handle, int op, long long int value):
+    """Sets an integer operator on an nvCOMPDx descriptor.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        op (NvcompdxOperatorType): The operator to set.
+        value (long long int): A value for the operator.
+
+    .. seealso:: `nvcompdxSetOperatorInt64`
+    """
+    with nogil:
+        __status__ = nvcompdxSetOperatorInt64(<nvcompdxDescriptor>handle, <_NvcompdxOperatorType>op, value)
+    check_status(__status__)
+
+
+cpdef nvcompdx_set_operator_int64s(long long int handle, int op, size_t count, array):
+    """Sets an integer array operator on an nvCOMPDx descriptor.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        op (NvcompdxOperatorType): The operator to set.
+        count (size_t): The number of entries in the array value.
+        array (object): A pointer to at least count integers. It can be:
+
+            - an :class:`int` as the pointer address to the array, or
+            - a Python sequence of ``int64_t``.
+
+    .. seealso:: `nvcompdxSetOperatorInt64s`
+    """
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _array_
+    _cyb_get_resource_ptr[int64_t](_array_, array, <int64_t*>NULL)
+    with nogil:
+        __status__ = nvcompdxSetOperatorInt64s(<nvcompdxDescriptor>handle, <_NvcompdxOperatorType>op, count, <const long long int*>(_array_.data()))
+    check_status(__status__)
+
+
+cpdef nvcompdx_set_option_str(long long int handle, int opt, value):
+    """Sets a C-string option on an nvCOMPDx descriptor.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        opt (CommondxOption): The option to set.
+        value (str): The value for the option.
+
+    .. seealso:: `nvcompdxSetOptionStr`
+    """
+    if not isinstance(value, str):
+        raise TypeError("value must be a Python str")
+    cdef bytes _temp_value_ = (<str>value).encode()
+    cdef char* _value_ = _temp_value_
+    with nogil:
+        __status__ = nvcompdxSetOptionStr(<nvcompdxDescriptor>handle, <_CommondxOption>opt, <const char*>_value_)
+    check_status(__status__)
+
+
+cpdef long long int nvcompdx_get_trait_int64(long long int handle, int trait) except? 0:
+    """Returns an integer trait value Size-independent traits do not require NVCOMPDX_OPERATOR_MAX_UNCOMP_CHUNK_SIZE. Compression TMP_SIZE_GROUP and MAX_COMP_CHUNK_SIZE queries require it.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        trait (NvcompdxTraitType): A trait to query the descriptor for.
+
+    Returns:
+        long long int: The trait value.
+
+    .. seealso:: `nvcompdxGetTraitInt64`
+    """
+    cdef long long int value
+    with nogil:
+        __status__ = nvcompdxGetTraitInt64(<nvcompdxDescriptor>handle, <_NvcompdxTraitType>trait, &value)
+    check_status(__status__)
+    return value
+
+
+cpdef nvcompdx_get_trait_int64s(long long int handle, int trait, size_t count, values):
+    """Returns an integer array trait value.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        trait (NvcompdxTraitType): A trait to query the descriptor for.
+        count (size_t): The size of the array to retrieve.
+        values (object): The trait values. Must point to an array of
+            ``count`` values. It can be:
+
+            - an :class:`int` as the pointer address to the array, or
+            - a Python sequence of ``int64_t``.
+
+    .. seealso:: `nvcompdxGetTraitInt64s`
+    """
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _values_
+    _cyb_get_resource_ptr[int64_t](_values_, values, <int64_t*>NULL)
+    with nogil:
+        __status__ = nvcompdxGetTraitInt64s(<nvcompdxDescriptor>handle, <_NvcompdxTraitType>trait, count, <long long int*>(_values_.data()))
+    check_status(__status__)
+
+
+cpdef size_t nvcompdx_get_trait_str_size(long long int handle, int trait) except? 0:
+    """Returns the size of a C-string trait value.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        trait (NvcompdxTraitType): A trait to query the descriptor for.
+
+    Returns:
+        size_t: The size of the C-string value for the trait (including
+            the ``\0``).
+
+    .. seealso:: `nvcompdxGetTraitStrSize`
+    """
+    cdef size_t size
+    with nogil:
+        __status__ = nvcompdxGetTraitStrSize(<nvcompdxDescriptor>handle, <_NvcompdxTraitType>trait, &size)
+    check_status(__status__)
+    return size
+
+
+cpdef nvcompdx_get_trait_str(long long int handle, int trait, size_t size, value):
+    """Returns a C-string trait value.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        trait (NvcompdxTraitType): A trait to query the descriptor for.
+        size (size_t): The size of the C-string, output from
+            ``nvcompdxGetTraitStrSize``.
+        value (bytes): The C-string trait value.
+
+    .. seealso:: `nvcompdxGetTraitStr`
+    """
+    cdef void* _value_ = <void *>_cyb_get_buffer_pointer(value, size, readonly=False)
+    with nogil:
+        __status__ = nvcompdxGetTraitStr(<nvcompdxDescriptor>handle, <_NvcompdxTraitType>trait, size, <char*>_value_)
+    check_status(__status__)
+
+
+cpdef size_t nvcompdx_get_ltoir_size(long long int handle) except? 0:
+    """Extract the size of the LTOIR for an nvCOMPDx descriptor.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+
+    Returns:
+        size_t: As output, the size of the LTOIR.
+
+    .. seealso:: `nvcompdxGetLTOIRSize`
+    """
+    cdef size_t lto_size
+    with nogil:
+        __status__ = nvcompdxGetLTOIRSize(<nvcompdxDescriptor>handle, &lto_size)
+    check_status(__status__)
+    return lto_size
+
+
+cpdef nvcompdx_get_ltoir(long long int handle, size_t size, lto):
+    """Extract the LTOIR from an nvCOMPDx descriptor.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        size (size_t): The LTOIR size, output of ``nvcompdxGetLTOIRSize``.
+        lto (bytes): The buffer contains the LTOIR.
+
+    .. seealso:: `nvcompdxGetLTOIR`
+    """
+    cdef void* _lto_ = <void *>_cyb_get_buffer_pointer(lto, size, readonly=False)
+    with nogil:
+        __status__ = nvcompdxGetLTOIR(<nvcompdxDescriptor>handle, size, <void*>_lto_)
+    check_status(__status__)
+
+
+cpdef size_t nvcompdx_get_universal_fatbin_size(long long int handle) except? 0:
+    """Returns the size of the universal fatbin for nvCOMPDx.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+
+    Returns:
+        size_t: The size of the fatbin, in bytes.
+
+    .. seealso:: `nvcompdxGetUniversalFATBINSize`
+    """
+    cdef size_t fatbin_size
+    with nogil:
+        __status__ = nvcompdxGetUniversalFATBINSize(<nvcompdxDescriptor>handle, &fatbin_size)
+    check_status(__status__)
+    return fatbin_size
+
+
+cpdef nvcompdx_get_universal_fatbin(long long int handle, size_t fatbin_size, fatbin):
+    """Returns a universal fatbin for nvCOMPDx.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+        fatbin_size (size_t): The size of the fatbin, output from
+            ``nvcompdxGetUniversalFATBINSize``.
+        fatbin (bytes): The universal fatbin. Must point to at least
+            ``fatbin_size`` bytes.
+
+    .. seealso:: `nvcompdxGetUniversalFATBIN`
+    """
+    cdef void* _fatbin_ = <void *>_cyb_get_buffer_pointer(fatbin, fatbin_size, readonly=False)
+    with nogil:
+        __status__ = nvcompdxGetUniversalFATBIN(<nvcompdxDescriptor>handle, fatbin_size, <void*>_fatbin_)
+    check_status(__status__)
+
+
+cpdef nvcompdx_finalize_code(long long int code, long long int handle):
+    """Fills a code handle with the descriptor's device function code.
+
+    Args:
+        code (long long int): A code handle.
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+
+    .. seealso:: `nvcompdxFinalizeCode`
+    """
+    with nogil:
+        __status__ = nvcompdxFinalizeCode(<commondxCode>code, <nvcompdxDescriptor>handle)
+    check_status(__status__)
+
+
+cpdef nvcompdx_finalize_codes(long long int code, size_t count, handles):
+    """Generate code from multiple nvCOMPDx descriptors and store it in code.
+
+    Args:
+        code (long long int): A ``commondxCode`` instance, output of
+            commondxCreateCode.
+        count (size_t): The number of descriptors.
+        handles (object): An array of nvCOMPDx descriptors. It can be:
+
+            - an :class:`int` as the pointer address to the array, or
+            - a Python sequence of ``nvcompdxDescriptor``.
+
+    .. seealso:: `nvcompdxFinalizeCodes`
+    """
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _handles_
+    _cyb_get_resource_ptr[int64_t](_handles_, handles, <int64_t*>NULL)
+    with nogil:
+        __status__ = nvcompdxFinalizeCodes(<commondxCode>code, count, <const nvcompdxDescriptor*>(_handles_.data()))
+    check_status(__status__)
+
+
+cpdef nvcompdx_destroy_descriptor(long long int handle):
+    """Destroys an nvCOMPDx descriptor.
+
+    Args:
+        handle (long long int): An nvCOMPDx descriptor, output of
+            ``nvcompdxCreateDescriptor``.
+
+    .. seealso:: `nvcompdxDestroyDescriptor`
+    """
+    with nogil:
+        __status__ = nvcompdxDestroyDescriptor(<nvcompdxDescriptor>handle)
+    check_status(__status__)
+
+
+cpdef str nvcompdx_operator_type_to_str(int op):
+    """Converts an operator enum to a human readable C-string.
+
+    Args:
+        op (NvcompdxOperatorType): An operator enum.
+
+    .. seealso:: `nvcompdxOperatorTypeToStr`
+    """
+    cdef const char *_output_cstr_
+    cdef bytes _output_
+    with nogil:
+        _output_cstr_ = nvcompdxOperatorTypeToStr(<_NvcompdxOperatorType>op)
+    _output_ = _output_cstr_
+    return _output_.decode()
+
+
+cpdef str nvcompdx_trait_type_to_str(int trait):
+    """Converts a trait enum to a human readable C-string.
+
+    Args:
+        trait (NvcompdxTraitType): A trait enum.
+
+    .. seealso:: `nvcompdxTraitTypeToStr`
+    """
+    cdef const char *_output_cstr_
+    cdef bytes _output_
+    with nogil:
+        _output_cstr_ = nvcompdxTraitTypeToStr(<_NvcompdxTraitType>trait)
+    _output_ = _output_cstr_
+    return _output_.decode()
+
+
+cpdef str nvcompdx_algorithm_to_str(int algo):
+    """Convert an algorithm enum to a human readable C-string.
+
+    Args:
+        algo (NvcompdxAlgorithm): The algorithm enum to convert.
+
+    .. seealso:: `nvcompdxAlgorithmToStr`
+    """
+    cdef const char *_output_cstr_
+    cdef bytes _output_
+    with nogil:
+        _output_cstr_ = nvcompdxAlgorithmToStr(<_NvcompdxAlgorithm>algo)
+    _output_ = _output_cstr_
+    return _output_.decode()
+
+
+cpdef str nvcompdx_direction_to_str(int dir):
+    """Convert a direction enum to a human readable C-string.
+
+    Args:
+        dir (NvcompdxDirection): The direction enum to convert.
+
+    .. seealso:: `nvcompdxDirectionToStr`
+    """
+    cdef const char *_output_cstr_
+    cdef bytes _output_
+    with nogil:
+        _output_cstr_ = nvcompdxDirectionToStr(<_NvcompdxDirection>dir)
+    _output_ = _output_cstr_
+    return _output_.decode()
 del _cyb_IntEnum

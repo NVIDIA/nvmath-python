@@ -5,6 +5,7 @@
 import functools
 import itertools
 import time
+import warnings
 from typing import NamedTuple
 
 import numpy as np
@@ -22,6 +23,7 @@ from nvmath.device import (
     complex32,
     complex64,
     complex128,
+    cublasdx,
 )
 from nvmath.device.common_cuda import MAX_SUPPORTED_CC
 from nvmath.device.cublasdx_backend import MAX_ALIGNMENT, Alignment
@@ -252,6 +254,25 @@ def test_negative_compile(code_type):
         compile_blas_execute(MM, code_type=code_type, execute_api="static_leading_dimensions")
 
 
+@pytest.mark.parametrize("execute_api", ["static_leading_dimensions", "dynamic_leading_dimensions"])
+def test_negative_tensor_types_without_tensors_api(execute_api):
+    MM = Matmul(
+        size=(24, 8, 48),
+        data_type="real",
+        precision=np.float32,
+        arrangement=("col_major", "col_major", "col_major"),
+        sm=SM75.cc,
+        execution="Block",
+    )
+    with pytest.raises(ValueError):
+        compile_blas_execute(
+            MM,
+            code_type=SM75,
+            execute_api=execute_api,
+            tensor_types=("suggested_smem_a", "suggested_smem_b", "suggested_rmem_c"),
+        )
+
+
 @pytest.mark.parametrize("code_type", [SM70, SM72, SM75, SM80, SM86, SM89, SM90, SM100, SM101, SM103, SM120, SM121])
 def test_sm(code_type):
     skip_unsupported_sm(code_type)
@@ -285,6 +306,49 @@ def test_unsupported_sm():
             sm=code_type.cc,
             execution="Block",
         )
+
+
+def test_internal_code_does_not_trigger_transpose_mode_deprecation():
+    """Compiling must not emit the transpose_mode DeprecationWarning unprompted."""
+    MM = Matmul(
+        size=(24, 8, 48),
+        data_type="real",
+        arrangement=("col_major", "col_major", "col_major"),
+        precision=np.float32,
+        execution="Block",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        compile_blas_execute(MM, code_type=("lto", (8, 0)), execute_api="static_leading_dimensions")
+
+
+@pytest.mark.parametrize(
+    "compile_fn, symbol_prefix",
+    [
+        (cublasdx.compile_blas_map_idx2crd_partitioner, "cublasdx_map_idx2crd_accumulator_"),
+        (cublasdx.compile_blas_is_thread_active, "cublasdx_is_thread_active_"),
+        (cublasdx.compile_blas_is_predicated, "cublasdx_is_predicated_"),
+        (cublasdx.compile_blas_is_index_in_bounds, "cublasdx_is_index_in_bounds_"),
+    ],
+)
+def test_partitioner_function_without_accumulator_is_deprecated(compile_fn, symbol_prefix):
+    """Without an accumulator layout the 1.0 behavior (suggested rmem C) is kept."""
+    MM = Matmul(
+        size=(32, 32, 32),
+        precision=(np.float16, np.float16, np.float32),
+        data_type="real",
+        arrangement=("row_major", "col_major", "col_major"),
+        block_size=64,
+    )
+    with pytest.warns(DeprecationWarning, match="without an accumulator layout") as record:
+        code, symbol = compile_fn(MM, code_type=SM80)
+    assert record[0].filename == __file__
+    assert symbol.startswith(symbol_prefix)
+    assert code.data
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        compile_fn(MM, code_type=SM80, accumulator=MM._get_accumulator_c())
 
 
 @pytest.mark.parametrize("code_type", [("lto", (7, 5)), ("lto", (8, 0))])

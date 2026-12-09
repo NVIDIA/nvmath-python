@@ -1,0 +1,7 @@
+---
+doc:
+  - |
+    Documented the long-standing requirement that custom memory allocators implementing
+    :class:`nvmath.BaseCUDAMemoryManager` or :class:`nvmath.BaseCUDAMemoryManagerAsync`
+    must free memory in a stream-ordered fashion: the buffer must not be returned to the
+    pool or to the OS until the stream it was allocated on has been drained.

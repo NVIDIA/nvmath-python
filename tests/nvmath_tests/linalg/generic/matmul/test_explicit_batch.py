@@ -117,6 +117,21 @@ def test_unsupported_broadcasting(len_a, len_b, len_qualifiers):
 
 
 @pytest.mark.parametrize(
+    "len_a,len_b,alpha",
+    [
+        (2, 3, None),
+        (3, 3, [1.0, 1.0]),
+    ],
+)
+def test_invalid_explicit_batch_lengths(len_a, len_b, alpha):
+    a = [np.ones((4, 4), dtype=np.float32, order="F") for _ in range(len_a)]
+    b = [np.ones((4, 4), dtype=np.float32, order="F") for _ in range(len_b)]
+
+    with pytest.raises(ValueError):
+        nvmath.linalg.matmul(a, b, alpha=alpha, execution=nvmath.linalg.ExecutionCPU())
+
+
+@pytest.mark.parametrize(
     "a_type,b_type,c_type,qualifiers_type",
     [
         ("explicit", "implicit", "explicit", "explicit"),

@@ -23,7 +23,7 @@ from .operand_utils import (
     operand_was_overwritten,
     operands_alias,
 )
-from .params import BATCH_FORMATS
+from .params import BATCH_FORMATS, SolverPath
 from .solver_utils import create_solver_operands, verify_solution
 
 
@@ -36,8 +36,6 @@ def check_solver_with_configuration(
     execution=None,
     batch_shape=None,
     dtype="float32",
-    atol=None,
-    rtol=None,
 ):
     use_cuda = framework in {"cupy", "torch"}
     if batch_shape is not None:
@@ -56,7 +54,7 @@ def check_solver_with_configuration(
     )
 
     result = direct_solver(a, b, options=options, execution=execution)
-    verify_solution(a, b, result, atol=atol, rtol=rtol)
+    verify_solution(a, b, result)
     return result
 
 
@@ -89,6 +87,16 @@ class TestDirectSolverOptions:
             handle = cusolverDn.create()
             options = DirectSolverOptions(handle=handle)
             check_solver_with_configuration("torch", 4, 3, options=options)
+        finally:
+            cusolverDn.destroy(handle)
+
+    def test_cusolver_handle_warning_for_batched_lu(self):
+        """Tests that batched LU warns when it ignores a cuSOLVER handle."""
+        handle = cusolverDn.create()
+        try:
+            options = DirectSolverOptions(handle=handle)
+            with pytest.warns(UserWarning, match="provided handle is ignored"):
+                check_solver_with_configuration("numpy", 4, 3, options=options, batch_shape=(2,))
         finally:
             cusolverDn.destroy(handle)
 
@@ -178,8 +186,8 @@ class TestDirectSolverOptions:
     @requires_torch
     @BATCH_FORMATS
     @pytest.mark.parametrize("use_cuda", (True, False))
-    @pytest.mark.parametrize("inplace_operand", ("a", "b"))
-    def test_inplace_layout_requirements(self, use_cuda, batch_shape, batch_format, inplace_operand):
+    @pytest.mark.parametrize("inplace_operand,nrhs", (("a", 2), ("b", 2), ("b", None)))
+    def test_inplace_layout_requirements(self, use_cuda, batch_shape, batch_format, inplace_operand, nrhs):
         """
         Tests that inplace layout restrictions apply only to GPU inputs.
         """
@@ -187,7 +195,7 @@ class TestDirectSolverOptions:
             "torch",
             "float32",
             4,
-            2,
+            nrhs,
             use_cuda=use_cuda,
             batch_shape=batch_shape,
             lhs_batch_format=batch_format,
@@ -200,7 +208,10 @@ class TestDirectSolverOptions:
         else:
             options = {"inplace_b": True}
             b = make_unsupported_rhs_layout(b)
-            message = "RHS operands must have column-major layout"
+            if nrhs is None and batch_format != "implicit":
+                message = "vector RHS operands must have unit stride"
+            else:
+                message = "RHS operands must have column-major layout"
 
         # GPU inplace aliases the user operand directly, so layout must be
         # solver-compatible. CPU inplace copies through an internal GPU buffer.
@@ -247,6 +258,24 @@ class TestDirectSolverOptions:
 
         with context:
             direct_solver(a, b, options=options)
+
+    @requires_torch
+    def test_inplace_rejects_lhs_with_overlapping_layout(self):
+        """Tests that an overlapping GPU LHS view is rejected before backend calls."""
+        a, b = create_solver_operands("torch", "float32", 4, 3, use_cuda=True)
+        a = a.as_strided(a.shape, (1, 1))
+
+        with pytest.raises(ValueError, match="LHS leading dimension must be at least"):
+            DirectSolver(a, b, options={"inplace_a": True})
+
+    @requires_torch
+    def test_inplace_rejects_rhs_with_overlapping_layout(self):
+        """Tests rejection of an overlapping GPU matrix RHS view."""
+        a, b = create_solver_operands("torch", "float32", 4, 3, use_cuda=True)
+        b = b.as_strided(b.shape, (1, 1))
+
+        with pytest.raises(ValueError, match="RHS leading dimension must be at least"):
+            DirectSolver(a, b, options={"inplace_b": True})
 
     @requires_torch
     @pytest.mark.parametrize("use_cuda", (True, False))
@@ -435,5 +464,210 @@ class TestExecution:
         Tests if specifying a negative execution device id raises an error for CPU operands.
         """
         options = ExecutionCUDA(device_id=-1)
-        with pytest.raises(ValueError, match="device_id must be >= 0, got -1"):
+        with pytest.raises(ValueError, match="^device_id must be >= 0, got -1$"):
             check_solver_with_configuration("numpy", 4, 3, execution=options)
+
+
+class TestDirectSolverNegativeInputs:
+    """Tests that DirectSolver rejects invalid input operands."""
+
+    @pytest.mark.parametrize(
+        "batch_shape, batch_format, path",
+        (
+            ((2,), "explicit", None),
+            ((2, 3), "implicit", None),
+            ((2,), "explicit", SolverPath.batched_cholesky),
+            ((2, 3), "implicit", SolverPath.batched_cholesky),
+            (None, None, SolverPath.bunch_kaufman),
+        ),
+    )
+    @pytest.mark.parametrize("dtype", ("float16", "int32"))
+    @pytest.mark.parametrize("api", (DirectSolver, direct_solver))
+    def test_unsupported_dtype_is_rejected(self, batch_shape, batch_format, path, dtype, api):
+        """Backends using dtype-specific entry points reject unsupported types."""
+        a, b = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=batch_shape,
+            lhs_batch_format=batch_format,
+            rhs_batch_format=batch_format,
+        )
+        if batch_format == "explicit":
+            a = [operand.astype(dtype) for operand in a]
+            b = [operand.astype(dtype) for operand in b]
+        else:
+            a, b = a.astype(dtype), b.astype(dtype)
+
+        with pytest.raises(ValueError, match=rf"dtype.*{dtype}.*not supported"):
+            api(a, b, qualifiers=None if path is None else path.qualifier(dtype))
+
+    @requires_torch
+    @pytest.mark.parametrize("mismatch_operand", ("lhs", "rhs"))
+    def test_mixed_packages_in_explicit_batch_are_rejected(self, mismatch_operand):
+        """Tests that every explicit-batch member belongs to the same package."""
+        import torch
+
+        a, b = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=(2,),
+            lhs_batch_format="explicit",
+            rhs_batch_format="explicit",
+        )
+        # Preserve shape, dtype, and device; keep the first member NumPy so
+        # checking only the first member cannot detect the package mismatch.
+        operands = a if mismatch_operand == "lhs" else b
+        operands[1] = torch.from_numpy(operands[1])
+
+        with pytest.raises(TypeError, match="All tensors must be from the same library package"):
+            DirectSolver(a, b)
+
+    @pytest.mark.parametrize("batch_format", ("explicit", "implicit"))
+    @pytest.mark.parametrize("empty_operand", ("lhs", "rhs"))
+    def test_empty_batch_is_rejected(self, batch_format, empty_operand):
+        """Tests that empty explicit and implicit batches are rejected."""
+        a, b = create_solver_operands("numpy", "float32", 4, 3, use_cuda=False)
+        operand = a if empty_operand == "lhs" else b
+        empty_batch = [] if batch_format == "explicit" else operand[None, ...][:0]
+        if empty_operand == "lhs":
+            a = empty_batch
+        else:
+            b = empty_batch
+
+        with pytest.raises(ValueError, match="batch count must be greater than zero"):
+            DirectSolver(a, b)
+
+    @BATCH_FORMATS
+    def test_non_square_lhs_is_rejected(self, batch_shape, batch_format):
+        """Tests non-square LHS operands in every supported batch format."""
+        a, b = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=batch_shape,
+            lhs_batch_format=batch_format,
+            rhs_batch_format=batch_format,
+        )
+        if batch_format == "explicit":
+            a = [operand[..., :-1] for operand in a]
+            message = "shape of each batch must be square"
+        else:
+            a = a[..., :-1]
+            message = "last two dimensions of the LHS must be the same"
+
+        with pytest.raises(ValueError, match=message):
+            DirectSolver(a, b)
+
+    @pytest.mark.parametrize("mismatch_operand", ("lhs", "rhs"))
+    def test_mismatched_explicit_batch_shapes_are_rejected(self, mismatch_operand):
+        """Tests that all members of an explicit batch have the same shape."""
+        a, b = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=(2,),
+            lhs_batch_format="explicit",
+            rhs_batch_format="explicit",
+        )
+        operands = a if mismatch_operand == "lhs" else b
+        operands[1] = operands[1][:-1, :-1]
+
+        with pytest.raises(ValueError, match="not the same as the first operand"):
+            DirectSolver(a, b)
+
+    def test_invalid_explicit_rhs_rank_is_rejected(self):
+        """Tests that each member of an explicit RHS batch is at most 2D."""
+        a, b = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=(2,),
+            lhs_batch_format="explicit",
+            rhs_batch_format="explicit",
+        )
+        b = [operand[None, ...] for operand in b]
+
+        with pytest.raises(ValueError, match="each batch must be 1D or 2D"):
+            DirectSolver(a, b)
+
+    @pytest.mark.parametrize("mismatch", ("count", "shape"))
+    def test_mismatched_batch_metadata_is_rejected(self, mismatch):
+        """Tests incompatible LHS and RHS batch counts and shapes."""
+        lhs_batch_shape = (2,) if mismatch == "count" else (2, 3)
+        rhs_batch_shape = (3,) if mismatch == "count" else (3, 2)
+        batch_format = "explicit" if mismatch == "count" else "implicit"
+        a, _ = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=lhs_batch_shape,
+            lhs_batch_format=batch_format,
+            rhs_batch_format=batch_format,
+        )
+        _, b = create_solver_operands(
+            "numpy",
+            "float32",
+            4,
+            2,
+            use_cuda=False,
+            batch_shape=rhs_batch_shape,
+            lhs_batch_format=batch_format,
+            rhs_batch_format=batch_format,
+        )
+        message = "number of batches" if mismatch == "count" else "batch shapes"
+
+        with pytest.raises(ValueError, match=message):
+            DirectSolver(a, b)
+
+    @BATCH_FORMATS
+    def test_mismatched_matrix_sizes_are_rejected(self, batch_shape, batch_format):
+        """Tests that size errors identify the mismatched LHS and RHS row counts."""
+        kwargs = {
+            "use_cuda": False,
+            "batch_shape": batch_shape,
+            "lhs_batch_format": batch_format,
+            "rhs_batch_format": batch_format,
+        }
+        a, _ = create_solver_operands("numpy", "float32", 4, 2, **kwargs)
+        _, b = create_solver_operands("numpy", "float32", 5, 2, **kwargs)
+
+        # The RHS has five rows and two columns in each system.
+        with pytest.raises(ValueError, match=r"number of rows in the LHS \(4\) and RHS \(5\)"):
+            DirectSolver(a, b)
+
+    @pytest.mark.parametrize(
+        "mismatch",
+        (
+            pytest.param("package", marks=requires_torch),
+            "dtype",
+            pytest.param("device", marks=requires_torch),
+        ),
+    )
+    def test_mismatched_operand_metadata_is_rejected(self, mismatch):
+        """Tests incompatible LHS and RHS package, dtype, and device."""
+        if mismatch == "package":
+            a, _ = create_solver_operands("numpy", "float32", 4, 2, use_cuda=False)
+            _, b = create_solver_operands("torch", "float32", 4, 2, use_cuda=False)
+        elif mismatch == "dtype":
+            a, _ = create_solver_operands("numpy", "float32", 4, 2, use_cuda=False)
+            _, b = create_solver_operands("numpy", "float64", 4, 2, use_cuda=False)
+        else:
+            a, _ = create_solver_operands("torch", "float32", 4, 2, use_cuda=True)
+            _, b = create_solver_operands("torch", "float32", 4, 2, use_cuda=False)
+
+        with pytest.raises(ValueError, match=f"{mismatch}.*for the LHS"):
+            DirectSolver(a, b)

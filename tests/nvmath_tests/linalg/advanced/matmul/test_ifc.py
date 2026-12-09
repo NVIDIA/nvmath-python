@@ -21,9 +21,11 @@ def test_matmul_desc_ifc():
     """
     a = np.zeros((1, 1))
     with Matmul(a, a) as mm:
-        desc = MatmulDescInterface(mm.mm_desc)
+        mm.plan()
+        desc = MatmulDescInterface(mm.mm_desc.ptr)
         desc.epilogue = 123
         assert desc.epilogue == 123
+        assert mm.mm_desc.epilogue == 123
 
 
 def test_matrix_layout_ifc():
@@ -33,8 +35,9 @@ def test_matrix_layout_ifc():
     a = np.zeros((1, 1), dtype=np.float32)
     with Matmul(a, a) as mm:
         mm.plan()
-        layout_a_ifc = MatrixLayoutInterface(mm.a_layout_ptr)
+        layout_a_ifc = MatrixLayoutInterface(mm.a_layout.ptr)
         assert typemaps.DATA_TYPE_TO_NAME[layout_a_ifc.type] == "float32"
+        assert typemaps.DATA_TYPE_TO_NAME[mm.a_layout.type] == "float32"
 
 
 def test_matmul_pref_ifc():
@@ -44,5 +47,6 @@ def test_matmul_pref_ifc():
     a = np.zeros((1, 1))
     with Matmul(a, a) as mm:
         mm.plan()
-        pref_ifc = MatmulPreferenceInterface(mm.preference_ptr)
+        pref_ifc = MatmulPreferenceInterface(mm.matmul_preference.ptr)
         assert pref_ifc.max_workspace_bytes == mm.memory_limit
+        assert mm.matmul_preference.max_workspace_bytes == mm.memory_limit

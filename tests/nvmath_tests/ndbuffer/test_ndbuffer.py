@@ -1331,6 +1331,8 @@ def test_multithreaded(shape, transformation, direction, device_id, dtype, num_t
 
         except Exception as e:
             thread_data["exception"] = e
+            if barier is not None:
+                barier.abort()
             raise
 
     threads = []
@@ -1718,9 +1720,9 @@ def test_stride_tricks_copy(base_shape, broadcast_shape, broadcast_strides, dtyp
         b_nd.copy_(aw, stream=stream_holder)
         if direction == "d2d":
             stream_holder.obj.sync()
-    a_copy = a.copy("K")
-    assert b_nd.strides_in_bytes == a_copy.strides
     with stream_ctx(stream_holder):
+        a_copy = a.copy("K")
+        assert b_nd.strides_in_bytes == a_copy.strides
         assert_equal(cp.asnumpy(as_array(b_nd)), cp.asnumpy(a))
 
 

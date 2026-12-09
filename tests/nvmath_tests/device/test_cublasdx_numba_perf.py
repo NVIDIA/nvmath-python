@@ -17,22 +17,29 @@ from ..helpers import print_aligned_table
 from .cpp_gemm_batched import MatmulBatchedCpp
 from .cpp_gemm_loop import MatmulLoopCpp
 from .helpers import random_real, set_device, time_check_cupy
-from .helpers_cpp import get_cccl_version
+from .helpers_cpp import get_cccl_version, get_cutlass_version
 from .numba_gemm_batched import NumbaGemmBatched
 from .numba_gemm_loop import NumbaGemmLoop
+from .utils.common_axes import all_compiler_params
+from .utils.seeding import seeder  # noqa: F401
 
-# The C++ reference kernels are compiled against the nvidia-mathdx 25.6 headers, whose
-# bundled CUTLASS/CuTe does not compile with CCCL 3.2+ (shipped since CUDA 13.2). Check the
-# CCCL headers NVRTC actually uses: they come from the system CTK or the nvidia-cuda-cccl
-# wheel, independently of the NVRTC version.
-# TODO: remove once the tests-dx group moves to a newer nvidia-mathdx.
-pytestmark = pytest.mark.skipif(
-    get_cccl_version() >= (3, 2, 0),
-    reason=f"nvidia-mathdx 25.6 cuBLASDx headers do not compile with CCCL {get_cccl_version()} (3.2+)",
-)
+# NVBug: 7112555
+_CUTLASS_VERSION = get_cutlass_version()
+_CCCL_VERSION = get_cccl_version()
+pytestmark = [
+    pytest.mark.skipif(
+        _CUTLASS_VERSION < (4, 3, 0) and _CCCL_VERSION >= (3, 2, 0),
+        reason=(
+            f"CUTLASS {'.'.join(map(str, _CUTLASS_VERSION))} headers do not compile with NVRTC "
+            f"and CCCL {'.'.join(map(str, _CCCL_VERSION))} (needs CUTLASS 4.3+ for CCCL 3.2+)"
+        ),
+    ),
+    pytest.mark.usefixtures("seeder"),
+]
 
 
-def test_batched_gemm_perf():
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_batched_gemm_perf(compiler):
     TEST_CASES = [
         ((8, 8, 8), 65536, 1),
         ((8, 8, 8), 65536, 10),
@@ -76,9 +83,9 @@ def test_batched_gemm_perf():
         t_cpp = MatmulBatchedCpp(size=size, precision=np.float32, data_type="real", sm=SM, block_size=32, repeat=repeat).run(
             a=a, b=b, reference=reference, ncycles=ncycles
         )
-        t_numba = NumbaGemmBatched(size=size, precision=np.float32, data_type="real", block_size=32, repeat=repeat).run(
-            a=a, b=b, reference=reference, ncycles=ncycles
-        )
+        t_numba = NumbaGemmBatched(
+            compiler=compiler, size=size, precision=np.float32, data_type="real", block_size=32, repeat=repeat
+        ).run(a=a, b=b, reference=reference, ncycles=ncycles)
 
         data.append(
             {
@@ -96,7 +103,8 @@ def test_batched_gemm_perf():
     print_aligned_table(cols, data)
 
 
-def test_gemm_loop_perf():
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_gemm_loop_perf(compiler):
     TEST_CASES = [((4, 4, 4), 100000), ((8, 8, 8), 100000), ((16, 16, 16), 100000), ((32, 32, 32), 10000)]
 
     cols = ["m", "n", "k", "repeat", "Numba [ms]", "C++ [ms]"]
@@ -133,8 +141,8 @@ def test_gemm_loop_perf():
 
         print("------------------------------")
 
-        mm_numba = NumbaGemmLoop(**args, repeat=repeat).run(**run_args)
-        mm_numba_2 = NumbaGemmLoop(**args, repeat=2 * repeat).run(**run_args)
+        mm_numba = NumbaGemmLoop(compiler, **args, repeat=repeat).run(**run_args)
+        mm_numba_2 = NumbaGemmLoop(compiler, **args, repeat=2 * repeat).run(**run_args)
 
         print("------------------------------")
 

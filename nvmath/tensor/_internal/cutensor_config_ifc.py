@@ -9,8 +9,11 @@ Interface classes to encapsulate low-level calls to get or set configuration inf
 __all__ = ["ContractionPlanPreference"]
 
 
+import weakref
+
 import numpy as np
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath.bindings import cutensor
 from nvmath.internal import utils
 
@@ -29,6 +32,11 @@ class ContractionPlanPreference:
         self._contraction = contraction
         self._handle = self._contraction.handle
 
+        self._plan_preference_ptr = cutensor.create_plan_preference(
+            self._handle.ptr, cutensor.Algo.DEFAULT, cutensor.JitMode.NONE
+        )
+        self._finalizer = weakref.finalize(self, cutensor.destroy_plan_preference, self._plan_preference_ptr)
+
         get_dtype = cutensor.get_plan_preference_attribute_dtype
 
         self._autotune_mode = np.zeros((1,), dtype=get_dtype(cutensor.PlanPreferenceAttribute.AUTOTUNE_MODE))
@@ -43,28 +51,26 @@ class ContractionPlanPreference:
         if not self._contraction.valid_state:
             raise RuntimeError("The ContractionPlanPreference object cannot be used after its contraction object is free'd.")
 
-    @staticmethod
-    def _get_scalar_attribute(contraction, name, attribute):
+    def _get_scalar_attribute(self, name, attribute):
         """
         name      = cutensor PlanPreference enum for the attribute
         attribute = numpy ndarray object into which the value is stored by cutensornet
         """
-        assert contraction.plan_preference_ptr is not None, "Internal error"
+        assert self._plan_preference_ptr is not None, "Internal error"
         cutensor.plan_preference_get_attribute(
-            contraction.handle, contraction.plan_preference_ptr, name, attribute.ctypes.data, attribute.dtype.itemsize
+            self._handle.ptr, self._plan_preference_ptr, name, get_numpy_ndarray_ptr(attribute), attribute.dtype.itemsize
         )
 
-    @staticmethod
-    def _set_scalar_attribute(contraction, name, attribute, value):
+    def _set_scalar_attribute(self, name, attribute, value):
         """
         name      = cutensor PlanPreference enum for the attribute
         attribute = numpy ndarray object into which the value is stored
         value     = the value to set the the attribute to
         """
-        assert contraction.plan_preference_ptr is not None, "Internal error"
+        assert self._plan_preference_ptr is not None, "Internal error"
         attribute[0] = value
         cutensor.plan_preference_set_attribute(
-            contraction.handle, contraction.plan_preference_ptr, name, attribute.ctypes.data, attribute.dtype.itemsize
+            self._handle.ptr, self._plan_preference_ptr, name, get_numpy_ndarray_ptr(attribute), attribute.dtype.itemsize
         )
 
     @property
@@ -76,9 +82,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensorautotunemode-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.AUTOTUNE_MODE, self._autotune_mode
-        )
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.AUTOTUNE_MODE, self._autotune_mode)
         return self._autotune_mode.item()
 
     @autotune_mode.setter
@@ -94,9 +98,7 @@ class ContractionPlanPreference:
             autotune_mode: (nvmath.tensor.ContractionAutotuneMode) The autotune mode.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.AUTOTUNE_MODE, self._autotune_mode, autotune_mode
-        )
+        self._set_scalar_attribute(cutensor.PlanPreferenceAttribute.AUTOTUNE_MODE, self._autotune_mode, autotune_mode)
 
     @property
     @utils.precondition(_check_valid_contraction_wrapper)
@@ -107,9 +109,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensorcachemode-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.CACHE_MODE, self._cache_mode
-        )
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.CACHE_MODE, self._cache_mode)
         return self._cache_mode.item()
 
     @cache_mode.setter
@@ -125,9 +125,7 @@ class ContractionPlanPreference:
             cache_mode: (nvmath.tensor.ContractionCacheMode) The cache mode.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.CACHE_MODE, self._cache_mode, cache_mode
-        )
+        self._set_scalar_attribute(cutensor.PlanPreferenceAttribute.CACHE_MODE, self._cache_mode, cache_mode)
 
     @property
     @utils.precondition(_check_valid_contraction_wrapper)
@@ -138,9 +136,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensorincrementalcount-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.INCREMENTAL_COUNT, self._incremental_count
-        )
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.INCREMENTAL_COUNT, self._incremental_count)
         return self._incremental_count.item()
 
     @incremental_count.setter
@@ -156,8 +152,8 @@ class ContractionPlanPreference:
             incremental_count: The incremental count.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.INCREMENTAL_COUNT, self._incremental_count, incremental_count
+        self._set_scalar_attribute(
+            cutensor.PlanPreferenceAttribute.INCREMENTAL_COUNT, self._incremental_count, incremental_count
         )
 
     @property
@@ -169,7 +165,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensoralgo-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(self._contraction, cutensor.PlanPreferenceAttribute.ALGO, self._algo)
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.ALGO, self._algo)
         return self._algo.item()
 
     @algo.setter
@@ -185,9 +181,7 @@ class ContractionPlanPreference:
             algo: (nvmath.tensor.ContractionAlgo) The contraction algorithm.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.ALGO, self._algo, algo
-        )
+        self._set_scalar_attribute(cutensor.PlanPreferenceAttribute.ALGO, self._algo, algo)
 
     @property
     @utils.precondition(_check_valid_contraction_wrapper)
@@ -198,9 +192,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensorkernelrank-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.KERNEL_RANK, self._kernel_rank
-        )
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.KERNEL_RANK, self._kernel_rank)
         return self._kernel_rank.item()
 
     @kernel_rank.setter
@@ -216,9 +208,7 @@ class ContractionPlanPreference:
             kernel_rank: The kernel rank.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.KERNEL_RANK, self._kernel_rank, kernel_rank
-        )
+        self._set_scalar_attribute(cutensor.PlanPreferenceAttribute.KERNEL_RANK, self._kernel_rank, kernel_rank)
 
     @property
     @utils.precondition(_check_valid_contraction_wrapper)
@@ -229,7 +219,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensorjit-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(self._contraction, cutensor.PlanPreferenceAttribute.JIT, self._jit)
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.JIT, self._jit)
         return self._jit.item()
 
     @jit.setter
@@ -245,7 +235,7 @@ class ContractionPlanPreference:
             jit: (nvmath.tensor.ContractionJitMode) The JIT compilation mode.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(self._contraction, cutensor.PlanPreferenceAttribute.JIT, self._jit, jit)
+        self._set_scalar_attribute(cutensor.PlanPreferenceAttribute.JIT, self._jit, jit)
 
     @property
     @utils.precondition(_check_valid_contraction_wrapper)
@@ -256,9 +246,7 @@ class ContractionPlanPreference:
         <https://docs.nvidia.com/cuda/cutensor/latest/api/types.html#cutensorplanpreferenceattribute-t>`__
         for more information.
         """
-        ContractionPlanPreference._get_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.GPU_ARCH, self._gpu_arch
-        )
+        self._get_scalar_attribute(cutensor.PlanPreferenceAttribute.GPU_ARCH, self._gpu_arch)
         return self._gpu_arch.item()
 
     @gpu_arch.setter
@@ -274,6 +262,4 @@ class ContractionPlanPreference:
             gpu_arch: (int) The GPU architecture.
 
         """
-        ContractionPlanPreference._set_scalar_attribute(
-            self._contraction, cutensor.PlanPreferenceAttribute.GPU_ARCH, self._gpu_arch, gpu_arch
-        )
+        self._set_scalar_attribute(cutensor.PlanPreferenceAttribute.GPU_ARCH, self._gpu_arch, gpu_arch)

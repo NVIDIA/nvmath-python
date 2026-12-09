@@ -16,6 +16,7 @@ Enums and constants
    ComputeType
    cuBLASError
    DiagType
+   EmulationStrategy
    FillMode
    GemmAlgo
    Math
@@ -269,6 +270,12 @@ Functions
    gemm_strided_batched_ex_64
    get_atomics_mode
    get_cudart_version
+   get_emulation_special_values_support
+   get_emulation_strategy
+   get_fixed_point_emulation_mantissa_bit_count_pointer
+   get_fixed_point_emulation_mantissa_bit_offset
+   get_fixed_point_emulation_mantissa_control
+   get_fixed_point_emulation_max_mantissa_bit_count
    get_math_mode
    get_matrix
    get_matrix_64
@@ -331,6 +338,12 @@ Functions
    sdot
    sdot_64
    set_atomics_mode
+   set_emulation_special_values_support
+   set_emulation_strategy
+   set_fixed_point_emulation_mantissa_bit_count_pointer
+   set_fixed_point_emulation_mantissa_bit_offset
+   set_fixed_point_emulation_mantissa_control
+   set_fixed_point_emulation_max_mantissa_bit_count
    set_math_mode
    set_matrix
    set_matrix_64

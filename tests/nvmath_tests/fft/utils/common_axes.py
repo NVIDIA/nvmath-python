@@ -4,6 +4,10 @@
 
 from enum import Enum
 
+import pytest
+
+from nvmath.internal.python_jit import PythonJit as Compiler
+
 try:
     import cupy as cp
 except ImportError:
@@ -131,3 +135,14 @@ class AllowToFail(Enum):
 
     def __bool__(self):
         return self.value
+
+
+def compiler_params() -> list:
+    return [
+        pytest.param(
+            compiler,
+            id=compiler.name,
+            marks=() if compiler.is_available else (pytest.mark.skip(reason=f"{compiler} not available"),),
+        )
+        for compiler in Compiler
+    ]

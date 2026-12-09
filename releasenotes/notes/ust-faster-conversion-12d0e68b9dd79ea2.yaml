@@ -1,0 +1,5 @@
+---
+features:
+ - |
+   Improved the performance of UST format conversions on the host. The
+   conversion ``CSR -> Delta`` has a dedicated fast path.

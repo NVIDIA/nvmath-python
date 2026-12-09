@@ -12,8 +12,11 @@ Enums and constants
 .. autosummary::
    :toctree: generated/
 
+   GesvdDescriptorAttribute
+   GesvdOutputShape
    GridMapping
    NewtonSchulzDescriptorAttribute
+   PolarDescriptorAttribute
    cuSOLVERMpError
 
 Functions
@@ -34,9 +37,17 @@ Functions
    gels_buffer_size
    geqrf
    geqrf_buffer_size
+   gesvd
+   gesvd_buffer_size
+   gesvd_descriptor_create
+   gesvd_descriptor_destroy
+   gesvd_descriptor_get_attribute
+   gesvd_descriptor_set_attribute
    get_emulation_strategy
+   get_gesvd_descriptor_attribute_dtype
    get_math_mode
    get_newton_schulz_descriptor_attribute_dtype
+   get_polar_descriptor_attribute_dtype
    get_stream
    get_version
    getrf
@@ -64,6 +75,12 @@ Functions
    ormqr_buffer_size
    ormtr
    ormtr_buffer_size
+   polar
+   polar_buffer_size
+   polar_descriptor_create
+   polar_descriptor_destroy
+   polar_descriptor_get_attribute
+   polar_descriptor_set_attribute
    potrf
    potrf_buffer_size
    potrs

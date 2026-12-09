@@ -12,12 +12,38 @@ This module provides access to the device APIs of NVIDIA cuRAND library, which a
 random number generation on the GPU.
 Detailed documentation of cuRAND device APIs can be found in the
 `cuRAND documentation
-<https://docs.nvidia.com/cuda/curand/group__DEVICE.html#group__DEVICE>`_.
+<https://docs.nvidia.com/cuda/curand/group__DEVICE.html#group__DEVICE>`_. For compiler
+support, see :ref:`device-api-supported-compilers`. For supported versions, see
+:ref:`device-api-supported-libraries`.
 
 .. note::
 
-   The random device APIs currently support only the ``numba-cuda`` compiler.
-   See :ref:`device-api-supported-compilers` for details.
+   With ``numba-cuda-mlir``, the random device APIs are linked automatically, so kernels
+   only need the :data:`~nvmath.device.random.extensions` argument. With ``numba-cuda``,
+   kernels also need to link the compiled device APIs from
+   :class:`~nvmath.device.random.Compile`:
+
+   .. tabs::
+
+      .. code-tab:: python numba-cuda-mlir
+
+         from numba_cuda_mlir import cuda
+
+         from nvmath.device import random
+
+         @cuda.jit(extensions=random.extensions)
+         def kernel(states): ...
+
+      .. code-tab:: python numba-cuda
+
+         from numba import cuda
+
+         from nvmath.device import random
+
+         compiled_apis = random.Compile()
+
+         @cuda.jit(link=compiled_apis.files, extensions=compiled_apis.extension)
+         def kernel(states): ...
 
 .. _device-api-curand-reference:
 
@@ -34,6 +60,7 @@ Utilities
    :toctree: generated/
 
    Compile
+   extensions
 
 Bit Generator and State APIs (:mod:`nvmath.device.random`)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -52,6 +79,7 @@ Bit Generator and State APIs (:mod:`nvmath.device.random`)
    StatesSobol64
    StatesScrambledSobol32
    StatesScrambledSobol64
+   StatesTest
    StatesXORWOW
 
 

@@ -136,6 +136,11 @@ def check_mathdx_home():
     # Find mathDx headers
     global _MATHDX_HOME
 
+    # An explicit MATHDX_HOME takes precedence over installed packages.
+    if os.environ.get("MATHDX_HOME"):
+        _MATHDX_HOME = os.environ["MATHDX_HOME"]
+        return
+
     # Try wheel
     try:
         _MATHDX_HOME = files("nvidia-mathdx")
@@ -157,22 +162,23 @@ def check_mathdx_home():
             _MATHDX_HOME = os.path.join(conda_include, "..")
             return
 
-    # Try local
-    if "MATHDX_HOME" not in os.environ:
-        raise RuntimeError(
-            "mathDx headers not found. Depending on how you install nvmath-python and other CUDA packages, "
-            "you may need to perform one of the steps below:\n"
-            "   - pip install nvidia-mathdx\n"
-            "   - conda install -c conda-forge mathdx\n"
-            "   - export MATHDX_HOME=/path/to/mathdx"
-        )
-    else:
-        _MATHDX_HOME = os.environ["MATHDX_HOME"]
+    raise RuntimeError(
+        "mathDx headers not found. Depending on how you install nvmath-python and other CUDA packages, "
+        "you may need to perform one of the steps below:\n"
+        "   - pip install nvidia-mathdx\n"
+        "   - conda install -c conda-forge mathdx\n"
+        "   - export MATHDX_HOME=/path/to/mathdx"
+    )
 
 
 def check_cutlass_home():
     # Find CUTLASS headers
     global _CUTLASS_HOME
+
+    # An explicit CUTLASS_HOME takes precedence over the bundle and installed packages.
+    if os.environ.get("CUTLASS_HOME"):
+        _CUTLASS_HOME = os.environ["CUTLASS_HOME"]
+        return
 
     # Try bundle
     if os.path.isdir(os.path.join(_MATHDX_HOME, "external", "cutlass")):
@@ -200,17 +206,13 @@ def check_cutlass_home():
             _CUTLASS_HOME = os.path.join(conda_include, "..")
             return
 
-    # Try local
-    if "CUTLASS_HOME" not in os.environ:
-        raise RuntimeError(
-            "CUTLASS headers not found. Depending on how you install nvmath-python and other CUDA packages, "
-            "you may need to perform one of the steps below:\n"
-            "   - pip install nvidia-cutlass\n"
-            "   - conda install -c conda-forge cutlass\n"
-            "   - export CUTLASS_HOME=/path/to/cutlass"
-        )
-    else:
-        _CUTLASS_HOME = os.environ["CUTLASS_HOME"]
+    raise RuntimeError(
+        "CUTLASS headers not found. Depending on how you install nvmath-python and other CUDA packages, "
+        "you may need to perform one of the steps below:\n"
+        "   - pip install nvidia-cutlass\n"
+        "   - conda install -c conda-forge cutlass\n"
+        "   - export CUTLASS_HOME=/path/to/cutlass"
+    )
 
 
 check_mathdx_home()
@@ -238,6 +240,12 @@ def get_cccl_version():
     cccl_include = pathfinder.find_nvidia_header_directory("cccl")
     (version,) = _read_version_defines(os.path.join(cccl_include, "thrust", "version.h"), ["THRUST_VERSION"])
     return (version // 100000, (version // 100) % 1000, version % 100)
+
+
+def get_cutlass_version():
+    """Version of the CUTLASS headers that compile_cpp_kernel compiles against."""
+    path = os.path.join(_CUTLASS_HOME, "include", "cutlass", "version.h")
+    return tuple(_read_version_defines(path, [f"CUTLASS_{p}" for p in ("MAJOR", "MINOR", "PATCH")]))
 
 
 def get_cufftdx_headers_version():

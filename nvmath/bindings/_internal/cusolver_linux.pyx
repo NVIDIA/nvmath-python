@@ -2,47 +2,65 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
-
-from libc.stdint cimport intptr_t, uintptr_t
-
-import threading
-
-from .utils import FunctionNotFoundError, NotSupportedError
-
-from cuda.pathfinder import load_nvidia_dynamic_lib
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
 
-###############################################################################
-# Extern
-###############################################################################
+# <<<< PREAMBLE CONTENT >>>>
 
-# You must 'from .utils import NotSupportedError' before using this template
+from libc.stdint cimport intptr_t
 
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlopen "dlopen"(const char*, int) nogil
+    const char* _cyb_dlerror "dlerror"() nogil
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    enum: _cyb_RTLD_NOW "RTLD_NOW"
+    enum: _cyb_RTLD_GLOBAL "RTLD_GLOBAL"
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
 
-cdef int get_cuda_version():
+import threading as _cyb_threading
+
+cdef int _cyb_get_cuda_version():
     cdef void* handle = NULL
     cdef int err, driver_ver = 0
 
     # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
+    handle = _cyb_dlopen('libcuda.so.1', _cyb_RTLD_NOW | _cyb_RTLD_GLOBAL)
     if handle == NULL:
-        err_msg = dlerror()
+        err_msg = _cyb_dlerror()
         raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
+    cuDriverGetVersion = _cyb_dlsym(handle, "cuDriverGetVersion")
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -51,82 +69,86 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cusolver_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
 
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusolver_init = False
-
 cdef void* __cusolverGetProperty = NULL
 cdef void* __cusolverGetVersion = NULL
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusolver")._handle_uint
-    return <void*>handle
-
-cdef int _check_or_init_cusolver() except -1 nogil:
-    global __py_cusolver_init
-    if __py_cusolver_init:
-        return 0
-
+cdef int _init_cusolver() except -1 nogil:
+    global _cyb___py_cusolver_init
     cdef void* handle = NULL
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusolver_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusolver_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load function
+        driver_ver = _cyb_get_cuda_version()
         global __cusolverGetProperty
-        __cusolverGetProperty = dlsym(RTLD_DEFAULT, 'cusolverGetProperty')
+        __cusolverGetProperty = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverGetProperty')
         if __cusolverGetProperty == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverGetProperty = dlsym(handle, 'cusolverGetProperty')
+            __cusolverGetProperty = _cyb_dlsym(handle, 'cusolverGetProperty')
 
         global __cusolverGetVersion
-        __cusolverGetVersion = dlsym(RTLD_DEFAULT, 'cusolverGetVersion')
+        __cusolverGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverGetVersion')
         if __cusolverGetVersion == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverGetVersion = dlsym(handle, 'cusolverGetVersion')
+            __cusolverGetVersion = _cyb_dlsym(handle, 'cusolverGetVersion')
 
-        __py_cusolver_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusolver_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusolver() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusolver_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusolver()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusolver()
     cdef dict data = {}
-
     global __cusolverGetProperty
     data["__cusolverGetProperty"] = <intptr_t>__cusolverGetProperty
 
     global __cusolverGetVersion
     data["__cusolverGetVersion"] = <intptr_t>__cusolverGetVersion
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library(const int driver_ver) except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusolver")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

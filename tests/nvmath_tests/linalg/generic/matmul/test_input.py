@@ -9,11 +9,14 @@ This set of tests checks matmul's behavior for different kinds of inputs.
 import numpy as np
 import pytest
 
+from nvmath._utils import LibraryPropertyType
 from nvmath.bindings import cublas
 from nvmath.bindings import cublasLt as cublaslt
 from nvmath.linalg.generic import (
+    DiagonalMatrixQualifier,
     GeneralMatrixQualifier,
     HermitianMatrixQualifier,
+    MatmulOptions,
     SymmetricMatrixQualifier,
     TriangularMatrixQualifier,
     matmul,
@@ -24,6 +27,8 @@ try:
     import cupy as cp
 except ModuleNotFoundError:
     cp = None
+
+from nvmath_tests.helpers import skip_if_insufficient_device_memory, skip_if_insufficient_host_memory
 
 from ...utils import assert_tensors_equal, compare_tensors, get_framework, random_torch_complex, sample_matrix, to_numpy
 from . import CUBLAS_AVAILABLE, NVPL_AVAILABLE
@@ -325,6 +330,27 @@ def test_sliced_batched(slices, framework, use_cuda):
     c = sample_matrix(framework, "float32", (batch, c_step_x * 3, c_step_y * 5), use_cuda)[1::2, ::c_step_x, ::c_step_y]
 
     assert_tensors_equal(matmul(a, b, c, beta=0.2), a @ b + 0.2 * c)
+
+
+@pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="This test requires cuBLAS")
+@pytest.mark.xfail(
+    reason="Batch axis order check considers the arbitrary strides of singleton batch axes.", raises=ValueError, strict=True
+)
+def test_singleton_batch_axis_mismatched_strides():
+    """
+    Operands with the same batch layout but different strides on a singleton batch axis
+    should be accepted.
+    """
+    batch, m, n, k = 4, 3, 5, 2
+    a = sample_matrix("torch", "float32", (batch, m, k), True)
+    b = sample_matrix("torch", "float32", (batch, k, n), True)
+
+    # Singleton batch axis with stride 0 for A and the default stride (batch * k * n) for B.
+    a_singleton = a.as_strided((1, batch, m, k), (0, *a.stride()))
+    b_singleton = b.unsqueeze(0)
+    assert a_singleton.stride()[0] != b_singleton.stride()[0]
+
+    assert_tensors_equal(matmul(a_singleton, b_singleton), a_singleton @ b_singleton)
 
 
 @pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="This test requires cuBLAS")
@@ -660,6 +686,39 @@ def test_trmm(n, m, dtype, uplo, diag, is_left_side, use_cuda):
     assert_tensors_equal(result, 1.5 * (to_numpy(a) @ to_numpy(b)))
 
 
+@pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is unavailable")
+def test_trmm_complex128_single_row():
+    """Right-side complex128 TRMM with one row requires cuBLAS 13 or later."""
+    a = np.ones((1, 256), dtype=np.complex128, order="F")
+    b = np.eye(256, dtype=np.complex128, order="F")
+    c = np.zeros((1, 256), dtype=np.complex128, order="F")
+    qualifiers = np.empty(3, dtype=matrix_qualifiers_dtype)
+    qualifiers[0] = GeneralMatrixQualifier.create()
+    qualifiers[1] = TriangularMatrixQualifier.create()
+    qualifiers[2] = GeneralMatrixQualifier.create()
+
+    if cublas.get_property(LibraryPropertyType.MAJOR_VERSION) < 13:
+        with pytest.raises(ValueError, match="This configuration is unsupported for cuBLAS from CTK <13"):
+            matmul(a, b, c=c, beta=0.0, qualifiers=qualifiers, execution="cuda")
+    else:
+        result = matmul(a, b, c=c, beta=0.0, qualifiers=qualifiers, execution="cuda")
+        assert_tensors_equal(result, a @ b)
+
+
+@pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is unavailable")
+def test_left_diagonal_matmul():
+    """Test multiplying a diagonal vector on the left of a general matrix."""
+    diagonal = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    general = make_matrix((4, 5), np.float32)
+    qualifiers = np.empty(2, dtype=matrix_qualifiers_dtype)
+    qualifiers[0] = DiagonalMatrixQualifier.create()
+    qualifiers[1] = GeneralMatrixQualifier.create()
+
+    result = matmul(diagonal, general, qualifiers=qualifiers, execution="cuda")
+
+    assert_tensors_equal(result, diagonal[:, None] * general)
+
+
 @pytest.mark.parametrize("n", (4, 8))
 @pytest.mark.parametrize("m", (4, 8))
 @pytest.mark.parametrize(
@@ -737,3 +796,89 @@ def test_hemm_transpose_not_supported(use_cuda):
 
     with pytest.raises(ValueError, match="Transpose on operand A is not supported"):
         matmul(a, b, c=c, alpha=1.0, beta=0.0, qualifiers=qualifiers)
+
+
+INT32_MAX = np.iinfo(np.int32).max
+ILP64_EXTENT = INT32_MAX + 1
+
+ILP64_STRIDE_ATTRIBUTES = ("lda", "ldb", "ldc", "batch_stride")
+ILP64_EXTENT_ATTRIBUTES = ("m", "n", "k", "batch_count")
+
+
+@pytest.mark.parametrize("attribute", ILP64_EXTENT_ATTRIBUTES + ILP64_STRIDE_ATTRIBUTES)
+@pytest.mark.parametrize("use_cuda", use_cuda_options)
+def test_ilp64_auto_switch(attribute, use_cuda):
+    """
+    Tests that matmul automatically switches to the ILP64 interface.
+    """
+    n = ILP64_EXTENT
+    buffers = 1 if attribute in ILP64_STRIDE_ATTRIBUTES else 2
+    # batch_count: the batched matmul can allocate workspace proportional to the
+    # batch size in addition to the input and output buffers, so require extra headroom.
+    if attribute == "batch_count":
+        buffers += 1
+    required_bytes = buffers * n * np.dtype(np.float32).itemsize
+
+    if use_cuda:
+        if cp is None:
+            pytest.skip("cupy required for CUDA tests")
+        skip_if_insufficient_device_memory(required_bytes)
+        xp = cp
+    else:
+        if attribute == "batch_count":
+            # MKL needs three pointer arrays in addition to the input and output.
+            required_bytes = n * (2 * np.dtype(np.float32).itemsize + 3 * np.dtype(np.intp).itemsize)
+        skip_if_insufficient_host_memory(required_bytes)
+        xp = np
+
+    if attribute in ("m", "n", "batch_count"):
+        # 2.0 sits at the last element of the oversized operand, which only a 64-bit index
+        # can reach; every other element is zero. batch_count is by far the slowest case,
+        # since the work is proportional to the quantity being pushed past the limit.
+        shape = {"m": (n, 1), "n": (1, n), "batch_count": (n, 1, 1)}[attribute]
+        big = xp.zeros(shape, dtype=xp.float32)
+        flat = big.reshape(-1)
+        flat[0], flat[n - 1] = 1.0, 2.0
+        small = xp.asarray([[3.0]], dtype=xp.float32)
+        a, b = (small, big) if attribute == "n" else (big, small)
+
+        result = matmul(a, b).reshape(-1)
+
+        assert float(result[0]) == 3.0
+        assert float(result[n - 1]) == 6.0
+        assert int(xp.count_nonzero(result)) == 2
+    elif attribute == "k":
+        a = xp.zeros((1, n), dtype=xp.float32)
+        b = xp.zeros((n, 1), dtype=xp.float32)
+        a[0, 0], a[0, n - 1] = 1.0, 2.0
+        b[0, 0], b[n - 1, 0] = 5.0, 7.0
+
+        # 1 * 5 from the first term, plus 2 * 7 from the term past the 32-bit limit.
+        assert float(matmul(a, b)[0, 0]) == 19.0
+    else:
+        # as_strided gives an operand a leading dimension or batch stride past the 32-bit
+        # limit without allocating the rectangle a plain slice would need. Every offset the
+        # view addresses lies inside base, so it is safe to read and write.
+        batched = attribute == "batch_stride"
+        shape = (2, 2, 2) if batched else (2, 2)
+        element_strides = (n, 2, 1) if batched else (n, 1)
+        base = xp.zeros(n + 4, dtype=xp.float32)
+        strided = xp.lib.stride_tricks.as_strided(
+            base, shape=shape, strides=tuple(stride * base.itemsize for stride in element_strides)
+        )
+        strided[...] = xp.arange(1, 1 + strided.size, dtype=xp.float32).reshape(shape)
+        assert strided.strides[0] // strided.itemsize > INT32_MAX
+
+        dense = xp.arange(9, 9 + strided.size, dtype=xp.float32).reshape(shape)
+        a, b = (dense, strided) if attribute == "ldb" else (strided, dense)
+        kwargs, addend = {}, 0.0
+        if attribute == "ldc":
+            # With the default inplace=False, C is copied into a freshly allocated
+            # contiguous result buffer and its leading dimension never reaches BLAS.
+            # inplace=True makes C the output, so ldc is the quantity under test.
+            a, b = dense, dense
+            kwargs = {"c": strided, "beta": 1.0, "options": MatmulOptions(inplace=True)}
+            addend = to_numpy(strided)
+        expected = to_numpy(a) @ to_numpy(b) + addend
+
+        assert_tensors_equal(matmul(a, b, **kwargs), expected)

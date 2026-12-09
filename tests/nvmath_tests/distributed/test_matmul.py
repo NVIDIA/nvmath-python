@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Sequence
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,7 @@ from nvmath.bindings import cublasLt, cublasMp
 from nvmath.distributed import free_symmetric_memory
 from nvmath.distributed._internal.tensor_wrapper import maybe_register_package
 from nvmath.distributed._internal.tensor_wrapper import wrap_operand as dist_wrap_operand
-from nvmath.distributed.distribution import BlockCyclic, BlockNonCyclic, Box, ProcessGrid, Slab
+from nvmath.distributed.distribution import BlockCyclic, Box, FullyReplicated, ProcessGrid, Slab, redistribute
 from nvmath.distributed.linalg._internal.epilog_protocol import gelu_aux_mm_shape, relu_aux_mm_shape
 from nvmath.distributed.linalg.advanced import MatmulComputeType, MatmulEpilog, matrix_qualifiers_dtype
 from nvmath.distributed.process_group import MPIProcessGroup, ReductionOp
@@ -30,6 +31,7 @@ from nvmath.internal.utils import device_ctx, get_or_create_stream
 from nvmath.linalg.advanced.helpers.matmul import (
     BlockScalingFormat,
     apply_mxfp8_scale,
+    create_mxfp8_scale,
     expand_block_scale,
     quantize_to_fp4,
     unpack_fp4,
@@ -142,7 +144,7 @@ def test_wrong_distribution(nvmath_distributed):
     a = np.zeros((nrows, ncols), dtype=np.float32)
     a = np.asfortranarray(a)
 
-    distributions = [BlockNonCyclic(process_grid)] * 3
+    distributions = [BlockCyclic(process_grid, block_sizes=None)] * 3
     with pytest.raises(ValueError, match="The problem size is inconsistent across processes"):
         _ = nvmath.distributed.linalg.advanced.Matmul(a, a, distributions=distributions)
 
@@ -411,7 +413,10 @@ def test_uniform_1d_distributions(
         # With nranks=1 cuBLASMp always does a local GEMM.
         expected_algo = 5  # local GEMM
     else:
-        expected_algo = 0  # naive
+        if cublasMp_version >= 1100:
+            expected_algo = 1  # SUMMA if none of the others apply.
+        else:
+            expected_algo = -1  # unknown: could be naive (aka fallback) or SUMMA (aka generic)
         if epilog_AR:
             expected_algo = 4  # GEMM+AR
         elif (
@@ -429,22 +434,22 @@ def test_uniform_1d_distributions(
     r[2] = random.randint(0, nranks - 1)
     process_group.broadcast_buffer(r)
     if r[0] < 0.5:
-        RowWiseDist = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)))
+        RowWiseDist = BlockCyclic(ProcessGrid(shape=(nranks, 1)), block_sizes=None)
         assert RowWiseDist._is_row_wise()
     else:
         RowWiseDist = Slab.X
 
     if r[1] < 0.5:
-        ColWiseDist = BlockNonCyclic(ProcessGrid(shape=(1, nranks)))
+        ColWiseDist = BlockCyclic(ProcessGrid(shape=(1, nranks)), block_sizes=None)
         assert ColWiseDist._is_col_wise()
     else:
         ColWiseDist = Slab.Y
 
     if A_distribution == "R":
-        if expected_algo == 0:
-            # Currently (rsrc, csrc) != (0, 0) only works for algo 0 (naive algorithm).
+        if expected_algo == 1:
+            # With cuBLASMp >= 0.11 (rsrc, csrc) != (0, 0) is covered by SUMMA.
             first_process = (int(r[2]), 0)
-            distribution_A = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)), first_process=first_process)
+            distribution_A = BlockCyclic(ProcessGrid(shape=(nranks, 1)), block_sizes=None, first_process=first_process)
         else:
             distribution_A = RowWiseDist
         A_shape = (K // nranks, M) if transA else (M // nranks, K)
@@ -553,7 +558,7 @@ def test_uniform_1d_distributions(
                 free_symmetric_memory(b.tensor)
 
             if isinstance(distributions[0], BlockCyclic) and distributions[0].first_process != (0, 0):
-                # Redistribute A to a BlockNonCyclic distribution with first_process=(0,0)
+                # Redistribute A to a BlockCyclic distribution with first_process=(0,0)
                 # before gathering.
                 assert distributions[0].process_grid.shape == (nranks, 1)
                 assert distributions[0].first_process[0] > 0
@@ -603,10 +608,16 @@ def test_uniform_1d_distributions(
                     if os.environ.get("CUBLASMP_ALGO_CHECK") == "1":
                         algo = read_algo_from_log(cublasmp_logfile_with_cleanup, cublasMp_version)
                         assert algo is not None, "Couldn't determine the distributed matmul algorithm used"
-                        assert algo == expected_algo, (
-                            f"cuBLASMp didn't run the expected distributed algorithm: algo is {algo}, "
-                            f"expected algo is {expected_algo}"
-                        )
+                        if expected_algo == -1:
+                            assert algo in (0, 1), (
+                                f"cuBLASMp didn't run the expected distributed algorithm: algo is {algo}, "
+                                f"expected algo is one of (0, 1)"
+                            )
+                        else:
+                            assert algo == expected_algo, (
+                                f"cuBLASMp didn't run the expected distributed algorithm: algo is {algo}, "
+                                f"expected algo is {expected_algo}"
+                            )
 
                     process_group_broadcast(process_group, None)
 
@@ -681,12 +692,13 @@ def test_2d_block(
 
     cublasMp_version = cublasMp.get_version()
 
+    if cublasMp_version < 1100:
+        # Note: cuBLASMp 0.11 dropped the fallback algorithm.
+        pytest.skip("cuBLASMp fallback algorithm has issues")
+
     # Use the same process grid for A, B and C/D.
     process_grid = ProcessGrid(shape=process_grid[0], layout=process_grid[1])
-    if cyclic:
-        distribution = BlockCyclic(process_grid, (4, 4))
-    else:
-        distribution = BlockNonCyclic(process_grid)
+    distribution = BlockCyclic(process_grid, block_sizes=(4, 4) if cyclic else None)
 
     A_shape = distribution.shape(rank, (K, M) if transA else (M, K))
     B_shape = distribution.shape(rank, (N, K) if transB else (K, N))
@@ -754,10 +766,10 @@ def test_2d_block(
         try:
             assert_close(d_global, single_gpu_result, rtol=1e-5, atol=1e-5)
 
-            if os.environ.get("CUBLASMP_ALGO_CHECK") == "1":
+            if cublasMp_version >= 1100 and os.environ.get("CUBLASMP_ALGO_CHECK") == "1":
                 algo = read_algo_from_log(cublasmp_logfile_with_cleanup, cublasMp_version)
                 assert algo is not None, "Couldn't determine the distributed matmul algorithm used"
-                expected_algo = 1 if cyclic else 0  # 0 is naive, 1 is SUMMA.
+                expected_algo = 1  # SUMMA
                 assert algo == expected_algo, (
                     f"cuBLASMp didn't run the expected distributed algorithm: algo is {algo}, expected algo is {expected_algo}"
                 )
@@ -1562,15 +1574,24 @@ def test_epilogues(
     qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
     qualifiers[0]["is_transpose"] = transA
     qualifiers[1]["is_transpose"] = transB
-    d = nvmath.distributed.linalg.advanced.matmul(
+    with nvmath.distributed.linalg.advanced.Matmul(
         a,
         b,
         distributions=distributions,
         qualifiers=qualifiers,
         quantization_scales=scales,
-        epilog=None if epilogue.name == "DEFAULT" else epilogue,
-        epilog_inputs=epilog_inputs,
-    )
+    ) as mm:
+        mm.plan(
+            epilog=None if epilogue.name == "DEFAULT" else epilogue,
+            epilog_inputs=epilog_inputs,
+        )
+        # Simple check that re-planning (which is meant to clear any previous
+        # epilogue state and cuBLASMp matmul descriptor attributes) works.
+        mm.plan(
+            epilog=None if epilogue.name == "DEFAULT" else epilogue,
+            epilog_inputs=epilog_inputs,
+        )
+        d = mm.execute()
 
     aux_out = {}
     if isinstance(d, Sequence) and len(d) == 2:
@@ -1743,6 +1764,72 @@ def test_epilogues(
             raise e
 
 
+def test_replan_bias_epilog_then_no_epilog(nvmath_distributed, check_symmetric_memory_leaks):
+    """
+    Plan a distributed matmul with the BIAS epilog, then re-plan the same Matmul instance
+    without any epilog and execute it again.
+    """
+    distributed_ctx = nvmath.distributed.get_context()
+    process_group = distributed_ctx.process_group
+    rank = process_group.rank
+    nranks = process_group.nranks
+    device_id = distributed_ctx.device_id
+
+    import cupy as cp
+
+    m, n, k = 128, 64, 64
+    if m % nranks != 0 or n % nranks != 0 or k % nranks != 0:
+        pytest.skip(f"M_N_K=({m}, {n}, {k}) dimensions not divisible by nranks={nranks}")
+
+    # A (m, k) is partitioned on M, B (k, n) on N, and D (m, n) on M.
+    dist_a, dist_b, dist_d = Slab.X, Slab.Y, Slab.X
+
+    a_shape = dist_a.shape(rank, (m, k))
+    b_shape = dist_b.shape(rank, (k, n))
+    with device_ctx(device_id):
+        stream = cp.cuda.Stream()
+        with stream:
+            a = cp.asfortranarray((cp.random.randn(*a_shape) * 0.1).astype(cp.float32))
+            b = cp.asfortranarray((cp.random.randn(*b_shape) * 0.1).astype(cp.float32))
+            bias = cp.asfortranarray((cp.random.randn(m // nranks) * 0.1).astype(cp.float32))
+
+    with nvmath.distributed.linalg.advanced.Matmul(
+        a,
+        b,
+        distributions=[dist_a, dist_b, dist_d],
+        stream=stream,
+    ) as mm:
+        # Plan with the BIAS epilog and execute.
+        mm.plan(epilog=nvmath.distributed.linalg.advanced.MatmulEpilog.BIAS, epilog_inputs={"bias": bias}, stream=stream)
+        d_bias = mm.execute(stream=stream)
+
+        # Re-plan the same instance without any epilog and execute again.
+        mm.plan(stream=stream)
+        d_plain = mm.execute(stream=stream)
+
+    # Redistribute the distributed inputs and outputs to FullyReplicated so that
+    # every rank has the full matrices.
+    fully_replicated = FullyReplicated()
+    a_full = redistribute(a, dist_a, fully_replicated, stream=stream)
+    b_full = redistribute(b, dist_b, fully_replicated, stream=stream)
+    bias_full = redistribute(bias, dist_a, fully_replicated, stream=stream)
+    d_bias_full = redistribute(d_bias, dist_d, fully_replicated, stream=stream)
+    d_plain_full = redistribute(d_plain, dist_d, fully_replicated, stream=stream)
+
+    # Compare against single-GPU matmuls on every rank.
+    with device_ctx(device_id), stream:
+        ref_bias = nvmath.linalg.advanced.matmul(
+            a_full,
+            b_full,
+            epilog=nvmath.linalg.advanced.MatmulEpilog.BIAS,
+            epilog_inputs={"bias": bias_full},
+        )
+        ref_plain = nvmath.linalg.advanced.matmul(a_full, b_full)
+
+        assert cp.allclose(d_bias_full, ref_bias, rtol=1e-3, atol=1e-3)
+        assert cp.allclose(d_plain_full, ref_plain, rtol=1e-3, atol=1e-3)
+
+
 @pytest.mark.parametrize("input_memory_space", ["cpu", "gpu"])
 @pytest.mark.parametrize("with_c", [False, True], ids=["no_c", "with_c"])
 def test_release_operands_refcount(input_memory_space, with_c, nvmath_distributed):
@@ -1811,6 +1898,31 @@ def test_release_operands_refcount(input_memory_space, with_c, nvmath_distribute
         assert sys.getrefcount(c) == initial_refs["c"]
 
     mm.free()
+
+
+def test_release_operands_preserves_scale_container(nvmath_distributed):
+    torch = pytest.importorskip("torch")
+    ctx = nvmath.distributed.get_context()
+    if Device(ctx.device_id).compute_capability < (8, 9):
+        pytest.skip("FP8 requires compute capability >= 8.9")
+
+    device = f"cuda:{ctx.device_id}"
+    n = 16 * ctx.process_group.nranks
+    a = torch.ones((16, n), device=device).to(torch.float8_e4m3fn).T
+    scale_a = torch.ones(1, dtype=torch.float32, device=device)
+    scales = nvmath.distributed.linalg.advanced.MatmulQuantizationScales(a=scale_a, b=2.0, d=1.0)
+    qualifiers = np.zeros(3, dtype=matrix_qualifiers_dtype)
+    qualifiers[0]["is_transpose"] = True
+
+    with nvmath.distributed.linalg.advanced.Matmul(
+        a, a, distributions=[Slab.Y, Slab.Y, Slab.X], qualifiers=qualifiers, quantization_scales=scales
+    ) as mm:
+        assert mm.quantization_scales is not scales
+        assert mm.quantization_scales.a is scale_a
+        mm.release_operands()
+
+    assert scales.a is scale_a
+    assert (scales.b, scales.d) == (2.0, 1.0)
 
 
 def test_release_operands_cpu_inplace(nvmath_distributed):
@@ -1961,3 +2073,378 @@ def test_reset_operands_all_none(nvmath_distributed, with_release):
             single_operand=False,
             obj=mm,
         )
+
+
+@pytest.mark.parametrize("scale_kind", ["scalar", "tensor", "mxfp8", "nvfp4"])
+@pytest.mark.parametrize("use_cuda", [True, False])
+@pytest.mark.parametrize("algo", ["AG+GEMM", "GEMM+RS"])
+def test_reset_quantization_scales_after_release(nvmath_distributed, scale_kind, use_cuda, algo):
+    torch = pytest.importorskip("torch")
+    ctx = nvmath.distributed.get_context()
+    rank, nranks = ctx.process_group.rank, ctx.process_group.nranks
+    if nranks not in (1, 2, 4, 8):
+        pytest.skip("This test needs 1, 2, 4 or 8 ranks")
+    block_scaling = scale_kind in ("mxfp8", "nvfp4")
+    if Device(ctx.device_id).compute_capability < ((10, 0) if block_scaling else (8, 9)):
+        pytest.skip("Block scaling requires CC>=10.0; tensor-wide FP8 requires CC>=8.9")
+    if nranks > 1 and block_scaling and algo == "GEMM+RS" and cublasMp.get_version() == 800:
+        pytest.xfail("NVFP4/MXFP8 and GEMM+RS require cuBLASMp >=0.8.1")
+
+    device = f"cuda:{ctx.device_id}" if use_cuda else "cpu"
+    distributions = [Slab.Y, Slab.Y, Slab.X] if algo == "AG+GEMM" else [Slab.X, Slab.X, Slab.Y]
+    n = 128 * nranks
+    a_shape = distributions[0].shape(rank, (n, n))
+    b_shape = distributions[1].shape(rank, (n, n))
+    a = torch.ones(a_shape[::-1], dtype=torch.float32, device=device)
+    b = torch.ones(b_shape[::-1], dtype=torch.float32, device=device)
+    if scale_kind == "nvfp4":
+        a = quantize_to_fp4(a, axis=-1).T
+        b = quantize_to_fp4(b, axis=-1).T
+        scales = {
+            "a": create_uniform_fp4_scales(a, 1.0, device=device),
+            "b": create_uniform_fp4_scales(b, 1.0, device=device),
+        }
+        update_name, update_scale = "a", create_uniform_fp4_scales(a, 0.5, device=device)
+    else:
+        a, b = a.to(torch.float8_e4m3fn).T, b.to(torch.float8_e4m3fn).T
+        if scale_kind == "mxfp8":
+            scales = {"a": create_mxfp8_scale(a, 0), "b": create_mxfp8_scale(b, 0)}
+            update_name, update_scale = "a", create_mxfp8_scale(a, -1)
+        else:
+            scales = {"a": 1.0, "b": 1.0, "d": 1 / 128}
+            update_name, update_scale = "d", 1 / 256
+            if scale_kind == "tensor":
+                scales = {name: torch.tensor([value], dtype=torch.float32, device=device) for name, value in scales.items()}
+                update_scale = torch.tensor([update_scale], dtype=torch.float32, device=device)
+
+    qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
+    qualifiers[0]["is_transpose"] = True
+    result_type = NAME_TO_DATA_TYPE["float32" if block_scaling else "float8_e4m3fn"]
+    with nvmath.distributed.linalg.advanced.Matmul(
+        a,
+        b,
+        distributions=distributions,
+        qualifiers=qualifiers,
+        quantization_scales=scales,
+        options={"block_scaling": block_scaling, "result_type": result_type},
+    ) as mm:
+        mm.plan()
+        initial = mm.execute().float()
+        expected = n if block_scaling else n / 128
+        torch.testing.assert_close(initial, torch.full_like(initial, expected), rtol=0, atol=0)
+
+        mm.reset_operands(quantization_scales={update_name: update_scale})
+        scales[update_name] = update_scale
+        partial = mm.execute().float()
+        torch.testing.assert_close(partial, torch.full_like(partial, expected / 2), rtol=0, atol=0)
+
+        mm.release_operands()
+
+        # Exclude the complete set, which is valid after release.
+        for subset_size in range(len(scales)):
+            for names in combinations(scales, subset_size):
+                partial_scales = {name: scales[name] for name in names}
+                with pytest.raises(ValueError, match="Scale for (A|B|D) is not specified"):
+                    mm.reset_operands(a=a, b=b, quantization_scales=partial_scales)
+
+        with pytest.raises(RuntimeError, match="operands have been released"):
+            mm.execute()
+
+        mm.reset_operands(a=a, b=b, quantization_scales=scales)
+        restored = mm.execute().float()
+        torch.testing.assert_close(restored, torch.full_like(restored, expected / 2), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "bad_qualifiers",
+    [
+        [False, False, False],
+        np.zeros((3,), dtype=np.int32),
+        np.zeros((2,), dtype=matrix_qualifiers_dtype),
+        np.zeros((4,), dtype=matrix_qualifiers_dtype),
+        np.zeros((3, 1), dtype=matrix_qualifiers_dtype),
+    ],
+    ids=["list", "wrong_dtype", "short", "long", "multidimensional"],
+)
+def test_qualifiers_invalid_type_and_shape(nvmath_distributed, bad_qualifiers):
+    distributed_ctx = nvmath.distributed.get_context()
+    nranks = distributed_ctx.process_group.nranks
+    device_id = distributed_ctx.device_id
+
+    import cupy as cp
+
+    local_shape = (64 // nranks, 64)
+    with device_ctx(device_id):
+        a = cp.asfortranarray(cp.ones(local_shape, dtype=cp.float32))
+        b = cp.asfortranarray(cp.ones(local_shape, dtype=cp.float32))
+
+    with pytest.raises(ValueError, match="qualifiers must be specified as a NumPy array of length 3"):
+        nvmath.distributed.linalg.advanced.Matmul(
+            a,
+            b,
+            distributions=[Slab.X] * 3,
+            qualifiers=bad_qualifiers,
+        )
+
+
+@pytest.mark.parametrize("b_conj_init", [True, False])
+@pytest.mark.parametrize("b_conj_reset", [True, False])
+def test_reset_conjugate_flag_cpu(nvmath_distributed, b_conj_init, b_conj_reset):
+    """
+    The conjugate flag of CPU torch operands may change on reset, since the copy into the
+    internal device buffer resolves the conjugation.
+    """
+    torch = pytest.importorskip("torch")
+
+    distributed_ctx = nvmath.distributed.get_context()
+    process_group = distributed_ctx.process_group
+    nranks = process_group.nranks
+
+    n = 64
+    if n % nranks != 0:
+        pytest.skip(f"n={n} must be divisible by nranks={nranks}")
+
+    torch.manual_seed(42 + process_group.rank)
+
+    def random_operand(conj):
+        t = torch.rand(n, n // nranks, dtype=torch.complex64).T
+        return t.conj() if conj else t
+
+    a = random_operand(False)
+    b = random_operand(b_conj_init)
+    b_reset = random_operand(b_conj_reset)
+    distributions = [Slab.X] * 3
+
+    with nvmath.distributed.linalg.advanced.Matmul(a, b, distributions=distributions) as mm:
+        mm.plan()
+        mm.reset_operands(b=b_reset)
+        result = mm.execute()
+
+    with nvmath.distributed.linalg.advanced.Matmul(a, b_reset.resolve_conj(), distributions=distributions) as mm:
+        mm.plan()
+        expected = mm.execute()
+
+    torch.testing.assert_close(result, expected)
+
+
+def test_lazy_conjugation_c_rejected(nvmath_distributed):
+    """
+    A lazily conjugated CPU operand C is rejected by the constructor and by
+    reset_operands(), even though the copy to the device would resolve it.
+    """
+    torch = pytest.importorskip("torch")
+
+    process_group = nvmath.distributed.get_context().process_group
+    nranks = process_group.nranks
+
+    n = 64
+    if n % nranks != 0:
+        pytest.skip(f"n={n} must be divisible by nranks={nranks}")
+
+    torch.manual_seed(42 + process_group.rank)
+
+    def random_operand():
+        return torch.rand(n, n // nranks, dtype=torch.complex64).T
+
+    a, b, c = random_operand(), random_operand(), random_operand()
+    distributions = [Slab.X] * 3
+    match = "PyTorch lazy conjugation of operand C"
+
+    with pytest.raises(ValueError, match=match):
+        nvmath.distributed.linalg.advanced.Matmul(a, b, c=c.conj(), beta=1, distributions=distributions)
+
+    with nvmath.distributed.linalg.advanced.Matmul(a, b, c=c, beta=1, distributions=distributions) as mm:
+        mm.plan()
+        with pytest.raises(ValueError, match=match):
+            mm.reset_operands(c=c.conj())
+
+
+@pytest.mark.parametrize("a_conj", [False, True])
+@pytest.mark.parametrize("read_only", [False, True])
+def test_qualifiers_preserved_with_lazy_conjugation(nvmath_distributed, a_conj, read_only):
+    torch = pytest.importorskip("torch")
+
+    distributed_ctx = nvmath.distributed.get_context()
+    process_group = distributed_ctx.process_group
+    rank = process_group.rank
+    nranks = process_group.nranks
+    device_id = distributed_ctx.device_id
+
+    m, n, k = 64, 64, 64
+    if k % nranks != 0 or n % nranks != 0:
+        pytest.skip(f"Matrix dimensions ({m}, {n}, {k}) must be divisible by nranks={nranks}")
+
+    torch.manual_seed(42 + rank)
+    a_real = torch.rand(m, k // nranks, device=f"cuda:{device_id}", dtype=torch.float32)
+    a_imag = torch.rand(m, k // nranks, device=f"cuda:{device_id}", dtype=torch.float32)
+    b_real = torch.rand(n, k // nranks, device=f"cuda:{device_id}", dtype=torch.float32)
+    b_imag = torch.rand(n, k // nranks, device=f"cuda:{device_id}", dtype=torch.float32)
+
+    a = torch.complex(a_real, a_imag).T.conj()
+    b = torch.complex(b_real, b_imag).T
+
+    qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
+    qualifiers[0]["is_transpose"] = True
+    qualifiers[0]["is_conjugate"] = a_conj
+    original_qualifiers = qualifiers.copy()
+    qualifiers.flags.writeable = not read_only
+
+    distributions = [Slab.X, Slab.X, Slab.Y]
+    expected_conj = not a_conj
+
+    for _ in range(2):
+        with nvmath.distributed.linalg.advanced.Matmul(
+            a,
+            b,
+            distributions=distributions,
+            qualifiers=qualifiers,
+        ) as mm:
+            mm.plan()
+            assert bool(mm.qualifiers[0]["is_conjugate"]) == expected_conj
+            assert mm.mm_traits.a_layout.is_conjugate == expected_conj
+        np.testing.assert_array_equal(qualifiers, original_qualifiers)
+
+
+@pytest.mark.parametrize("reset_method", ["checked", "unchecked"])
+@pytest.mark.parametrize("use_cuda", [True, False])
+@pytest.mark.parametrize("release", [False, True], ids=["live", "released"])
+@pytest.mark.parametrize(
+    "initial_kind,reset_kind",
+    [("scalar", "scalar"), ("scalar", "tensor"), ("tensor", "scalar"), ("tensor", "tensor")],
+)
+def test_reset_quantization_scale_kind(nvmath_distributed, reset_method, use_cuda, release, initial_kind, reset_kind):
+    torch = pytest.importorskip("torch")
+    ctx = nvmath.distributed.get_context()
+    rank, nranks = ctx.process_group.rank, ctx.process_group.nranks
+    if nranks not in (1, 2, 4, 8):
+        pytest.skip("This test needs 1, 2, 4 or 8 ranks")
+    if Device(ctx.device_id).compute_capability < (8, 9):
+        pytest.skip("Tensor-wide FP8 requires CC>=8.9")
+
+    device = f"cuda:{ctx.device_id}" if use_cuda else "cpu"
+    distributions = [Slab.Y, Slab.Y, Slab.X]
+    n = 128 * nranks
+    a_shape = distributions[0].shape(rank, (n, n))
+    b_shape = distributions[1].shape(rank, (n, n))
+    a = torch.ones(a_shape[::-1], dtype=torch.float32, device=device).to(torch.float8_e4m3fn).T
+    b = torch.ones(b_shape[::-1], dtype=torch.float32, device=device).to(torch.float8_e4m3fn).T
+
+    def make_scale(value, kind):
+        return value if kind == "scalar" else torch.tensor([value], dtype=torch.float32, device=device)
+
+    scales = {"a": make_scale(1.0, initial_kind), "b": 1.0, "d": 1 / 128}
+    new_scales = {"a": make_scale(0.5, reset_kind)}
+    reset_kwargs = {}
+    if release:
+        new_scales.update(b=1.0, d=1 / 128)
+        reset_kwargs.update(a=a, b=b)
+
+    qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
+    qualifiers[0]["is_transpose"] = True
+    options = {"result_type": NAME_TO_DATA_TYPE["float8_e4m3fn"]}
+    with nvmath.distributed.linalg.advanced.Matmul(
+        a, b, distributions=distributions, qualifiers=qualifiers, quantization_scales=scales, options=options
+    ) as mm:
+        mm.plan()
+        mm.execute()
+        if release:
+            mm.release_operands()
+        reset = mm.reset_operands_unchecked if reset_method == "unchecked" else mm.reset_operands
+        reset(quantization_scales=new_scales, **reset_kwargs)
+        result = mm.execute().float()
+
+    torch.testing.assert_close(result, torch.full_like(result, n * 0.5 / 128), rtol=0, atol=0)
+    if initial_kind == "tensor":
+        # A scalar reset must not write into the caller's tensor.
+        torch.testing.assert_close(scales["a"], torch.ones_like(scales["a"]), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("epilog", [MatmulEpilog.GELU_AUX, MatmulEpilog.GELU_AUX_BIAS], ids=["aux", "aux_bias"])
+@pytest.mark.parametrize("reset_method", ["checked", "unchecked"])
+def test_reset_aux_quantization_scale_after_release(nvmath_distributed, epilog, reset_method):
+    torch = pytest.importorskip("torch")
+    ctx = nvmath.distributed.get_context()
+    rank, nranks = ctx.process_group.rank, ctx.process_group.nranks
+    if Device(ctx.device_id).compute_capability < (8, 9):
+        pytest.skip("Tensor-wide FP8 requires CC>=8.9")
+
+    device = f"cuda:{ctx.device_id}"
+    distributions = [Slab.Y, Slab.Y, Slab.X]
+    n = 128 * nranks
+    a_shape = distributions[0].shape(rank, (n, n))
+    b_shape = distributions[1].shape(rank, (n, n))
+    a = torch.ones(a_shape[::-1], dtype=torch.float32, device=device).to(torch.float8_e4m3fn).T
+    b = torch.ones(b_shape[::-1], dtype=torch.float32, device=device).to(torch.float8_e4m3fn).T
+    scales = {"a": 1.0, "b": 1.0, "d": 1 / n}
+    fp8_type = NAME_TO_DATA_TYPE["float8_e4m3fn"]
+    qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
+    qualifiers[0]["is_transpose"] = True
+
+    has_bias = epilog == MatmulEpilog.GELU_AUX_BIAS
+    epilog_inputs = {}
+    if has_bias:
+        local_m = distributions[2].shape(rank, (n, n))[0]
+        epilog_inputs["bias"] = torch.zeros((local_m, 1), dtype=torch.float16, device=device)
+
+    with nvmath.distributed.linalg.advanced.Matmul(
+        a, b, distributions=distributions, qualifiers=qualifiers, quantization_scales=scales, options={"result_type": fp8_type}
+    ) as mm:
+        mm.plan(
+            epilog=epilog,
+            epilog_inputs={**epilog_inputs, "aux_quantization_scale": 2 / n},
+            preferences={"epilog": {"aux_type": fp8_type}},
+        )
+        mm.release_operands()
+
+        if has_bias:
+            epilog_inputs["bias"] = torch.full_like(epilog_inputs["bias"], n)
+        for incomplete_inputs in (epilog_inputs, {**epilog_inputs, "aux_quantization_scale": None}):
+            with pytest.raises(ValueError, match="aux_quantization_scale.*required after release_operands"):
+                mm.reset_operands(a=a, b=b, quantization_scales=scales, epilog_inputs=incomplete_inputs)
+
+        reset = mm.reset_operands_unchecked if reset_method == "unchecked" else mm.reset_operands
+        epilog_inputs["aux_quantization_scale"] = torch.tensor([0.5 / n], dtype=torch.float32, device=device)
+        reset(a=a, b=b, quantization_scales=scales, epilog_inputs=epilog_inputs)
+        _, aux_outputs = mm.execute()
+        aux = aux_outputs["gelu_aux"].float()
+        torch.testing.assert_close(aux, torch.full_like(aux, 1.0 if has_bias else 0.5), rtol=0, atol=0)
+
+        mm.plan()
+        mm.release_operands()
+        mm.reset_operands(a=a, b=b, quantization_scales=scales)
+
+
+@pytest.mark.parametrize("reset_method", ["checked", "unchecked"])
+@pytest.mark.parametrize("package", ["cupy", "numpy"])
+def test_reset_beta_without_c_is_ignored(nvmath_distributed, reset_method, package):
+    distributed_ctx = nvmath.distributed.get_context()
+    nranks = distributed_ctx.process_group.nranks
+    device_id = distributed_ctx.device_id
+
+    valid_nranks = (1, 4)
+    if nranks not in valid_nranks:
+        pytest.skip(f"This test needs nranks in {valid_nranks}")
+
+    n = 128
+    local_shape = (n // nranks, n)
+    if package == "cupy":
+        cp = pytest.importorskip("cupy")
+        with device_ctx(device_id):
+            a = cp.asfortranarray(cp.random.rand(*local_shape), dtype=cp.float32)
+            b = cp.asfortranarray(cp.random.rand(*local_shape), dtype=cp.float32)
+        to_host = cp.asnumpy
+    else:
+        a = np.asfortranarray(np.random.rand(*local_shape).astype(np.float32))
+        b = np.asfortranarray(np.random.rand(*local_shape).astype(np.float32))
+        to_host = np.array
+
+    with nvmath.distributed.linalg.advanced.Matmul(a, b, distributions=[Slab.X] * 3) as mm:
+        mm.plan()
+        expected = to_host(mm.execute())
+        if reset_method == "unchecked":
+            mm.reset_operands_unchecked(beta=1.0)
+        else:
+            mm.reset_operands(beta=1.0)
+        result = to_host(mm.execute())
+
+    np.testing.assert_array_equal(result, expected)

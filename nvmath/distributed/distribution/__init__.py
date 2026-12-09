@@ -10,6 +10,7 @@ from .distributions import (
     Box,
     ConvertDistributionError,
     Distribution,
+    FullyReplicated,
     ProcessGrid,
     Slab,
 )
@@ -18,6 +19,7 @@ from .redistribute import Redistribute, redistribute
 __all__ = [
     "ProcessGrid",
     "Distribution",
+    "FullyReplicated",
     "Slab",
     "Box",
     "BlockCyclic",

@@ -22,8 +22,6 @@ from ...utils.common_axes import (
     framework2dtype,
     framework2operand_placement,
     framework2sparse_array_type_support,
-    nc,
-    numba,
     sparse_supporting_frameworks,
 )
 from ...utils.utils import (
@@ -32,7 +30,6 @@ from ...utils.utils import (
     copy_array,
     cusparse_may_reject,
     idfn,
-    is_known_linker_error,
     to_dense_numpy,
     transform_sparse_array,
 )
@@ -53,18 +50,9 @@ if Framework.torch in Framework.enabled():
 if Framework.cupy in Framework.enabled():
     maybe_register_package("cupy")
 
-pytestmark = pytest.mark.skipif(not JIT_AVAILABLE, reason="numba is required for callback matmul tests")
+pytestmark = pytest.mark.skipif(not JIT_AVAILABLE, reason="numba-cuda-mlir is required for callback matmul tests")
 
 RNG_SEED = 92
-
-
-def _matmul_plan(mm, /, **kwargs):
-    try:
-        mm.plan(**kwargs)
-    except Exception as e:
-        if is_known_linker_error(str(e)):
-            pytest.skip("CUDA linker error: duplicate __half/__nv_bfloat16 symbol (CTK 12.x issue).")
-        raise
 
 
 # ==========================
@@ -77,17 +65,6 @@ _TEST_TO_COMPILE_DTYPE = {
     DType.complex64: "complex64",
     DType.complex128: "complex128",
 }
-
-_TEST_TO_NUMBA_DTYPE = (
-    {}
-    if numba is None
-    else {
-        DType.float32: numba.float32,
-        DType.float64: numba.float64,
-        DType.complex64: numba.complex64,
-        DType.complex128: numba.complex128,
-    }
-)
 
 
 def run_matmul(
@@ -155,7 +132,7 @@ def run_matmul(
 
     try:
         with Matmul(a, b, c=c, options=options, alpha=alpha, beta=beta, qualifiers=qualifiers) as mm:
-            _matmul_plan(mm, prologs=prologs)
+            mm.plan(prologs=prologs)
             result = mm.execute()
     except NotImplementedError as e:
         pytest.skip(f"Unable to perform matmul: {e}")
@@ -213,11 +190,11 @@ def get_example_epilog1(dtype, cc=None):
 
 @lru_cache
 def get_tropical_semiring(dtype, cc=None):
-    assert numba is not None and nc is not None
-    from numba.cuda.np.numpy_support import farray
+    from numba_cuda_mlir import cuda as nc
+    from numba_cuda_mlir import farray
 
     compile_dtype = _TEST_TO_COMPILE_DTYPE[dtype]
-    numba_dtype = _TEST_TO_NUMBA_DTYPE[dtype]
+    numba_dtype = getattr(nc.types, compile_dtype)
 
     def mul(a, b):
         return a + b
@@ -241,11 +218,11 @@ def get_tropical_semiring(dtype, cc=None):
 
 @lru_cache
 def get_arctic_semiring(dtype, cc=None):
-    assert numba is not None and nc is not None
-    from numba.cuda.np.numpy_support import farray
+    from numba_cuda_mlir import cuda as nc
+    from numba_cuda_mlir import farray
 
     compile_dtype = _TEST_TO_COMPILE_DTYPE[dtype]
-    numba_dtype = _TEST_TO_NUMBA_DTYPE[dtype]
+    numba_dtype = getattr(nc.types, compile_dtype)
 
     def mul(a, b):
         return a + b
@@ -504,7 +481,7 @@ def test_dia_prolog_c_epilog(named_format, dtype, enforce_codegen, prolog_c, epi
 
     try:
         with Matmul(a, b, c=c, options=options) as mm:
-            _matmul_plan(mm, prologs=prologs)
+            mm.plan(prologs=prologs)
             result_ust = mm.execute()
     except NotImplementedError as e:
         pytest.skip(f"Unable to perform matmul: {e}")
@@ -886,7 +863,7 @@ def test_replan_cbs(
             allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype)),
             Matmul(a, b, c=c, options=MatmulOptions(codegen=enforce_codegen)) as mm,
         ):
-            _matmul_plan(mm, prologs=prologs)
+            mm.plan(prologs=prologs)
             result = mm.execute()
 
             if use_ust:
@@ -910,7 +887,7 @@ def test_replan_cbs(
                     else:
                         raise
 
-            _matmul_plan(mm, prologs=prologs1)
+            mm.plan(prologs=prologs1)
             result1 = mm.execute()
 
             if use_ust:

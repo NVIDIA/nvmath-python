@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Fixed :class:`nvmath.linalg.advanced.Matmul` producing incorrect results or errors when
+    :meth:`~nvmath.linalg.advanced.Matmul.plan` is called again with a different epilog.

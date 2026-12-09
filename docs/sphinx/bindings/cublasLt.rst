@@ -15,10 +15,13 @@ Enums and constants
    BatchMode
    ClusterShape
    cuBLASLtError
+   EmulationDescAttribute
    Epilogue
+   IntegerWidth
    MatmulAlgo
    MatmulAlgoCapAttribute
    MatmulAlgoConfigAttribute
+   MatmulBatchInvarianceFlags
    MatmulDescAttribute
    MatmulHeuristicResult
    MatmulInnerShape
@@ -41,10 +44,16 @@ Functions
 .. autosummary::
    :toctree: generated/
 
+   check_status
    create
    destroy
    disable_cpu_instructions_set_mask
+   emulation_desc_create
+   emulation_desc_destroy
+   emulation_desc_get_attribute
+   emulation_desc_set_attribute
    get_cudart_version
+   get_emulation_desc_attribute_dtype
    get_matmul_algo_cap_attribute_dtype
    get_matmul_algo_config_attribute_dtype
    get_matmul_desc_attribute_dtype
@@ -55,6 +64,7 @@ Functions
    get_status_name
    get_status_string
    get_version
+   grouped_matrix_layout_create
    heuristics_cache_get_capacity
    heuristics_cache_set_capacity
    logger_force_disable
@@ -64,9 +74,11 @@ Functions
    matmul
    matmul_algo_cap_get_attribute
    matmul_algo_check
+   matmul_algo_check_for_stream
    matmul_algo_config_get_attribute
    matmul_algo_config_set_attribute
    matmul_algo_get_heuristic
+   matmul_algo_get_heuristic_for_stream
    matmul_algo_get_ids
    matmul_algo_init
    matmul_desc_create

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed a potential stream-ordering race in :class:`nvmath.linalg.advanced.Matmul`
+    when an internal scalar quantization scale buffer was deallocated while still
+    in use on another CUDA stream.

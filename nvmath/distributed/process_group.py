@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import logging
 import math
 import pickle
@@ -34,7 +35,7 @@ class ProcessGroup(ABC):
     """A ProcessGroup represents a set of processes collectively running
     ``nvmath.distributed`` operations. A ProcessGroup implements a small set of
     communication collectives used by nvmath-python to initialize the distributed
-    runtime and set up distributed math operations. It is not used for compute
+    runtime and set up distributed math operations. It is *not* used for compute
     (each math library uses its chosen communication backend(s), like NCCL or NVSHMEM).
     """
 
@@ -79,10 +80,10 @@ class ProcessGroup(ABC):
         is a single reduced object which is returned on every process.
 
         Args:
-            obj: object contributed by this process.
+            obj: object contributed by this process. This is *not* mutated.
 
             op: A Python function that takes two objects and returns a single (reduced)
-                object.
+                object. This function can mutate its arguments and it won't mutate ``obj``.
         """
         raise NotImplementedError
 
@@ -370,7 +371,7 @@ class TorchProcessGroup(ProcessGroup):
                 req.wait()
 
             # 2) Apply the reducer on my object and objects received from children.
-            reduced_obj = obj
+            reduced_obj = copy.deepcopy(obj)
             errors = []
             for i in range(num_children):
                 child_obj = from_tensor(data[i])

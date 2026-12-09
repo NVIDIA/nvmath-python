@@ -12,24 +12,31 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any
+from typing import Any, Literal, cast
 
 import cuda.core as cc
 import numpy as np
 
 from nvmath import memory
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
+from nvmath._internal._strides_helpers import compute_strides
+from nvmath._internal.cuda_scopes import ThreadLocalCudaScopes
 from nvmath._internal.layout import check_monotonic_strides, is_contiguous_in_memory
+from nvmath._internal.stream.resolution import StatefulCudaStreamResolver, create_stream_resolver_for_stateful_api
+from nvmath._internal.utils import check_no_lazy_conjugation
 from nvmath._internal.workspace import Workspace
+from nvmath._utils import LibraryPropertyType
 from nvmath.bindings import cusparse
+from nvmath.bindings import cusparseLt as cusparselt
 from nvmath.internal import formatters, tensor_wrapper, typemaps, utils
+from nvmath.internal.typemaps import NAME_TO_ITEM_SIZE
 from nvmath.sparse._internal import common_utils as sp_utils
 from nvmath.sparse._internal import cusparse_utils
 from nvmath.sparse._internal.sparse_ust_ifc import USTensorHolder
-from nvmath.sparse._internal.utils import calculate_strides
 from nvmath.sparse.ust._kernel import KernelGen
 from nvmath.sparse.ust.tensor import Tensor as UST
 
-from ._configuration import ComputeType, ExecutionCUDA, MatmulOptions, matrix_qualifiers_dtype
+from ._configuration import ComputeType, ExecutionCUDA, MatmulBackend, MatmulOptions, matrix_qualifiers_dtype
 from ._helpers import compile_prolog
 from ._thunks import default_prolog
 
@@ -50,6 +57,8 @@ CODEGEN_INDEX_TYPES = {"int32", "int64"}
 VALID_INDEX_TYPES = CUSPARSE_INDEX_TYPES | CODEGEN_INDEX_TYPES
 
 CUSPARSE_DTYPES = {"float16", "bfloat16", "float32", "float64", "complex64", "complex128"}
+
+CUSPARSELT_DTYPES = {"float16", "bfloat16", "float32"}
 
 CODEGEN_DTYPES = {"float16", "bfloat16", "float32", "float64", "complex64", "complex128"}
 
@@ -82,6 +91,67 @@ class Api(IntEnum):
     CODEGEN = 1
     MM = 2
     MM_OP = 3
+    MM_24 = 4  # cuSPARSELt structured 2:4 SpMM
+
+
+_API_TO_BACKEND = {
+    Api.CODEGEN: MatmulBackend.CODEGEN,
+    Api.MM: MatmulBackend.CUSPARSE,
+    Api.MM_OP: MatmulBackend.CUSPARSE,
+    Api.MM_24: MatmulBackend.CUSPARSELT,
+}
+
+
+def is_binary_24(a):
+    """
+    Whether a sparse operand ``a`` (UST holder) holds the cuSPARSELt-compressed
+    2:4 representation.
+    """
+    return a.format_name == "UST" and a.tensor._is_binary_24
+
+
+def check_cusparselt_supported(a, value_type_name, qualifiers, spmm_traits) -> str | None:
+    """
+    Check if binary structured 2:4 operand can be dispatched to cuSPARSELt.
+
+    Returns None if viable, or a message that says why not.
+    """
+    if value_type_name not in CUSPARSELT_DTYPES:
+        return f"The dtype {value_type_name} is not in the supported types {sorted(CUSPARSELT_DTYPES)}"
+    if a.tensor.device_id == "cpu":
+        return "The operand must reside on a CUDA device"
+    if a.num_dimensions != 2:
+        return f"Only matrices are supported, not {a.num_dimensions}-dimensional operands"
+    # TODO: the binary representation for A is currently limited to non-transpose (see
+    #   ust/_converters.py).
+    if qualifiers[0]["is_transpose"]:
+        return "The transpose flag is not supported for the structured operand"
+    if qualifiers[0]["is_conjugate"]:
+        return "The conjugate flag is not supported for the structured operand"
+
+    # BUG: cusparseLtMatmulPlanInit hangs for float32 on sm_90 before cuSPARSELt 0.10.0.
+    if value_type_name == "float32" and tuple(cc.Device(a.tensor.device_id).compute_capability) == (9, 0):
+        version = (
+            cusparselt.get_property(LibraryPropertyType.MAJOR_VERSION),
+            cusparselt.get_property(LibraryPropertyType.MINOR_VERSION),
+        )
+
+        if version < (0, 10):
+            return (
+                f"cuSPARSELt {version[0]}.{version[1]} hangs in plan initialization for float32 on compute "
+                "capability 9.0, cuSPARSELt 0.10.0 or newer is required"
+            )
+
+    # Proper multiples for extents.
+    itemsize = NAME_TO_ITEM_SIZE[value_type_name]
+    if spmm_traits.M % (32 // itemsize) != 0:
+        return f"M={spmm_traits.M} must be a multiple of {32 // itemsize} for {value_type_name}"
+    if spmm_traits.K % (32 // itemsize) != 0:
+        return f"K={spmm_traits.K} must be a multiple of {32 // itemsize} for {value_type_name}"
+    if spmm_traits.N % (16 // itemsize) != 0:
+        return f"N={spmm_traits.N} must be a multiple of {16 // itemsize} for {value_type_name}"
+    # TODO: other cuSPARSELt requirements (alignment of the data pointers).
+    return None
 
 
 class InvalidMatmulState(Exception):
@@ -156,6 +226,7 @@ class SpMMTraits:
 def get_dense_matrix_layout_traits(
     mm_shape: Sequence[int],
     mm_strides: Sequence[int],
+    batch_shape: Sequence[int],
     batch_strides: Sequence[int],
     ordering: cusparse.Order | None = None,
     orientation: cusparse.Order | None = None,
@@ -168,10 +239,12 @@ def get_dense_matrix_layout_traits(
     The 'orientation' option (ROW or COL) is required to infer the correct leading dimension
     for degenerate matrices (a vector or scalar: len(mm_shape) < 2).
     """
+    # Singleton axes do not separate batches and may have arbitrary strides, including 0.
+    batch_offset = min((s for n, s in zip(batch_shape, batch_strides, strict=True) if n > 1), default=0)
+
     if len(mm_shape) < 2:  # The result D can be a scalar or vector.
         assert ordering is not None, "Internal Error: 'ordering' must be specified for degenerate matrices."
         assert orientation is not None, "Internal Error: 'orientation' must be specified for degenerate matrices."
-        batch_offset = min(batch_strides) if batch_strides else 0
         order = ordering
         if len(mm_shape) < 1:
             ld = 1
@@ -210,11 +283,6 @@ def get_dense_matrix_layout_traits(
 
     ld = max(M, mm_strides[1]) if order == cusparse.Order.COL else max(N, mm_strides[0])
 
-    # Batch dimensions should be contiguous in memory, which we have already checked. The
-    # batch_offset should be based on the lowest stride in the batch dimension to account
-    # for embedded matrices.
-    batch_offset = min(batch_strides) if batch_strides else 0
-
     return order, ld, batch_offset
 
 
@@ -246,6 +314,7 @@ def get_spmm_traits(a, b, c, *, qualifiers, inplace, logger):
     C can be None. If C is passed in, it must be matrix. Batching rule is the
     same as above.
     """
+    log_debug = logger.isEnabledFor(logging.DEBUG)
 
     # TODO: remove this guard once we add the number of sparse/dense dimension attributes
     # to UST.
@@ -279,9 +348,10 @@ def get_spmm_traits(a, b, c, *, qualifiers, inplace, logger):
     else:
         d_mm_shape.append(b_mm_shape[1])  # The second mode for d applies only when b is not a vector.
 
-    logger.debug(f"The MM shape for operand A is {a_mm_shape}.")
-    logger.debug(f"The MM shape for operand B is {b_mm_shape} with strides {b_mm_strides}.")
-    logger.debug(f"The MM shape for operand D is {d_mm_shape}.")
+    if log_debug:
+        logger.debug(f"The MM shape for operand A is {a_mm_shape}.")
+        logger.debug(f"The MM shape for operand B is {b_mm_shape} with strides {b_mm_strides}.")
+        logger.debug(f"The MM shape for operand D is {d_mm_shape}.")
 
     a_qualifiers, b_qualifiers, c_qualifiers = qualifiers
     M0, K0 = a_mm_shape
@@ -315,10 +385,11 @@ The transpose qualifiers for A and B are {a_qualifiers['is_transpose'].item(), b
                 "is currently not supported because it is not tileable and in C-order."
             )
             raise ValueError(message)
-        logger.debug(
-            f"The batch layout for B corresponding to shape = {b_batch_shape} and strides = {b_batch_strides} \
+        if log_debug:
+            logger.debug(
+                f"The batch layout for B corresponding to shape = {b_batch_shape} and strides = {b_batch_strides} \
 IS tileable in C-order."
-        )
+            )
 
         if not batch_shape:
             batch_shape = b_batch_shape
@@ -327,7 +398,8 @@ IS tileable in C-order."
         raise ValueError(f"The batch dimensions of operands A {batch_shape} and B {b_batch_shape} must match.")
 
     num_batch_dim = len(batch_shape)
-    logger.debug(f"The batch shape is {batch_shape} with batch axis in C-order.")
+    if log_debug:
+        logger.debug(f"The batch shape is {batch_shape} with batch axis in C-order.")
 
     batch_count = functools.reduce(operator.mul, batch_shape, 1)
 
@@ -337,7 +409,7 @@ IS tileable in C-order."
     )
 
     # Create dense matrix layout traits for `b`.
-    b_order, b_ld, b_batch_offset = get_dense_matrix_layout_traits(b_mm_shape, b_mm_strides, b_batch_strides)
+    b_order, b_ld, b_batch_offset = get_dense_matrix_layout_traits(b_mm_shape, b_mm_strides, b_batch_shape, b_batch_strides)
     b_layout_traits = DenseLayoutTraits(
         order=b_order,
         ld=b_ld,
@@ -365,7 +437,8 @@ IS tileable in C-order."
             s, d = c_mm_shape[0], c_mm_strides[0]
             c_mm_shape = [1] + c_mm_shape if a_vector else c_mm_shape + [1]
             c_mm_strides = c_mm_strides + [s * d]
-        logger.debug(f"The MM shape for operand C is {c_mm_shape} with strides {c_mm_strides}.")
+        if log_debug:
+            logger.debug(f"The MM shape for operand C is {c_mm_shape} with strides {c_mm_strides}.")
 
         Mc, Nc = c_mm_shape
         if Mc != M0:
@@ -394,7 +467,7 @@ The transpose qualifier for B is {b_qualifiers['is_transpose']}."
             ):
                 raise ValueError("The batch axes of operand C must be in C-order.")
 
-        c_order, c_ld, c_batch_offset = get_dense_matrix_layout_traits(c_mm_shape, c_mm_strides, c_batch_strides)
+        c_order, c_ld, c_batch_offset = get_dense_matrix_layout_traits(c_mm_shape, c_mm_strides, c_batch_shape, c_batch_strides)
     else:
         # Compute the shape and strides for the result `c`.
         c_mm_shape = d_mm_shape
@@ -407,7 +480,7 @@ The transpose qualifier for B is {b_qualifiers['is_transpose']}."
         elif b_order == cusparse.Order.COL:
             c_axis_order += [num_batch_dim, num_batch_dim + 1]
 
-        c_strides = calculate_strides(c_shape, c_axis_order)
+        c_strides = compute_strides(c_shape, c_axis_order)
 
         c_batch_shape, _ = c_shape[:-2], c_shape[-2:]
         c_batch_strides, c_mm_strides = c_strides[:-2], c_strides[-2:]
@@ -421,10 +494,16 @@ The transpose qualifier for B is {b_qualifiers['is_transpose']}."
                 result_orientation = cusparse.Order.COL
 
         c_order, c_ld, c_batch_offset = get_dense_matrix_layout_traits(
-            c_mm_shape, c_mm_strides, c_batch_strides, ordering=cusparse.Order.ROW, orientation=result_orientation
+            c_mm_shape,
+            c_mm_strides,
+            c_batch_shape,
+            c_batch_strides,
+            ordering=cusparse.Order.ROW,
+            orientation=result_orientation,
         )
 
-    logger.debug(f"The layout order for operand C is {c_order.name}, with LD {c_ld}, and batch offset {c_batch_offset}.")
+    if log_debug:
+        logger.debug(f"The layout order for operand C is {c_order.name}, with LD {c_ld}, and batch offset {c_batch_offset}.")
     # Create dense matrix layout traits for `c`.
     c_layout_traits = DenseLayoutTraits(
         order=c_order,
@@ -436,7 +515,8 @@ The transpose qualifier for B is {b_qualifiers['is_transpose']}."
     )
 
     M, N, K = M0, N0, K0
-    logger.debug(f"The SpMM operand dimensions are M={M}, N={N}, K={K}.")
+    if log_debug:
+        logger.debug(f"The SpMM operand dimensions are M={M}, N={N}, K={K}.")
 
     # Create the SpMM traits.
     spmm_traits = SpMMTraits(
@@ -626,6 +706,18 @@ class Matmul:
     Semantics:
         {semantics}
 
+    Thread Safety:
+        A :class:`Matmul` instance should only be used by its creating thread; it is not
+        safe to use concurrently from multiple threads. The free function :func:`matmul`
+        creates a fresh instance per call and is safe to call concurrently from multiple
+        threads.
+
+    .. note::
+        PyTorch lazy conjugation (e.g., ``b.conj()``) is supported for the dense operand
+        `b`, but not for `c`. For non-UST sparse operands (e.g., PyTorch CSR) on the GPU,
+        it requires the ``is_transpose`` qualifier of `b` to be set. Other lazy flags must
+        be resolved by the caller (see :ref:`pytorch-lazy-flags`).
+
     .. seealso::
         :class:`MatmulOptions`, :class:`ExecutionCUDA`, :meth:`plan`,
         :meth:`release_operands`, :meth:`reset_operands`,
@@ -801,6 +893,8 @@ class Matmul:
             raise NotImplementedError("The operand C is currently required since only inplace SpMM is supported.")
 
         self.logger = options.logger if options.logger is not None else logging.getLogger()
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
         # Wrap operand 'a'.
         try:
@@ -810,13 +904,17 @@ class Matmul:
                 """The operand 'a' must be an N-D sparse array/tensor from one of the supported packages: nvmath.sparse.ust,
 CuPy, PyTorch, or SciPy."""
             ) from e
+        # PyTorch has no lazy conjugation for sparse tensors (yet); reject it if it appears.
+        check_no_lazy_conjugation(a.values, name="operand A")
 
-        self.logger.info(f"The sparse format for operand A is '{a.format_name}'.")
+        if log_info:
+            self.logger.info(f"The sparse format for operand A is '{a.format_name}'.")
 
         # Note the sparse wrapper type for the fast path in reset_operands_unchecked().
         self.a_wrapper_type = self.a.__class__
         self.a_attr_name_map = self.a.attr_name_map
-        self.logger.debug(f"The sparse wrapper type for operand A is '{self.a_wrapper_type}'.")
+        if log_debug:
+            self.logger.debug(f"The sparse wrapper type for operand A is '{self.a_wrapper_type}'.")
 
         if sp_utils.sparse_or_dense(b) != "dense":
             raise ValueError(f"The operand `b` {type(b)} must be dense.")
@@ -848,6 +946,7 @@ CuPy, PyTorch, or SciPy."""
             self.c = c = tensor_wrapper.wrap_operand(c._wrapped_operand.tensor)
         else:
             self.c = c = tensor_wrapper.wrap_operand(c)
+        check_no_lazy_conjugation(c, name="operand C")
         operands.append(c)
 
         # The number of operands, since `c` is optional. If `c` is not provided,
@@ -857,10 +956,12 @@ CuPy, PyTorch, or SciPy."""
         if self.num_operands == 3 and b_package != c_package:
             raise TypeError(f"The operands 'b' ({b_package}) and 'c' ({c_package}) do NOT belong to the same package.")
 
-        self.logger.info(f"The data type of operand A is '{a.dtype}', and that of operand B is '{b.dtype}'.")
-        if c is not None:
+        if log_info:
+            self.logger.info(f"The data type of operand A is '{a.dtype}', and that of operand B is '{b.dtype}'.")
+        if c is not None and log_info:
             self.logger.info(f"The data type of operand C is '{c.dtype}'.")
-        self.logger.info(f"The index type of operand A is '{a.index_type}'.")
+        if log_info:
+            self.logger.info(f"The index type of operand A is '{a.index_type}'.")
 
         # Currently, only SpMM is supported and so the index type is obtained from `a`.
         self.index_type_name = a.index_type
@@ -873,7 +974,7 @@ CuPy, PyTorch, or SciPy."""
         # Currently we require `c` and only inplace update of `c` is supported.
         assert self.num_operands == 3, "Internal Error."
         self.inplace = True  # Currently only inplace update of `c` is supported.
-        if self.inplace:
+        if self.inplace and log_info:
             self.logger.info("The operation will be performed inplace with operand C.")
 
         # Determine the data types for a and b.
@@ -928,7 +1029,8 @@ CuPy, PyTorch, or SciPy."""
 operands' dtype {self.value_type} is real."
             )
 
-        self.logger.info(f"The compute type for the matrix multiplication is {self.compute_type_name}.")
+        if log_info:
+            self.logger.info(f"The compute type for the matrix multiplication is {self.compute_type_name}.")
 
         # Set alpha and beta: note that the currently-supported compute types are valid
         # NumPy dtypes.
@@ -968,11 +1070,12 @@ not part of the compatible choices: {cusparse_utils.COMPATIBLE_SP_DN_PACKAGES}."
             )
 
         a_dense_package = self.a.dense_tensorholder_type.name
-        addendum = ""
-        if self.sparse_package == "nvmath":
-            addendum = f", with the dense representation package {a_dense_package}"
-        self.logger.info(f"The sparse operand package is {self.sparse_package}{addendum}.")
-        self.logger.info(f"The dense operand(s) package is {orig_dense_package}{addendum}.")
+        if log_info:
+            addendum = ""
+            if self.sparse_package == "nvmath":
+                addendum = f", with the dense representation package {a_dense_package}"
+            self.logger.info(f"The sparse operand package is {self.sparse_package}{addendum}.")
+            self.logger.info(f"The dense operand(s) package is {orig_dense_package}{addendum}.")
 
         # The dense package must match also match the dense package used to represent the
         # sparse tensor to correctly handle stream ordering etc.
@@ -983,179 +1086,253 @@ of the other operand(s) ({self.dense_package})."
             )
 
         # Memory space.
-        self.memory_space = "cuda"
-        self.device_id = utils.get_operands_device_id(operands)
-        if self.device_id == "cpu":
-            if self.dense_package == "numpy":
-                self.dense_package = "cuda"
+        operands_device_id = utils.get_operands_device_id(operands)
+        if operands_device_id == "cpu":
             self.memory_space = "cpu"
             self.device_id = self.execution.device_id  # type: ignore[union-attr]
-
-        # Execution space.
-        self.execution_space = "cuda"
-        self.logger.info(
-            f"The input operands' memory space is {self.memory_space}, and the execution space is on device {self.device_id}."
-        )
-
-        # Set stream.
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.dense_package)
-        self.logger.info(f"The specified stream for the Matmul ctor is {stream_holder.obj}.")
-
-        # Copy operands to device if needed.
-        self.cpu_c_ref = None
-        if self.memory_space == "cpu":
-            if self.inplace:
-                self.cpu_c_ref = self.ust_operands[1] if self.ust_operands else self.operands[2]
-
-            # Note that UST *code generation* is currently not supported for CPU memory
-            # space while dispatch is, it's checked later in plan().
-
-            self.operands = [o.to(self.device_id, stream_holder) for o in self.operands]
-
-            # Update the operand aliases to point to the mirrors.
-            if self.num_operands == 2:
-                self.a, self.b = self.operands
-            else:
-                self.a, self.b, self.c = self.operands
-
-            # Replace the CPU UST operands with new device UST by *creating* them from the
-            # dense operands.
-            if self.ust_operands:
-                self.ust_operands[0] = UST.from_package(self.b.tensor, stream_holder.external)
-                if self.num_operands == 3:
-                    self.ust_operands[1] = UST.from_package(self.c.tensor, stream_holder.external)
-
-        # Set qualifiers.
-        self.qualifiers = qualifiers if qualifiers is not None else np.zeros((3,), dtype=matrix_qualifiers_dtype)
-        if self.qualifiers.dtype != matrix_qualifiers_dtype:
-            raise ValueError(
-                "The qualifiers must be specified as a NumPy array of length 3 corresponding to the operands A, B, and "
-                "C of type 'matrix_qualifiers_dtype'."
-            )
-
-        # Set qualifiers based on torch lazy conjugation flag if not provided.
-        self.qualifiers[1]["is_conjugate"] = self.qualifiers[1]["is_conjugate"] ^ self.operands[1].is_conjugate
-        if self.num_operands == 3:
-            self.qualifiers[2]["is_conjugate"] = self.qualifiers[2]["is_conjugate"] ^ self.operands[2].is_conjugate
-        if self.qualifiers[2]["is_conjugate"]:
-            raise NotImplementedError("The conjugate flag is currently not supported for operand C.")
-        if self.qualifiers[2]["is_transpose"]:
-            raise NotImplementedError("The transpose flag is currently not supported for operand C.")
-
-        # The SpMM traits.
-        self.spmm_traits = get_spmm_traits(a, b, c, qualifiers=self.qualifiers, inplace=self.inplace, logger=self.logger)
+        else:
+            self.memory_space = "cuda"
+            self.device_id = operands_device_id
 
         # Set blocking or non-blocking behavior.
         self.blocking = self.options.blocking is True or self.memory_space == "cpu"
-        if self.blocking:
-            self.call_prologue = "This call is blocking and will return only after the operation is complete."
-        else:
-            self.call_prologue = (
-                "This call is non-blocking and will return immediately after the operation is launched on the device."
+
+        # As long as we restrict a stateful Matmul object to be used only by its
+        # creating thread (see Thread Safety section in the docstring),
+        # we can cache `ThreadLocalCudaScopes(...).local` here once on the
+        # constructing thread, so that it always resolves to the same
+        # per-thread `_Scopes`.
+        self._cuda_scopes = ThreadLocalCudaScopes(self.device_id, self.blocking).local
+        self._device_scope = self._cuda_scopes.device_scope
+
+        with self._device_scope:
+            if self.blocking:
+                self.call_prologue = "This call is blocking and will return only after the operation is complete."
+            else:
+                self.call_prologue = (
+                    "This call is non-blocking and will return immediately after the operation is launched on the device."
+                )
+
+            # Execution space. SpMM only supports CUDA execution today.
+            self.execution_space: Literal["cuda"] = "cuda"
+            if log_info:
+                self.logger.info(
+                    f"The input operands' memory space is {self.memory_space}, and the execution space is on device "
+                    f"{self.device_id}."
+                )
+
+            # Create the stream resolver. SpMM resolves streams off the DENSE operand
+            # package (b/c): the sparse container packages ("scipy"/"cupyx") are not
+            # stream-capable, so we pass self.dense_package as the operand package
+            # to the factory. Also, it only supports CUDA execution for now
+            # (self.execution_space is pinned to "cuda" above), so the factory always
+            # returns a StatefulCudaStreamResolver, whose __call__ returns a
+            # StreamHolder rather than the protocol's StreamHolder | None.
+            # Casting once here lets mypy treat every resolver call as non-optional,
+            # so we can avoid having to use `type: ignore` or a None check.
+            # Relax if/when CPU execution is added.
+            self._stream_resolver = cast(
+                StatefulCudaStreamResolver,
+                create_stream_resolver_for_stateful_api(
+                    operand_package=self.dense_package,
+                    operand_device_id=operands_device_id,
+                    execution_space=self.execution_space,
+                    execution_device_id=self.device_id,
+                    logger=self.logger,
+                ),
             )
 
-        # The result class is that of the wrapped dense device operand 'b'.
-        self.result_class = self.operands[1].__class__
+            # Past this point the dense operands are the device-side ones, so numpy is
+            # replaced by the "cuda" interface that keys the allocator and the
+            # reset-time package checks.
+            if self.memory_space == "cpu" and self.dense_package == "numpy":
+                self.dense_package = "cuda"
 
-        # Set memory allocator.
-        self.allocator = (
-            options.allocator
-            if options.allocator is not None
-            else memory._MEMORY_MANAGER[self.dense_package](self.device_id, self.logger)
-        )
+            # Set stream.
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self.logger.info(f"The specified stream for the Matmul ctor is {stream_holder}.")
 
-        # Set memory limit.
-        self.memory_limit = utils.get_memory_limit_from_device_id(self.options.memory_limit, self.device_id)
-        self.logger.info(f"The memory limit is {formatters.MemoryStr(self.memory_limit)}.")
+            # Copy operands to device if needed.
+            self.cpu_c_ref = None
+            if self.memory_space == "cpu":
+                if self.inplace:
+                    self.cpu_c_ref = self.ust_operands[1] if self.ust_operands else self.operands[2]
 
-        # Determine provisional support for dispatch and codegen here, finalize later
-        # in plan.
-        if self.options.codegen:
-            self.logger.info(
-                "The Matmul operation will use a custom kernel if possible or raise an \
+                # Note that UST *code generation* is currently not supported for CPU memory
+                # space while dispatch is, it's checked later in plan().
+
+                self.operands = [o.to(self.device_id, stream_holder) for o in self.operands]
+
+                # Update the operand aliases to point to the mirrors.
+                if self.num_operands == 2:
+                    self.a, self.b = self.operands
+                else:
+                    self.a, self.b, self.c = self.operands
+
+                # Replace the CPU UST operands with new device UST by *creating* them
+                # from the dense operands.
+                if self.ust_operands:
+                    self.ust_operands[0] = UST.from_package(self.b.tensor, stream_holder.external)
+                    if self.num_operands == 3:
+                        self.ust_operands[1] = UST.from_package(self.c.tensor, stream_holder.external)
+
+            # Set qualifiers.
+            self.qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
+            if qualifiers is not None:
+                if (
+                    not isinstance(qualifiers, np.ndarray)
+                    or qualifiers.dtype != matrix_qualifiers_dtype
+                    or qualifiers.shape != (3,)
+                ):
+                    raise ValueError(
+                        "The qualifiers must be specified as a NumPy array of length 3 corresponding to the operands A, B, "
+                        "and C of type 'matrix_qualifiers_dtype'."
+                    )
+                self.qualifiers[:] = qualifiers
+
+            # Set qualifiers based on torch lazy conjugation flag if not provided.
+            self.qualifiers[1]["is_conjugate"] = self.qualifiers[1]["is_conjugate"] ^ self.operands[1].is_conjugate
+            if self.qualifiers[2]["is_conjugate"]:
+                raise NotImplementedError("The conjugate flag is currently not supported for operand C.")
+            if self.qualifiers[2]["is_transpose"]:
+                raise NotImplementedError("The transpose flag is currently not supported for operand C.")
+
+            # The SpMM traits.
+            self.spmm_traits = get_spmm_traits(
+                a, self.b, self.c, qualifiers=self.qualifiers, inplace=self.inplace, logger=self.logger
+            )
+
+            # The result class is that of the wrapped dense device operand 'b'.
+            self.result_class = self.operands[1].__class__
+
+            # Set memory allocator.
+            self.allocator = (
+                options.allocator
+                if options.allocator is not None
+                else memory._MEMORY_MANAGER[self.dense_package](self.device_id, self.logger)
+            )
+
+            # Set memory limit.
+            self.memory_limit = utils.get_memory_limit_from_device_id(self.options.memory_limit, self.device_id)
+            if log_info:
+                self.logger.info(f"The memory limit is {formatters.MemoryStr(self.memory_limit)}.")
+
+            # Determine provisional support for dispatch and codegen here, finalize later
+            # in plan.
+            if self.options.codegen and log_info:
+                self.logger.info(
+                    "The Matmul operation will use a custom kernel if possible or raise an \
 error since the codegen option is True."
+                )
+
+            if (
+                sp_utils.sparse_or_dense(a.tensor) == "sparse"
+                and self.index_type_name in CUSPARSE_INDEX_TYPES
+                and self.value_type_name in CUSPARSE_DTYPES
+                and a.format_name in cusparse_utils.SUPPORTED_NAMED_FORMATS
+            ):
+                self.dispatch_init = BackendSupport.PROVISIONALLY_SUPPORTED
+            else:
+                self.dispatch_init = BackendSupport.NOT_SUPPORTED
+            if log_debug:
+                self.logger.debug(f"The (cuSPARSE) dispatch viability of the Matmul operation is {self.dispatch_init.name}.")
+
+            if self.options.codegen and self.sparse_package != "nvmath":
+                raise NotImplementedError("The code generation path is only available for UST operands.")
+
+            # A binary 2:4 UST can only be dispatched to cuSPARSELt (empty pos, crd, val).
+            self.cusparselt_24 = self.sparse_package == "nvmath" and is_binary_24(a)
+            if self.cusparselt_24:
+                reason = check_cusparselt_supported(a, self.value_type_name, self.qualifiers, self.spmm_traits)
+                if reason is not None:
+                    raise NotImplementedError(
+                        "The binary structured 2:4 operand `a` is not currently supported for dispatch to cuSPARSELt: "
+                        f"{reason}."
+                    )
+                self.dispatch_init = BackendSupport.PROVISIONALLY_SUPPORTED
+                if log_debug:
+                    self.logger.debug(
+                        f"The (cuSPARSELt) dispatch viability of the Matmul operation is {self.dispatch_init.name}."
+                    )
+
+            if (
+                not self.cusparselt_24
+                and self.index_type_name in CODEGEN_INDEX_TYPES
+                and self.value_type_name in CODEGEN_DTYPES
+                and self.sparse_package == "nvmath"
+                and a.format_name in CODEGEN_FORMATS
+                and not (
+                    self.spmm_traits.a_layout_traits.batch_broadcast and len(self.spmm_traits.b_layout_traits.batch_shape) > 0
+                )
+                and a.num_dimensions <= 4
+            ):
+                self.codegen_init = BackendSupport.PROVISIONALLY_SUPPORTED
+            else:
+                self.codegen_init = BackendSupport.NOT_SUPPORTED
+            if log_debug:
+                self.logger.debug(f"The codegen viability of the Matmul operation is {self.codegen_init.name}.")
+
+            if self.dispatch_init == BackendSupport.NOT_SUPPORTED and self.codegen_init == BackendSupport.NOT_SUPPORTED:
+                raise NotImplementedError("The matrix multiplication is not currently supported for the specified operands.")
+
+            # The finalization of dispatch vs codegen, which we'll determine later in
+            # plan().
+            self.dispatch: BackendSupport | None = None
+            self.codegen: BackendSupport | None = None
+
+            # The actual API to use, which we'll determine later in plan().
+            self.api = Api.NONE
+
+            # Capture the caller's operand extents and strides for
+            # consistency checks during reset.
+            ops_ = (a, b, c)[: self.num_operands]
+            self.operand_extents = tuple(o.shape for o in ops_)
+            self.operand_strides = (None,) + tuple(o.strides for o in ops_[1:])
+
+            # Capture lazy conjugation for consistency checks during reset ('a' is
+            # rejected if it is lazily conjugated).
+            self.lazy_conjugation = (None, self.operands[1].is_conjugate)
+
+            # Library attributes.
+            self.handle = None
+            self.own_handle: bool | None = None
+
+            # Plan attributes.
+            self.a_ifc = None  # type: ignore
+            self.b_ifc = None  # type: ignore
+            self.c_ifc = None  # type: ignore
+            # The number of stored elements of `a` in the library descriptors.
+            self.a_nnz: int | None = None
+            # For dispatch to the SpMMOp API.
+            self.mm_op_plan = None
+            # The cuSPARSELt SpMM, which we'll create in plan() if we dispatch to it.
+            self.lt_ifc: cusparse_utils.CusparseLtSpMMIfc | None = None
+
+            self.mm_planned = False
+
+            # Workspace lifecycle is managed by `Workspace` (allocate-on-demand,
+            # reuse, mid-call release, exception cleanup, stream-ordered free).
+            # Only the library dispatch paths (Api.MM, Api.MM_OP, Api.MM_24) use it; the
+            # codegen path (Api.CODEGEN) constructs the instance but never plans
+            # a size or enters the allocate_perhaps context.
+            self.workspace = Workspace(
+                self.allocator,
+                self.logger,
+                label="cusparse workspace",
+                device_id=self.device_id,
             )
 
-        if (
-            sp_utils.sparse_or_dense(a.tensor) == "sparse"
-            and self.index_type_name in CUSPARSE_INDEX_TYPES
-            and self.value_type_name in CUSPARSE_DTYPES
-            and a.format_name in cusparse_utils.SUPPORTED_NAMED_FORMATS
-        ):
-            self.dispatch_init = BackendSupport.PROVISIONALLY_SUPPORTED
-        else:
-            self.dispatch_init = BackendSupport.NOT_SUPPORTED
-        self.logger.debug(f"The dispatch viability of the Matmul operation is {self.dispatch_init.name}.")
+            # Last event recorded by the launch scope; consumed on workspace release
+            # so the free is ordered after the compute that touched the buffer.
+            self.last_compute_event: cc.Event | None = None
 
-        if self.options.codegen and self.sparse_package != "nvmath":
-            raise NotImplementedError("The code generation path is only available for UST operands.")
+            # Track whether the operands have been released.
+            self.operands_released = False
 
-        if (
-            self.index_type_name in CODEGEN_INDEX_TYPES
-            and self.value_type_name in CODEGEN_DTYPES
-            and self.sparse_package == "nvmath"
-            and a.format_name in CODEGEN_FORMATS
-            and not (self.spmm_traits.a_layout_traits.batch_broadcast and len(self.spmm_traits.b_layout_traits.batch_shape) > 0)
-            and a.num_dimensions <= 4
-        ):
-            self.codegen_init = BackendSupport.PROVISIONALLY_SUPPORTED
-        else:
-            self.codegen_init = BackendSupport.NOT_SUPPORTED
-        self.logger.debug(f"The codegen viability of the Matmul operation is {self.codegen_init.name}.")
-
-        if self.dispatch_init == BackendSupport.NOT_SUPPORTED and self.codegen_init == BackendSupport.NOT_SUPPORTED:
-            raise NotImplementedError("The matrix multiplication is not currently supported for the specified operands.")
-
-        # The finalization of dispatch vs codegen, which we'll determine later in plan().
-        self.dispatch: BackendSupport | None = None
-        self.codegen: BackendSupport | None = None
-
-        # The actual API to use, which we'll determine later in plan().
-        self.api = Api.NONE
-
-        # Capture operand extents, strides, and lazy conjugation for consistency check
-        # when resetting operands.
-        self.operand_extents = tuple(o.shape for o in self.operands)
-        self.operand_strides = (None,) + tuple(o.strides for o in self.operands[1:])
-
-        # PyTorch currently doesn't support lazy conjugation for sparse tensors.
-        assert not self.operands[0].values.is_conjugate, "Internal error."
-        self.lazy_conjugation = (None, self.operands[1].is_conjugate, False)
-
-        # Library attributes.
-        self.handle = None
-        self.own_handle: bool | None = None
-
-        # Plan attributes.
-        self.a_ifc = None  # type: ignore
-        self.b_ifc = None  # type: ignore
-        self.c_ifc = None  # type: ignore
-        # For dispatch to the SpMMOp API.
-        self.mm_op_plan = None
-
-        self.mm_planned = False
-
-        # Workspace lifecycle is managed by `Workspace` (allocate-on-demand,
-        # reuse, mid-call release, exception cleanup, stream-ordered free).
-        # Only the cuSparse dispatch paths (Api.MM, Api.MM_OP) use it; the
-        # codegen path (Api.CODEGEN) constructs the instance but never plans
-        # a size or enters the allocate_perhaps context.
-        self.workspace = Workspace(
-            self.allocator,
-            self.logger,
-            label="cusparse workspace",
-            device_id=self.device_id,
-        )
-
-        # Last event recorded by cuda_call_ctx; consumed on workspace release
-        # so the free is ordered after the compute that touched the buffer.
-        self.last_compute_event: cc.Event | None = None
-
-        # Track whether the operands have been released.
-        self.operands_released = False
-
-        self.valid_state = True
-        self.logger.info("The Matmul operation has been created.")
+            self.valid_state = True
+            if log_info:
+                self.logger.info("The Matmul operation has been created.")
 
     def __enter__(self):
         return self
@@ -1181,11 +1358,16 @@ error since the codegen option is True."
                 f"desired input before performing the {what.lower()}."
             )
 
-    def _free_plan_resources(self, exception: Exception | None = None) -> bool:
+    def _free_library_resources(self):
         """
-        Free resources allocated in planning, including the cuSPARSE handle that plan()
-        creates and rebuilds during replanning.
+        Free the library plans and descriptors, so that the next library plan recreates
+        them from the current operands.
         """
+
+        # Destroy the cuSPARSELt plan and descriptors.
+        if self.lt_ifc is not None:
+            self.lt_ifc.destroy()
+            self.lt_ifc = None
 
         # Destroy plan.
         if self.mm_op_plan is not None:
@@ -1195,20 +1377,30 @@ error since the codegen option is True."
         # Destroy matrix layouts.
         if self.a_ifc is not None and self.a_ifc.descriptor is not None:
             cusparse.destroy_sp_mat(self.a_ifc.descriptor)
-            self.a_ifc.descriptor = None
         if self.b_ifc is not None and self.b_ifc.descriptor is not None:
             cusparse.destroy_dn_mat(self.b_ifc.descriptor)
-            self.b_ifc.descriptor = None
         if self.c_ifc is not None and self.c_ifc.descriptor is not None:
             cusparse.destroy_dn_mat(self.c_ifc.descriptor)
-            self.c_ifc.descriptor = None
+        self.a_ifc = self.b_ifc = self.c_ifc = None
 
-        # Destroy the cuSPARSE handle owned by this plan before it can be
-        # overwritten by a subsequent planning run.
+    def _free_plan_resources(self, exception: Exception | None = None) -> bool:
+        """
+        Free resources allocated in planning, including the cuSPARSE handle that plan()
+        creates and rebuilds during replanning.
+        """
+
+        self._free_library_resources()
+
+        # Destroy the library handle (cuSPARSE or cuSPARSELt) owned by this plan before
+        # it can be overwritten by a subsequent planning run.
         if self.handle is not None and self.own_handle:
-            cusparse.destroy(self.handle)
+            if self.cusparselt_24:
+                cusparselt.destroy(self.handle)
+            else:
+                cusparse.destroy(self.handle)
             self.handle, self.own_handle = None, None
 
+        self.api = Api.NONE
         self.mm_planned = False
         return True
 
@@ -1219,7 +1411,6 @@ error since the codegen option is True."
 
     @utils.precondition(_check_valid_matmul)
     @utils.precondition(_check_valid_operands, "Planning")
-    @utils.atomic(_free_plan_resources, method=True)
     def plan(self, *, prologs=None, compute_capability=None, stream: utils.AnyStream | int | None = None):
         r"""
         Plan the sparse matrix multiplication operation.
@@ -1283,6 +1474,31 @@ error since the codegen option is True."
         <https://github.com/NVIDIA/nvmath-python/tree/main/examples/sparse/generic/matmul>`_
         directory.
         """  # noqa: W505
+        with self._device_scope:
+            return self._plan(prologs=prologs, compute_capability=compute_capability, stream=stream)
+
+    @property
+    def backend(self) -> MatmulBackend | None:
+        """
+        The backend selected by the latest :meth:`plan` call, or ``None`` if the
+        operation isn't planned.
+
+        Each :meth:`plan` call selects the backend again, so it can change between calls,
+        for example when prologs are provided. The backend affects which operands
+        :meth:`reset_operands` accepts.
+
+        .. seealso::
+            :class:`MatmulBackend`, :meth:`plan`, :meth:`reset_operands`
+        """
+        if not self.mm_planned:
+            return None
+        return _API_TO_BACKEND[self.api]
+
+    @utils.atomic(_free_plan_resources, method=True)
+    def _plan(self, *, prologs=None, compute_capability=None, stream: utils.AnyStream | int | None = None):
+        """Plan and roll back resources while the public method holds the device scope."""
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
         # TODO: add support for this later
         epilog, semiring = None, None
@@ -1297,11 +1513,13 @@ error since the codegen option is True."
         self.dispatch = self.dispatch_init
         self.codegen = self.codegen_init
 
-        self.logger.info("= PLANNING PHASE =")
+        if log_info:
+            self.logger.info("= PLANNING PHASE =")
 
         # Create stream holder.
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.dense_package)
-        self.logger.info(f"The specified stream for the Matmul plan is {stream_holder.obj}.")
+        stream_holder = self._stream_resolver(stream)
+        if log_info:
+            self.logger.info(f"The specified stream for the Matmul plan is {stream_holder}.")
 
         if prologs is not None:
             if not isinstance(prologs, Mapping):
@@ -1326,7 +1544,8 @@ to the LTO-IR buffers generated by the compile helper functions. The specified t
                     f"Both 'add' and 'mul' operations should be specified to define the semiring \
 structure: specified operations = {semiring.keys()}."
                 )
-            self.logger.info("The user-specified semiring operations will be used instead of the default.")
+            if log_info:
+                self.logger.info("The user-specified semiring operations will be used instead of the default.")
 
         # Check if it still can be codegen'd. Provisional code generation becomes final.
         if self.sparse_package == "nvmath" and (
@@ -1340,11 +1559,12 @@ structure: specified operations = {semiring.keys()}."
             and prologs is not None
         ):
             self.codegen = BackendSupport.NOT_SUPPORTED
-            self.logger.debug(
-                f"The Matmul operation is currently not supported for the code generation path: \
+            if log_debug:
+                self.logger.debug(
+                    f"The Matmul operation is currently not supported for the code generation path: \
 alpha = {self.alpha[0]}, beta = {self.beta[0]}, a_conjugate = {bool(self.qualifiers[0]['is_conjugate'])}, b_conjugate = \
 {bool(self.qualifiers[1]['is_conjugate'])}, compute type = {self.compute_type_name}"
-            )
+                )
 
         # Check if it still can be dispatched and if it can which function to dispatch
         # it to. Provisional dispatch becomes final.
@@ -1355,12 +1575,13 @@ alpha = {self.alpha[0]}, beta = {self.beta[0]}, a_conjugate = {bool(self.qualifi
             or prologs is not None
         ):
             self.dispatch = BackendSupport.NOT_SUPPORTED
-            self.logger.debug(
-                f"The Matmul operation is currently not supported for dispatch: a_transpose = \
+            if log_debug:
+                self.logger.debug(
+                    f"The Matmul operation is currently not supported for dispatch: a_transpose = \
 {bool(self.qualifiers[0]['is_transpose'])}, a_conjugate = {bool(self.qualifiers[0]['is_conjugate'])}, \
 b_transpose = {bool(self.qualifiers[1]['is_transpose'])}, b_conjugate = {bool(self.qualifiers[1]['is_conjugate'])}, \
 compute type = {self.compute_type_name}, prologs specified = {prologs is not None}."
-            )
+                )
 
         # User-specified code generation, if true, takes precedence.
         if self.codegen == BackendSupport.NOT_SUPPORTED and self.options.codegen:
@@ -1388,21 +1609,24 @@ path, and options.codegen is set to True ."
 
         if not self.options.codegen and self.dispatch == BackendSupport.PROVISIONALLY_SUPPORTED:
             if semiring is None and epilog is None:
-                self.logger.debug("MM plan (dispatch): neither semiring or epilog is specified.")
-                self.api = Api.MM
+                if log_debug:
+                    self.logger.debug("MM plan (dispatch): neither semiring or epilog is specified.")
+                self.api = Api.MM_24 if self.cusparselt_24 else Api.MM
                 self.dispatch = BackendSupport.SUPPORTED
             elif semiring is not None and epilog is not None:
-                self.logger.debug(
-                    "MM plan (dispatch): both semiring and epilog are specified. No support due \
+                if log_debug:
+                    self.logger.debug(
+                        "MM plan (dispatch): both semiring and epilog are specified. No support due \
 to 2-argument epilog for now."
-                )
+                    )
                 self.api = Api.MM_OP
                 self.dispatch = BackendSupport.NOT_SUPPORTED
             else:
-                self.logger.debug(
-                    f"MM plan (dispatch): exactly one of semiring {semiring is not None} or epilog \
+                if log_debug:
+                    self.logger.debug(
+                        f"MM plan (dispatch): exactly one of semiring {semiring is not None} or epilog \
 {epilog is not None} is specified."
-                )
+                    )
                 self.dispatch = BackendSupport.NOT_SUPPORTED
 
         if self.dispatch == BackendSupport.NOT_SUPPORTED and self.codegen == BackendSupport.PROVISIONALLY_SUPPORTED:
@@ -1416,15 +1640,25 @@ to 2-argument epilog for now."
             assert self.codegen == BackendSupport.SUPPORTED, "Internal error."
             if semiring is not None or epilog is not None:
                 raise NotImplementedError("Code generation currently only supports prologs.")
-            self.logger.info("The Matmul kernel will be generated by the UST library and compiled JIT.")
+            if log_info:
+                self.logger.info("The Matmul kernel will be generated by the UST library and compiled JIT.")
         elif self.api in [Api.MM, Api.MM_OP]:
             assert self.dispatch == BackendSupport.SUPPORTED, "Internal error."
-            self.logger.info("The Matmul operation will be dispatched to the cuSPARSE library.")
+            if log_info:
+                self.logger.info("The Matmul operation will be dispatched to the cuSPARSE library.")
+        elif self.api == Api.MM_24:
+            assert self.dispatch == BackendSupport.SUPPORTED, "Internal error."
+            if log_info:
+                self.logger.info("The Matmul operation will be dispatched to the cuSPARSELt library.")
         else:
             raise AssertionError("Internal error: API not available.")
 
         if self.api == Api.CODEGEN:
             from nvmath.sparse.ust._emitter import populate_matmul_parameters
+
+            # Resets don't update library descriptors under code generation, so a later
+            # library plan must recreate them from the current operands.
+            self._free_library_resources()
 
             if self.beta[0] != 1.0:
                 raise NotImplementedError("The code generation path is not supported for beta != 1.")
@@ -1448,30 +1682,30 @@ to 2-argument epilog for now."
                 prologs["b"] = prolog_b
 
             a, b, c = self.a.tensor, *self.ust_operands
-            with utils.device_ctx(self.device_id):
-                self.kernel, self.grid_iter = KERNEL_CACHE.generate_matmul(
-                    a,
-                    b,
-                    c,
-                    compute_type=self.compute_type_name,
-                    prologs=prologs,
-                    transpose_a=self.qualifiers[0]["is_transpose"] > 0,
-                    transpose_b=self.qualifiers[1]["is_transpose"] > 0,
-                    kernel=kernel,
-                )
+            self.kernel, self.grid_iter = KERNEL_CACHE.generate_matmul(
+                a,
+                b,
+                c,
+                compute_type=self.compute_type_name,
+                prologs=prologs,
+                transpose_a=self.qualifiers[0]["is_transpose"] > 0,
+                transpose_b=self.qualifiers[1]["is_transpose"] > 0,
+                kernel=kernel,
+            )
 
-                (self.kernel_grid, self.kernel_block), self.kernel_parameters = populate_matmul_parameters(
-                    a,
-                    b,
-                    c,
-                    self.grid_iter,
-                    stream_holder=stream_holder,
-                    transpose_a=self.qualifiers[0]["is_transpose"] > 0,
-                    transpose_b=self.qualifiers[1]["is_transpose"] > 0,
-                )
+            (self.kernel_grid, self.kernel_block), self.kernel_parameters = populate_matmul_parameters(
+                a,
+                b,
+                c,
+                self.grid_iter,
+                stream_holder=stream_holder,
+                transpose_a=self.qualifiers[0]["is_transpose"] > 0,
+                transpose_b=self.qualifiers[1]["is_transpose"] > 0,
+            )
 
             self.mm_planned = True
-            self.logger.info("The Matmul planning is complete for the code generation path.")
+            if log_info:
+                self.logger.info("The Matmul planning is complete for the code generation path.")
             return
 
         # Capture epilog and semiring LTO-IR if specified.
@@ -1490,33 +1724,19 @@ to 2-argument epilog for now."
         # Here we add a guard to make sure to catch this if it changes in the future.
         if self.handle is None:
             assert self.own_handle is None, "Internal error."
-            with utils.device_ctx(self.device_id):
-                self.own_handle = True
+            if self.api == Api.MM_24:
+                self.handle = cusparselt.init()
+            else:
                 self.handle = cusparse.create()
+            self.own_handle = True
+            if log_info:
                 self.logger.info(f"The library handle has been created: {self.handle}.")
         else:
             # The handle is already created in a previous plan call.
             assert self.own_handle is True, "Internal error."
 
-        # Set stream.
-        cusparse.set_stream(self.handle, stream_holder.ptr)
-
-        if (v := cusparse.get_version(self.handle)) < 12501 and self.a.format_name == "CSC" and self.spmm_traits.N == 1:
-            raise NotImplementedError(f"This version ({v}) of cuSPARSE does not support CSC with n == 1.")
-
-        # Set the pointer mode.
-        cusparse.set_pointer_mode(self.handle, cusparse.PointerMode.HOST)
-
-        # Create matrix descriptors if not already created in a previous plan call.
-        if self.a_ifc is None:
-            self.a_ifc = getattr(cusparse_utils, self.a.format_name + "Ifc")(self.a, self.spmm_traits.a_layout_traits)  # type: ignore[assignment]
-            self.a_ifc.create()  # type: ignore[attr-defined]
-        if self.b_ifc is None:
-            self.b_ifc = cusparse_utils.DenseMatrixIfc(self.b, self.spmm_traits.b_layout_traits)  # type: ignore[assignment]
-            self.b_ifc.create()  # type: ignore[attr-defined]
-        if self.c_ifc is None:
-            self.c_ifc = cusparse_utils.DenseMatrixIfc(self.c, self.spmm_traits.c_layout_traits)  # type: ignore[assignment]
-            self.c_ifc.create()  # type: ignore[attr-defined]
+        if self.api != Api.MM_24:
+            self._setup_cusparse(stream_holder)
 
         # Transpose
         self.op_a = _get_cusparse_op_code(self.qualifiers[0])
@@ -1529,10 +1749,10 @@ to 2-argument epilog for now."
                     self.handle,
                     self.op_a,
                     self.op_b,
-                    self.alpha.ctypes.data,
+                    get_numpy_ndarray_ptr(self.alpha),
                     self.a_ifc.descriptor,  # type: ignore[attr-defined]
                     self.b_ifc.descriptor,  # type: ignore[attr-defined]
-                    self.beta.ctypes.data,
+                    get_numpy_ndarray_ptr(self.beta),
                     self.c_ifc.descriptor,  # type: ignore[attr-defined]
                     self.compute_type,
                     self.algorithm,
@@ -1547,28 +1767,37 @@ to 2-argument epilog for now."
             epilog_buffer = np.frombuffer(epilog, dtype=np.int8)
 
             # Plan and compute workspace.
-            with utils.device_ctx(self.device_id):
-                self.mm_op_plan, workspace_size = cusparse.sp_mm_op_create_plan(
-                    self.handle,
-                    self.op_a,
-                    self.op_b,
-                    self.a_ifc.descriptor,  # type: ignore[attr-defined]
-                    self.b_ifc.descriptor,  # type: ignore[attr-defined]
-                    self.c_ifc.descriptor,  # type: ignore[attr-defined]
-                    self.compute_type,
-                    self.algorithm,
-                    add_buffer.ctypes.data,
-                    len(semiring["add"]),
-                    mul_buffer.ctypes.data,
-                    len(semiring["mul"]),
-                    epilog_buffer.ctypes.data,
-                    len(epilog),
-                )
+            self.mm_op_plan, workspace_size = cusparse.sp_mm_op_create_plan(
+                self.handle,
+                self.op_a,
+                self.op_b,
+                self.a_ifc.descriptor,  # type: ignore[attr-defined]
+                self.b_ifc.descriptor,  # type: ignore[attr-defined]
+                self.c_ifc.descriptor,  # type: ignore[attr-defined]
+                self.compute_type,
+                self.algorithm,
+                get_numpy_ndarray_ptr(add_buffer),
+                len(semiring["add"]),
+                get_numpy_ndarray_ptr(mul_buffer),
+                len(semiring["mul"]),
+                get_numpy_ndarray_ptr(epilog_buffer),
+                len(epilog),
+            )
             self.workspace.set_size(workspace_size)
+        elif self.api == Api.MM_24:
+            # Create the cuSPARSELt plan if not already created in a previous plan call.
+            if self.lt_ifc is None:
+                self.lt_ifc = cusparse_utils.CusparseLtSpMMIfc(
+                    self.a, self.b, self.c, self.spmm_traits, self.op_a, self.op_b, self.compute_type_name
+                )
+                self.lt_ifc.create(self.handle)
+                self.a_nnz = self.a.values.size
+            self.workspace.set_size(self.lt_ifc.workspace_size)
         else:
             raise AssertionError("Internal error.")
 
-        self.logger.info(f"The memory limit is {formatters.MemoryStr(self.memory_limit)}.")
+        if log_info:
+            self.logger.info(f"The memory limit is {formatters.MemoryStr(self.memory_limit)}.")
         if self.workspace.size > self.memory_limit:
             raise RuntimeError(
                 f"The memory required for the computation is {self.workspace.size} \
@@ -1579,17 +1808,62 @@ to 2-argument epilog for now."
         # TODO: preprocessing based on format and algorithm.
 
         self.mm_planned = True
-        self.logger.info("The Matmul planning is complete for the library dispatch path.")
+        if log_info:
+            self.logger.info("The Matmul planning is complete for the library dispatch path.")
+
+    def _setup_cusparse(self, stream_holder):
+        """
+        Set up the cuSPARSE handle and matrix descriptors.
+        """
+
+        # Set stream.
+        cusparse.set_stream(self.handle, stream_holder.ptr)
+
+        if (v := cusparse.get_version(self.handle)) < 12501 and self.a.format_name == "CSC" and self.spmm_traits.N == 1:
+            raise NotImplementedError(f"This version ({v}) of cuSPARSE does not support CSC with n == 1.")
+
+        # Set the pointer mode.
+        cusparse.set_pointer_mode(self.handle, cusparse.PointerMode.HOST)
+
+        # Create matrix descriptors if not already created in a previous plan call.
+        if self.a_ifc is None:
+            self.a_ifc = getattr(cusparse_utils, self.a.format_name + "Ifc")(  # type: ignore[assignment]
+                self.a, self.spmm_traits.a_layout_traits
+            )
+            self.a_ifc.create()  # type: ignore[attr-defined]
+            self.a_nnz = self.a.values.size
+        if self.b_ifc is None:
+            self.b_ifc = cusparse_utils.DenseMatrixIfc(self.b, self.spmm_traits.b_layout_traits)  # type: ignore[assignment]
+            self.b_ifc.create()  # type: ignore[attr-defined]
+        if self.c_ifc is None:
+            self.c_ifc = cusparse_utils.DenseMatrixIfc(self.c, self.spmm_traits.c_layout_traits)  # type: ignore[assignment]
+            self.c_ifc.create()  # type: ignore[attr-defined]
+
+    def _update_library_operand(self, name, operand):
+        """
+        Update the pointers of operand ``name`` ("a", "b", or "c") for library dispatch.
+        """
+        if self.api in (Api.MM, Api.MM_OP):
+            getattr(self, f"{name}_ifc").update(operand)
+        elif self.api == Api.MM_24:
+            self.lt_ifc.update(**{name: operand})  # type: ignore[union-attr]
+        elif self.api not in (Api.NONE, Api.CODEGEN):  # nothing to update before planning
+            raise AssertionError(f"Internal error: unsupported backend {self.api}.")
 
     @utils.precondition(_check_valid_matmul)
-    def _check_and_set_dense_operand(self, operand, operand_name, operand_index, operand_ifc, stream_holder):
+    def _check_and_set_dense_operand(self, operand, operand_name, operand_index, stream_holder):
         assert self.operands is not None, "Internal Error."
         assert 0 < operand_index < 3, "Internal Error."
 
         package = utils.infer_object_package(operand.tensor)
 
-        # Conjugate flag of the provided operands must match the original qualifiers
-        if self.lazy_conjugation[operand_index] != operand.is_conjugate:
+        # Operand C does not support lazy conjugation. For B, the conjugate flag of an
+        # operand used in place must match the original one. Operands copied across memory
+        # spaces (CPU) have their conjugation resolved by the copy, and the original flag
+        # was recorded after that copy.
+        if operand_index == 2:
+            check_no_lazy_conjugation(operand, name="operand C")
+        elif self.memory_space == "cuda" and self.lazy_conjugation[operand_index] != operand.is_conjugate:
             raise ValueError(f"The provided operand {operand_name} has different conjugate flag than the original operand")
 
         memory_space = operand.device
@@ -1648,10 +1922,7 @@ to 2-argument epilog for now."
 
         # Update the pointer values for dispatch. For codegen update it in
         # release_operands since individual operand pointers can't be updated.
-        if self.api in [Api.MM, Api.MM_OP]:
-            operand_ifc.update(o)
-        elif self.api != Api.CODEGEN:
-            raise AssertionError(f"Internal error: unsupported backend {self.api}.")
+        self._update_library_operand(operand_name, o)
 
     @utils.precondition(_check_valid_matmul)
     def reset_operands(
@@ -1690,6 +1961,15 @@ to 2-argument epilog for now."
               - The shapes, index and data types match those of the old ones.
               - The packages that the operands belong to match those of the old ones.
               - If input tensors are on GPU, the device must match.
+              - The sparse format of ``a`` matches the original format.
+              - Dense ``b`` and ``c`` match the original strides.
+              - If :attr:`backend` is cuSPARSE or cuSPARSELt, the number of stored
+                elements of ``a`` matches that of the operand ``a`` used in the latest
+                :meth:`plan` call. The stored-element count may differ before the first
+                :meth:`plan` call or when using code generation. For UST operands, set
+                ``options.codegen=True`` to always use code generation.
+              - A binary structured 2:4 UST (``binary=True``) is only replaced by another
+                binary structured 2:4 UST, and a non-binary one by a non-binary one.
 
         Examples:
 
@@ -1754,8 +2034,9 @@ to 2-argument epilog for now."
             For more details, please refer to `the reset operand examples here
             <https://github.com/NVIDIA/nvmath-python/tree/main/examples/sparse/generic/matmul/>`_.
         """  # noqa: W505
-
-        self.logger.info("Resetting operands...")
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        if log_info:
+            self.logger.info("Resetting operands...")
 
         # If operands have been released, all required operands must be provided.
         if self.operands_released:
@@ -1765,161 +2046,179 @@ to 2-argument epilog for now."
             # All arguments are None: there is nothing to update, so reject the call.
             raise ValueError("reset_operands() requires at least one operand to be provided.")
 
-        # Update alpha.
-        if alpha is not None:
-            if self.api == Api.CODEGEN:
-                raise NotImplementedError("The value of `alpha` cannot be currently reset for the code generation path.")
+        with self._device_scope:
+            # Update alpha.
+            if alpha is not None:
+                if self.api == Api.CODEGEN:
+                    raise NotImplementedError("The value of `alpha` cannot be currently reset for the code generation path.")
 
-            try:
-                self.alpha[0] = alpha
-            except (ValueError, TypeError) as e:
-                raise ValueError(
-                    f"The value provided for alpha {alpha} is not convertible to dtype '{self.alpha.dtype}'."
-                ) from e
-            self.logger.info("The factor `alpha` has been reset to %s.", alpha)
-
-        # Update beta.
-        if beta is not None:
-            if self.api == Api.CODEGEN:
-                raise NotImplementedError("The value of `beta` cannot be currently reset for the code generation path.")
-
-            if self.num_operands == 2:
-                self.logger.warning(f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.")
-            else:
                 try:
-                    self.beta[0] = beta
+                    self.alpha[0] = alpha
                 except (ValueError, TypeError) as e:
                     raise ValueError(
-                        f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'."
+                        f"The value provided for alpha {alpha} is not convertible to dtype '{self.alpha.dtype}'."
                     ) from e
-            self.logger.info("The factor `beta` has been reset to %s.", beta)
+                if log_info:
+                    self.logger.info("The factor `alpha` has been reset to %s.", alpha)
 
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.dense_package)
+            # Update beta.
+            if beta is not None:
+                if self.api == Api.CODEGEN:
+                    raise NotImplementedError("The value of `beta` cannot be currently reset for the code generation path.")
 
-        # Update a.
-        if a is not None:
-            # Wrap A.
-            try:
-                a = sp_utils.wrap_sparse_operands(a)
-            except Exception as e:
-                raise TypeError(
-                    "The operand 'a' must be an N-D sparse array/tensor tensor from one of the supported  \
-packages: nvmath, CuPy, PyTorch, or SciPy."
-                ) from e
+                if self.num_operands == 2:
+                    self.logger.warning(f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.")
+                else:
+                    try:
+                        self.beta[0] = beta
+                    except (ValueError, TypeError) as e:
+                        raise ValueError(
+                            f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'."
+                        ) from e
+                if log_info:
+                    self.logger.info("The factor `beta` has been reset to %s.", beta)
 
-            sparse_package = utils.infer_object_package(a.tensor)
-            device_id = a.device_id
-            memory_space = a.device
-            value_type = a.dtype
-            index_type = a.index_type
+            stream_holder = self._stream_resolver(stream)
 
-            shape = a.shape
-            a_shape = self.operand_extents[0]
-
-            # Check package, device ID, dtype, and index type.
-            if sparse_package != self.sparse_package:
-                raise TypeError(
-                    f"The package for 'a' ({sparse_package}) doesn't match the original one ({self.sparse_package})."
-                )
-
-            if sparse_package == "nvmath":
-                dense_package = self.dense_package
-                if dense_package == "cuda":
-                    dense_package = "numpy"
-                if a.dense_tensorholder_type.name != dense_package:
+            # Update a.
+            if a is not None:
+                # Wrap A.
+                try:
+                    a = sp_utils.wrap_sparse_operands(a)
+                except Exception as e:
                     raise TypeError(
-                        f"The UST operand 'a' representation package ({a.dense_tensorholder_type.name}) doesn't match the "
-                        f"original one ({self.dense_package})."
+                        "The operand 'a' must be an N-D sparse array/tensor tensor from one of the supported  \
+packages: nvmath, CuPy, PyTorch, or SciPy."
+                    ) from e
+                check_no_lazy_conjugation(a.values, name="operand A")
+
+                sparse_package = utils.infer_object_package(a.tensor)
+                device_id = a.device_id
+                memory_space = a.device
+                value_type = a.dtype
+                index_type = a.index_type
+
+                shape = a.shape
+                a_shape = self.operand_extents[0]
+
+                # Check package, device ID, dtype, and index type.
+                if sparse_package != self.sparse_package:
+                    raise TypeError(
+                        f"The package for 'a' ({sparse_package}) doesn't match the original one ({self.sparse_package})."
                     )
 
-            if memory_space != self.memory_space:
-                raise TypeError(
-                    f"The memory space for 'a' ({memory_space}) doesn't match the original one ({self.memory_space})."
-                )
+                if sparse_package == "nvmath":
+                    dense_package = self.dense_package
+                    if dense_package == "cuda":
+                        dense_package = "numpy"
+                    if a.dense_tensorholder_type.name != dense_package:
+                        raise TypeError(
+                            f"The UST operand 'a' representation package ({a.dense_tensorholder_type.name}) doesn't match the "
+                            f"original one ({self.dense_package})."
+                        )
 
-            if device_id != "cpu" and device_id != self.device_id:
-                raise TypeError(f"The device id for 'a' ({device_id}) doesn't match the original one ({self.device_id}).")
+                if memory_space != self.memory_space:
+                    raise TypeError(
+                        f"The memory space for 'a' ({memory_space}) doesn't match the original one ({self.memory_space})."
+                    )
 
-            if value_type != self.value_type_name:
-                raise TypeError(f"The dtype for 'a' ({value_type}) doesn't match the original one ({self.value_type_name}).")
+                if device_id != "cpu" and device_id != self.device_id:
+                    raise TypeError(f"The device id for 'a' ({device_id}) doesn't match the original one ({self.device_id}).")
 
-            if index_type != self.index_type_name:
-                raise TypeError(
-                    f"The index type for 'a' ({index_type}) doesn't match the original one ({self.index_type_name})."
-                )
+                if value_type != self.value_type_name:
+                    raise TypeError(
+                        f"The dtype for 'a' ({value_type}) doesn't match the original one ({self.value_type_name})."
+                    )
 
-            original_format_name = self.spmm_traits.a_layout_traits.sparse_format
-            if a.format_name != original_format_name:
-                raise TypeError(
-                    f"The sparse format for 'a' ({a.format_name}) doesn't match the original one ({original_format_name})."
-                )
+                if index_type != self.index_type_name:
+                    raise TypeError(
+                        f"The index type for 'a' ({index_type}) doesn't match the original one ({self.index_type_name})."
+                    )
 
-            if shape != a_shape:
-                raise TypeError(f"The shape of 'a' ({shape}) doesn't match the original one ({a_shape}).")
+                original_format_name = self.spmm_traits.a_layout_traits.sparse_format
+                if a.format_name != original_format_name:
+                    raise TypeError(
+                        f"The sparse format for 'a' ({a.format_name}) doesn't match the original one ({original_format_name})."
+                    )
 
-            # Copy operand in the original buffer if it exists or create a new one.
-            if device_id == "cpu":
-                if self.a is not None:
-                    self.a.copy_(a, stream_holder)
+                if is_binary_24(a) != self.cusparselt_24:
+                    raise TypeError("The binary structured 2:4 representation of 'a' doesn't match the original one.")
+
+                if shape != a_shape:
+                    raise TypeError(f"The shape of 'a' ({shape}) doesn't match the original one ({a_shape}).")
+
+                # The library descriptors keep the planned nnz (codegen recomputes its
+                # kernel parameters).
+                if self.api in (Api.MM, Api.MM_OP, Api.MM_24) and a.values.size != self.a_nnz:
+                    raise TypeError(
+                        f"The number of stored elements of 'a' ({a.values.size}) doesn't match the planned one ({self.a_nnz})."
+                    )
+
+                # Copy operand into the original buffer if it is large enough
+                # (recall nnz can change for certain use cases) or create a new one.
+                # Compare shapes because arrays with the same element count can
+                # still have different dimensions that make copy_() fail.
+                if device_id == "cpu":
+                    if self.a is not None and self.a.values.shape == a.values.shape:
+                        self.a.copy_(a, stream_holder)
+                    else:
+                        self.a = a.to(self.device_id, stream_holder)
                 else:
-                    self.a = a.to(self.device_id, stream_holder)
-            else:
-                self.a = a
+                    self.a = a
 
-            # Update alias.
-            self.operands[0] = self.a
+                # Update alias.
+                self.operands[0] = self.a
 
-            # Update the pointer values in the existing device buffers.
-            if self.api in [Api.MM, Api.MM_OP]:
-                self.a_ifc.update(self.a)  # type: ignore[attr-defined]
-            elif self.api != Api.CODEGEN:
-                raise AssertionError(f"Internal error: unsupported backend {self.api}.")
+                # Update the pointer values in the existing device buffers.
+                self._update_library_operand("a", self.a)
 
-            self.logger.info("The operand `a` has been reset.")
+                if log_info:
+                    self.logger.info("The operand `a` has been reset.")
 
-        # TODO: unify treatment of TensorHolder and UST for dense operands.
-        # Update `b`.
-        if b is not None:
-            if sp_utils.sparse_or_dense(b) != "dense":
-                raise ValueError(f"The operand `b` {type(b)} must be dense.")
-            package = utils.infer_object_package(b)
-            if (package == "nvmath") != (self.sparse_package == "nvmath"):
-                raise TypeError(f"The package for 'b' ({package}) doesn't match the original one ({self.sparse_package}).")
-            b_wrapped = tensor_wrapper.wrap_operand(b._wrapped_operand.tensor if package == "nvmath" else b)
-            # Check and update self.operands and the alias.
-            self._check_and_set_dense_operand(b_wrapped, "b", 1, self.b_ifc, stream_holder)
-            if package == "nvmath":
-                if self.memory_space == "cuda":
-                    self.ust_operands[0] = b
-                else:
-                    self.ust_operands[0] = UST.from_package(self.b.tensor, stream_holder.external)
-            self.logger.info("The operand `b` has been reset.")
+            # TODO: unify treatment of TensorHolder and UST for dense operands.
+            # Update `b`.
+            if b is not None:
+                if sp_utils.sparse_or_dense(b) != "dense":
+                    raise ValueError(f"The operand `b` {type(b)} must be dense.")
+                package = utils.infer_object_package(b)
+                if (package == "nvmath") != (self.sparse_package == "nvmath"):
+                    raise TypeError(f"The package for 'b' ({package}) doesn't match the original one ({self.sparse_package}).")
+                b_wrapped = tensor_wrapper.wrap_operand(b._wrapped_operand.tensor if package == "nvmath" else b)
+                # Check and update self.operands and the alias.
+                self._check_and_set_dense_operand(b_wrapped, "b", 1, stream_holder)
+                if package == "nvmath":
+                    if self.memory_space == "cuda":
+                        self.ust_operands[0] = b
+                    else:
+                        self.ust_operands[0] = UST.from_package(self.b.tensor, stream_holder.external)
+                if log_info:
+                    self.logger.info("The operand `b` has been reset.")
 
-        # Update `c`.
-        if c is not None:
-            if sp_utils.sparse_or_dense(c) != "dense":
-                raise ValueError(f"The operand `c` {type(c)} must be dense.")
-            package = utils.infer_object_package(c)
-            if (package == "nvmath") != (self.sparse_package == "nvmath"):
-                raise TypeError(f"The package for 'c' ({package}) doesn't match the original one ({self.sparse_package}).")
-            c_wrapped = tensor_wrapper.wrap_operand(c._wrapped_operand.tensor if package == "nvmath" else c)
-            # Check and update self.operands and the alias.
-            self._check_and_set_dense_operand(c_wrapped, "c", 2, self.c_ifc, stream_holder)
-            if package == "nvmath":
-                if self.memory_space == "cuda":
-                    self.ust_operands[1] = c
-                else:
-                    self.ust_operands[1] = UST.from_package(self.c.tensor, stream_holder.external)
-            if self.memory_space == "cpu" and self.inplace:
-                self.cpu_c_ref = c if package == "nvmath" else c_wrapped
-            self.logger.info("The operand `c` has been reset.")
+            # Update `c`.
+            if c is not None:
+                if sp_utils.sparse_or_dense(c) != "dense":
+                    raise ValueError(f"The operand `c` {type(c)} must be dense.")
+                package = utils.infer_object_package(c)
+                if (package == "nvmath") != (self.sparse_package == "nvmath"):
+                    raise TypeError(f"The package for 'c' ({package}) doesn't match the original one ({self.sparse_package}).")
+                c_wrapped = tensor_wrapper.wrap_operand(c._wrapped_operand.tensor if package == "nvmath" else c)
+                # Check and update self.operands and the alias.
+                self._check_and_set_dense_operand(c_wrapped, "c", 2, stream_holder)
+                if package == "nvmath":
+                    if self.memory_space == "cuda":
+                        self.ust_operands[1] = c
+                    else:
+                        self.ust_operands[1] = UST.from_package(self.c.tensor, stream_holder.external)
+                if self.memory_space == "cpu" and self.inplace:
+                    self.cpu_c_ref = c if package == "nvmath" else c_wrapped
+                if log_info:
+                    self.logger.info("The operand `c` has been reset.")
 
-        # For codegen, all pointers will have to be reset since individual pointers
-        # can't be updated.
-        if (a is not None or b is not None or c is not None) and self.api == Api.CODEGEN:
-            from nvmath.sparse.ust._emitter import populate_matmul_parameters
+            # For codegen, all pointers will have to be reset since individual pointers
+            # can't be updated.
+            if (a is not None or b is not None or c is not None) and self.api == Api.CODEGEN:
+                from nvmath.sparse.ust._emitter import populate_matmul_parameters
 
-            with utils.device_ctx(self.device_id):
                 a, b, c = self.a.tensor, *self.ust_operands
                 (self.kernel_grid, self.kernel_block), self.kernel_parameters = populate_matmul_parameters(
                     a,
@@ -1931,8 +2230,8 @@ packages: nvmath, CuPy, PyTorch, or SciPy."
                     transpose_b=self.qualifiers[1]["is_transpose"] > 0,
                 )
 
-        # Update release operands state.
-        self.operands_released = False
+            # Update release operands state.
+            self.operands_released = False
 
     def reset_operands_unchecked(
         self,
@@ -1947,89 +2246,83 @@ packages: nvmath, CuPy, PyTorch, or SciPy."
         """
         {reset_operands_unchecked}
         """
+        with self._device_scope:
+            if alpha is not None:
+                self.alpha[0] = alpha
 
-        if alpha is not None:
-            self.alpha[0] = alpha
+            if beta is not None:
+                self.beta[0] = beta
 
-        if beta is not None:
-            self.beta[0] = beta
+            if self.memory_space == "cuda":
+                if a is not None:
+                    self.operands[0].reset_unchecked(a)
+                    self.a = self.operands[0]
 
-        if self.memory_space == "cuda":
-            if a is not None:
-                self.operands[0].reset_unchecked(a)
-                self.a = self.operands[0]
+                    self._update_library_operand("a", self.a)
 
-                if self.api in [Api.MM, Api.MM_OP]:
-                    self.a_ifc.update(self.a)  # type: ignore[attr-defined]
+                if b is not None:
+                    if self.ust_operands:
+                        self.ust_operands[0] = b
+                        # Recall `b` is the wrapped dense non-UST operand.
+                        self.operands[1].tensor = b._wrapped_operand.tensor
+                    else:
+                        self.operands[1].tensor = b
 
-            if b is not None:
-                if self.ust_operands:
-                    self.ust_operands[0] = b
-                    # Recall `b` is the wrapped dense non-UST operand.
-                    self.operands[1].tensor = b._wrapped_operand.tensor
-                else:
-                    self.operands[1].tensor = b
+                    # Update the alias.
+                    self.b = self.operands[1]
 
-                # Update the alias.
-                self.b = self.operands[1]
+                    self._update_library_operand("b", self.b)
 
-                if self.api in [Api.MM, Api.MM_OP]:
-                    self.b_ifc.update(self.b)  # type: ignore[attr-defined]
+                if c is not None:
+                    if self.ust_operands:
+                        self.ust_operands[1] = c
+                        # Recall `c` is the wrapped dense non-UST operand.
+                        self.operands[2].tensor = c._wrapped_operand.tensor
+                    else:
+                        self.operands[2].tensor = c
 
-            if c is not None:
-                if self.ust_operands:
-                    self.ust_operands[1] = c
-                    # Recall `c` is the wrapped dense non-UST operand.
-                    self.operands[2].tensor = c._wrapped_operand.tensor
-                else:
-                    self.operands[2].tensor = c
+                    # Update the alias.
+                    self.c = self.operands[2]
 
-                # Update the alias.
-                self.c = self.operands[2]
+                    self._update_library_operand("c", self.c)
 
-                if self.api in [Api.MM, Api.MM_OP]:
-                    self.c_ifc.update(self.c)  # type: ignore[attr-defined]
+            else:
+                # Handle CPU memory space.
 
-        else:
-            # Handle CPU memory space.
+                stream_holder = self._stream_resolver(stream)
 
-            stream_holder = utils.get_or_create_stream(self.device_id, stream, self.dense_package)
+                if a is not None:
+                    a_wrapped = self.a_wrapper_type.create_from_tensor(a, attr_name_map=self.a_attr_name_map)
+                    self.a = self.operands[0] = a_wrapped.to(self.device_id, stream_holder)
 
-            if a is not None:
-                a_wrapped = self.a_wrapper_type.create_from_tensor(a, attr_name_map=self.a_attr_name_map)
-                self.a = self.operands[0] = a_wrapped.to(self.device_id, stream_holder)
+                    self._update_library_operand("a", self.a)
 
-                if self.api in [Api.MM, Api.MM_OP]:
-                    self.a_ifc.update(self.a)  # type: ignore[attr-defined]
+                # We can't use the dense wrapper type `self.[b,c].__class__` when
+                # going across memory spaces due to asymmetries
+                # (NumPyTensor <> NDBufferTensor, etc).
+                if b is not None:
+                    b_wrapped = tensor_wrapper.wrap_operand(b._wrapped_operand.tensor if self.sparse_package == "nvmath" else b)
+                    self.b = self.operands[1] = b_wrapped.to(self.device_id, stream_holder)
+                    if self.ust_operands:
+                        self.ust_operands[0] = UST.from_package(self.b.tensor, stream_holder.external)
 
-            # We can't use the dense wrapper type `self.[b,c].__class__` when going across
-            # memory spaces due to asymmetries (NumPyTensor <> NDBufferTensor, etc).
-            if b is not None:
-                b_wrapped = tensor_wrapper.wrap_operand(b._wrapped_operand.tensor if self.sparse_package == "nvmath" else b)
-                self.b = self.operands[1] = b_wrapped.to(self.device_id, stream_holder)
-                if self.ust_operands:
-                    self.ust_operands[0] = UST.from_package(self.b.tensor, stream_holder.external)
+                    self._update_library_operand("b", self.b)
 
-                if self.api in [Api.MM, Api.MM_OP]:
-                    self.b_ifc.update(self.b)  # type: ignore[attr-defined]
+                if c is not None:
+                    c_wrapped = tensor_wrapper.wrap_operand(c._wrapped_operand.tensor if self.sparse_package == "nvmath" else c)
+                    self.c = self.operands[2] = c_wrapped.to(self.device_id, stream_holder)
+                    if self.ust_operands:
+                        self.ust_operands[1] = UST.from_package(self.c.tensor, stream_holder.external)
 
-            if c is not None:
-                c_wrapped = tensor_wrapper.wrap_operand(c._wrapped_operand.tensor if self.sparse_package == "nvmath" else c)
-                self.c = self.operands[2] = c_wrapped.to(self.device_id, stream_holder)
-                if self.ust_operands:
-                    self.ust_operands[1] = UST.from_package(self.c.tensor, stream_holder.external)
+                    self._update_library_operand("c", self.c)
 
-                if self.api in [Api.MM, Api.MM_OP]:
-                    self.c_ifc.update(self.c)  # type: ignore[attr-defined]
+                    if self.inplace:
+                        self.cpu_c_ref = c if self.sparse_package == "nvmath" else c_wrapped
 
-                if self.inplace:
-                    self.cpu_c_ref = c if self.sparse_package == "nvmath" else c_wrapped
+            if self.api == Api.CODEGEN:
+                from nvmath.sparse.ust._emitter import populate_matmul_parameters
 
-        if self.api == Api.CODEGEN:
-            from nvmath.sparse.ust._emitter import populate_matmul_parameters
-
-            with utils.device_ctx(self.device_id):
-                stream_holder = utils.get_or_create_stream(self.device_id, stream, self.dense_package)
+                stream_holder = self._stream_resolver(stream)
                 a, b, c = self.a.tensor, *self.ust_operands
                 (self.kernel_grid, self.kernel_block), self.kernel_parameters = populate_matmul_parameters(
                     a,
@@ -2041,41 +2334,44 @@ packages: nvmath, CuPy, PyTorch, or SciPy."
                     transpose_b=self.qualifiers[1]["is_transpose"] > 0,
                 )
 
-        # Update release operands state.
-        self.operands_released = False
+            # Update release operands state.
+            self.operands_released = False
 
     @utils.precondition(_check_valid_matmul)
     def release_operands(self):
         """
         {release_operands}
         """
-
         # Fast exit.
         if self.operands_released:
-            self.logger.info("Operands have already been released; nothing to do.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("Operands have already been released; nothing to do.")
             return
 
-        # Set the sparse operand to None.
-        self.operands[0].release()
+        with self._device_scope:
+            # Set the sparse operand to None.
+            self.operands[0].release()
 
-        # For the dense operands, keep the wrapper but set the internal references to None.
-        self.operands[1].tensor = None
-        if self.ust_operands:
-            self.ust_operands[0] = None
-
-        # Set the aliases to None as well.
-        self.a = self.b = None
-
-        if self.num_operands == 3:
-            self.operands[2].tensor = self.c = None
+            # For the dense operands, keep the wrapper but set the
+            # internal references to None.
+            self.operands[1].tensor = None
             if self.ust_operands:
-                self.ust_operands[1] = None
+                self.ust_operands[0] = None
 
-        if self.inplace:
-            self.cpu_c_ref = None
+            # Set the aliases to None as well.
+            self.a = self.b = None
 
-        self.operands_released = True
-        self.logger.info("The user-provided operands have been released.")
+            if self.num_operands == 3:
+                self.operands[2].tensor = self.c = None
+                if self.ust_operands:
+                    self.ust_operands[1] = None
+
+            if self.inplace:
+                self.cpu_c_ref = None
+
+            self.operands_released = True
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("The user-provided operands have been released.")
 
     @utils.precondition(_check_valid_matmul)
     @utils.precondition(_check_planned, "Execution")
@@ -2092,96 +2388,109 @@ packages: nvmath, CuPy, PyTorch, or SciPy."
         Returns:
            {result}
         """
-        log_info = self.logger.isEnabledFor(logging.INFO)
+        with self._device_scope:
+            log_info = self.logger.isEnabledFor(logging.INFO)
+            if log_info:
+                self.logger.info("= EXECUTION PHASE =")
 
-        if log_info:
-            self.logger.info("= EXECUTION PHASE =")
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.dense_package)
-        if log_info:
-            self.logger.info(f"The specified stream for execute() is {stream_holder.obj}.")
+            scopes = self._cuda_scopes
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self.logger.info(f"The specified stream for execute() is {stream_holder}.")
 
-        # TODO: create empty tensor for the result.
+            # TODO: create empty tensor for the result.
 
-        if log_info:
-            message = ""
+            if log_info:
+                message = ""
+                if self.api == Api.CODEGEN:
+                    message = "(codegen path)"
+                elif self.api == Api.MM:
+                    message = "(library dispatch path to SpMM)"
+                elif self.api == Api.MM_OP:
+                    message = "(library dispatch path to SpMMOp)"
+                elif self.api == Api.MM_24:
+                    message = "(library dispatch path to cuSPARSELt structured SpMM)"
+                else:
+                    raise AssertionError("Internal error.")
+                self.logger.info(f"Starting matrix multiplication {message}...")
+                self.logger.info(f"{self.call_prologue}")
+
+            # TODO: clean this up.
             if self.api == Api.CODEGEN:
-                message = "(codegen path)"
-            elif self.api == Api.MM:
-                message = "(library dispatch path to SpMM)"
-            elif self.api == Api.MM_OP:
-                message = "(library dispatch path to SpMMOp)"
+                from nvmath.sparse.ust._jit import launch_kernel
+
+                launch_kernel(
+                    self.kernel,
+                    self.kernel_grid,
+                    self.kernel_block,
+                    self.kernel_parameters,
+                    device_id=self.device_id,
+                    stream_holder=stream_holder,
+                    blocking=True,
+                )
+                self.last_compute_event = None
             else:
-                raise AssertionError("Internal error.")
-            self.logger.info(f"Starting matrix multiplication {message}...")
-            self.logger.info(f"{self.call_prologue}")
-        # TODO: clean this up.
-        if self.api == Api.CODEGEN:
-            from nvmath.sparse.ust._jit import launch_kernel
+                # Set stream for library execution (cuSPARSELt takes it in the call).
+                if self.api != Api.MM_24:
+                    cusparse.set_stream(self.handle, stream_holder.ptr)
 
-            launch_kernel(
-                self.kernel,
-                self.kernel_grid,
-                self.kernel_block,
-                self.kernel_parameters,
-                device_id=self.device_id,
-                stream_holder=stream_holder,
-                blocking=True,
-            )
-            self.last_compute_event = None
-        else:
-            # Set stream for library execution.
-            cusparse.set_stream(self.handle, stream_holder.ptr)
+                with self.workspace.allocate_perhaps(
+                    stream_holder,
+                    get_last_event=lambda: self.last_compute_event,
+                ) as ws:
+                    with scopes.launch_scope(stream_holder, timing=log_info) as (
+                        self.last_compute_event,
+                        elapsed,
+                    ):
+                        if self.api == Api.MM:
+                            cusparse.sp_mm(
+                                self.handle,
+                                self.op_a,
+                                self.op_b,
+                                get_numpy_ndarray_ptr(self.alpha),
+                                self.a_ifc.descriptor,  # type: ignore[attr-defined]
+                                self.b_ifc.descriptor,  # type: ignore[attr-defined]
+                                get_numpy_ndarray_ptr(self.beta),
+                                self.c_ifc.descriptor,  # type: ignore[attr-defined]
+                                self.compute_type,
+                                self.algorithm,
+                                ws.raw_ptr,
+                            )
+                        elif self.api == Api.MM_OP:
+                            cusparse.sp_mm_op(self.mm_op_plan, ws.raw_ptr)
+                        elif self.api == Api.MM_24:
+                            self.lt_ifc.execute(  # type: ignore[union-attr]
+                                get_numpy_ndarray_ptr(self.alpha),
+                                get_numpy_ndarray_ptr(self.beta),
+                                ws.raw_ptr,
+                                stream_holder.ptr,
+                            )
+                        else:
+                            raise AssertionError("Internal error.")
 
-            with self.workspace.allocate_perhaps(
-                stream_holder,
-                get_last_event=lambda: self.last_compute_event,
-            ) as ws:
-                with utils.cuda_call_ctx(stream_holder, self.blocking, timing=log_info) as (
-                    self.last_compute_event,
-                    elapsed,
-                ):
-                    if self.api == Api.MM:
-                        cusparse.sp_mm(
-                            self.handle,
-                            self.op_a,
-                            self.op_b,
-                            self.alpha.ctypes.data,
-                            self.a_ifc.descriptor,  # type: ignore[attr-defined]
-                            self.b_ifc.descriptor,  # type: ignore[attr-defined]
-                            self.beta.ctypes.data,
-                            self.c_ifc.descriptor,  # type: ignore[attr-defined]
-                            self.compute_type,
-                            self.algorithm,
-                            ws.raw_ptr,
-                        )
-                    elif self.api == Api.MM_OP:
-                        cusparse.sp_mm_op(self.mm_op_plan, ws.raw_ptr)
-                    else:
-                        raise AssertionError("Internal error.")
+                    if log_info and elapsed.data is not None:
+                        self.logger.info(f"The matrix multiplication calculation took {elapsed.data:.3f} ms to complete.")
 
-                if log_info and elapsed.data is not None:
-                    self.logger.info(f"The matrix multiplication calculation took {elapsed.data:.3f} ms to complete.")
+                    if release_workspace:
+                        ws.release(self.last_compute_event)
+                        self.last_compute_event = None
 
-                if release_workspace:
-                    ws.release(self.last_compute_event)
-                    self.last_compute_event = None
-
-        # Return the result.
-        if self.memory_space == "cpu":
-            # Currently only inplace is supported.
-            if self.ust_operands:
-                self.cpu_c_ref.copy_(self.ust_operands[1], stream_holder)  # type: ignore
-                out = self.cpu_c_ref
+            # Return the result.
+            if self.memory_space == "cpu":
+                # Currently only inplace is supported.
+                if self.ust_operands:
+                    self.cpu_c_ref.copy_(self.ust_operands[1], stream_holder)  # type: ignore
+                    out = self.cpu_c_ref
+                else:
+                    self.cpu_c_ref.copy_(self.c, stream_holder)  # type: ignore
+                    out = self.cpu_c_ref.tensor  # type: ignore
             else:
-                self.cpu_c_ref.copy_(self.c, stream_holder)  # type: ignore
-                out = self.cpu_c_ref.tensor  # type: ignore
-        else:
-            if self.ust_operands:
-                out = self.ust_operands[1]
-            else:
-                out = self.c.tensor
+                if self.ust_operands:
+                    out = self.ust_operands[1]
+                else:
+                    out = self.c.tensor
 
-        return out
+            return out
 
     def free(self):
         """Free Matmul resources.
@@ -2194,28 +2503,29 @@ packages: nvmath, CuPy, PyTorch, or SciPy."
 
         if not self.valid_state:
             return
+        with self._device_scope:
+            try:
+                # Establish ordering with respect to the last computation
+                # before releasing internal resources.
+                self.workspace.release(self.last_compute_event)
+                self.last_compute_event = None
 
-        try:
-            # Establish ordering with respect to the last computation
-            # before releasing internal resources.
-            self.workspace.release(self.last_compute_event)
-            self.last_compute_event = None
+                self._free_plan_resources()
 
-            self._free_plan_resources()
+                # Set all attributes to None except for logger and valid_state.
+                for attr in list(vars(self)):
+                    if attr not in {"logger", "valid_state"}:
+                        setattr(self, attr, None)
 
-            # Set all attributes to None except for logger and valid_state.
-            for attr in list(vars(self)):
-                if attr not in {"logger", "valid_state"}:
-                    setattr(self, attr, None)
+            except Exception as e:
+                self.logger.critical("Internal error: only part of the Matmul object's resources have been released.")
+                self.logger.critical(str(e))
+                raise e
+            finally:
+                self.valid_state = False
 
-        except Exception as e:
-            self.logger.critical("Internal error: only part of the Matmul object's resources have been released.")
-            self.logger.critical(str(e))
-            raise e
-        finally:
-            self.valid_state = False
-
-        self.logger.info("The Matmul object's resources have been released.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("The Matmul object's resources have been released.")
 
 
 @utils.docstring_decorator(SPARSE_MM_DOCUMENTATION, skip_missing=False)

@@ -14,8 +14,6 @@ from nvmath.linalg.advanced import Matmul, MatmulOptions, matmul
 from ...utils import assert_tensors_equal, is_torch_available, sample_matrix
 
 try:
-    import cupy_backends.cuda
-
     maybe_register_package("cupy")
     HAS_CUPY = True
 except ModuleNotFoundError:
@@ -329,9 +327,20 @@ def test_invalid_device_id():
     """
     Tests if specifying negative device id raises an error
     """
-    if not HAS_CUPY:
-        pytest.skip("cupy is required for this test")
-
     options = MatmulOptions(device_id=-1)
-    with pytest.raises((RuntimeError, cupy_backends.cuda.api.runtime.CUDARuntimeError, ValueError), match="device"):
+    with pytest.raises(ValueError, match="^device_id must be >= 0, got -1$"):
         check_matmul_with_options(10, options)
+
+
+def test_none_option_defaults():
+    """Explicit None values use the MatmulOptions defaults."""
+    options = MatmulOptions(
+        sm_count_target=None,
+        fast_accumulation=None,
+        device_id=None,
+        memory_limit=None,
+    )
+    assert options.sm_count_target == MatmulOptions.sm_count_target
+    assert options.fast_accumulation == MatmulOptions.fast_accumulation
+    assert options.device_id == 0
+    assert options.memory_limit == MatmulOptions.memory_limit == "80%"

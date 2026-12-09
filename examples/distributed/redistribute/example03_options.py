@@ -23,19 +23,16 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 nranks = comm.Get_size()
 device_id = rank % cp.cuda.runtime.getDeviceCount()
-nvmath.distributed.initialize(device_id, comm, backends=["nvshmem"])
+nvmath.distributed.initialize(device_id, comm, backends=["nccl"])
 
 # The problem consists of a global 3-D array of size (64, 256, 128), that is
 # initially partitioned on the X axis across processes.
 X, Y, Z = (64, 256, 128)
 shape = Slab.X.shape(rank, (X, Y, Z))
 
-# The redistribute implementation uses the NVSHMEM PGAS model for GPU-GPU transfers,
-# which requires GPU operands to be on the symmetric heap.
-a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=cp.float64)
 # a is a cupy ndarray and can be operated on using in-place cupy operations.
 with cp.cuda.Device(device_id):
-    a[:] = cp.random.rand(*shape, dtype=cp.float64)
+    a = cp.random.rand(*shape, dtype=cp.float64)
 
 # We're going to redistribute the operand so that it is partitioned on the Y axis.
 
@@ -53,8 +50,3 @@ c = nvmath.distributed.distribution.redistribute(a, Slab.X, Slab.Y, options={"bl
 # Therefore, we have to synchronize before we can access the result.
 with cp.cuda.Device(device_id):
     cp.cuda.get_current_stream().synchronize()
-
-# GPU operands on the symmetric heap are not garbage-collected and the user is
-# responsible for freeing any that they own (this deallocation is a collective
-# operation that must be called by all processes at the same point in the execution).
-nvmath.distributed.free_symmetric_memory(a, b, c)

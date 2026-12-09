@@ -61,6 +61,11 @@ def fft(
     package = stream.__class__.__module__.split(".")[0]
     stream_ptr = stream.ptr if package == "cupy" else stream.cuda_stream if package == "torch" else stream
 
+    # As in FFT(), `axes=None` means all axes of the operand. Resolve it here
+    # because reset_operand() treats `None` as "keep the current axes".
+    if axes is None:
+        axes = tuple(range(a.ndim))
+
     key = nvmath.fft.FFT.create_key(a, axes=axes, options=options, execution=execution, prolog=prolog, epilog=epilog)
 
     # Get object from cache if it already exists, or create a new one and add it to the
@@ -69,8 +74,10 @@ def fft(
         logger.info("Cache HIT: using planned object.")
         # The planned object is already cached, so retrieve it.
         f = cache[key, stream_ptr]
-        # Set new operand in object.
-        f.reset_operand(a, stream=stream)
+        # Set new operand in object, along the requested axes. They can differ from
+        # the axes the object was planned for (e.g. `x.T` along axis 0 reuses
+        # the plan for `x` along axis 1).
+        f.reset_operand(a, axes=axes, stream=stream)
     else:
         # Create a new stateful object, plan the operation, and cache the object.
         f = cache[key, stream_ptr] = nvmath.fft.FFT(a, axes=axes, options=options, execution=execution, stream=stream)

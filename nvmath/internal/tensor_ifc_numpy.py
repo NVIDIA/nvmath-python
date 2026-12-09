@@ -13,12 +13,14 @@ from collections.abc import Sequence
 import numpy
 import numpy.typing as npt
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
+from nvmath._internal._strides_helpers import to_byte_strides, to_element_strides
 from nvmath.internal.tensor_ifc_ndbuffer import NDBufferTensor
 
 from . import utils
 from .ndbuffer import NDBuffer
 from .package_ifc import StreamHolder
-from .tensor_ifc import TensorHolder
+from .tensor_ifc import TensorHolder, _check_dense, _numpy_dtype_name
 
 
 class CudaTensor(NDBufferTensor):
@@ -27,12 +29,11 @@ class CudaTensor(NDBufferTensor):
     It serves as a CUDA counterpart for NumpyTensor.
     """
 
+    __slots__ = ()
+
     name = "cuda"
     host_tensor_class: type["NumpyTensor"]  # set once NumpyTensor is defined
     device_tensor_class: type["CudaTensor"]  # set once CudaTensor is defined
-
-    def __init__(self, tensor):
-        super().__init__(tensor)
 
     @classmethod
     def create_from_host(cls, tensor: TensorHolder, device_id: int, stream_holder: StreamHolder):
@@ -60,6 +61,8 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
     TensorHolder for numpy ndarrays.
     """
 
+    __slots__ = ()
+
     name = "numpy"
     module = numpy
     name_to_dtype = TensorHolder.create_name_dtype_map(
@@ -69,12 +72,9 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
     host_tensor_class: type["NumpyTensor"]  # set once NumpyTensor is defined
     device_tensor_class: type["CudaTensor"]  # set once CudaTensor is defined
 
-    def __init__(self, tensor):
-        super().__init__(tensor)
-
     @property
     def data_ptr(self):
-        return self.tensor.ctypes.data
+        return get_numpy_ndarray_ptr(self.tensor)
 
     @property
     def device(self):
@@ -87,30 +87,11 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
     @property
     def dtype(self):
         """Name of the data type"""
-        return self.tensor.dtype.name
+        return _numpy_dtype_name(self.tensor.dtype)
 
     @property
     def itemsize(self):
         return self.tensor.itemsize
-
-    @classmethod
-    def empty(cls, shape, device_id="cpu", *, dtype="float32", strides=None, **context):
-        """
-        Create an empty tensor of the specified shape and data type.
-        """
-        assert device_id == "cpu", "Internal Error: Numpy tensors must be allocated with device_id='cpu'"
-        dtype = NumpyTensor.name_to_dtype[dtype]
-        # when strides is not None, it should be of unit counts not bytes
-        return cls(
-            cls.module.ndarray(shape, dtype=dtype, strides=(tuple(s * dtype.itemsize for s in strides) if strides else None))
-        )
-
-    @classmethod
-    def create_host_from(cls, tensor: TensorHolder, stream_holder: StreamHolder):
-        src_nd = tensor.asndbuffer()
-        dst_nd = NDBuffer.empty_like(src_nd, device_id="cpu", stream=stream_holder)
-        dst_nd.copy_(src_nd, stream=stream_holder)
-        return cls(dst_nd.as_numpy())
 
     @property
     def shape(self):
@@ -122,7 +103,28 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
 
     @property
     def strides(self):
-        return tuple(stride_in_bytes // self.tensor.itemsize for stride_in_bytes in self.tensor.strides)
+        return to_element_strides(self.tensor.strides, self.tensor.itemsize)
+
+    @classmethod
+    def empty(cls, shape, device_id="cpu", *, dtype="float32", strides=None, **context):
+        """
+        Create an empty tensor of the specified shape and data type.
+        """
+        assert device_id == "cpu", "Internal Error: Numpy tensors must be allocated with device_id='cpu'"
+        dtype = NumpyTensor.name_to_dtype[dtype]
+        # when strides is not None, it should be of unit counts not bytes
+        return cls(
+            cls.module.ndarray(
+                shape, dtype=dtype, strides=(to_byte_strides(tuple(strides), dtype.itemsize) if strides else None)
+            )
+        )
+
+    @classmethod
+    def create_host_from(cls, tensor: TensorHolder, stream_holder: StreamHolder):
+        src_nd = tensor.asndbuffer()
+        dst_nd = NDBuffer.empty_like(src_nd, device_id="cpu", stream=stream_holder)
+        dst_nd.copy_(src_nd, stream=stream_holder)
+        return cls(dst_nd.as_numpy())
 
     def asndbuffer(self):
         return NDBuffer.from_numpy(self.tensor)
@@ -144,6 +146,17 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
                 with utils.device_ctx(src.device_id):
                     self.asndbuffer().copy_(src.asndbuffer(), stream=stream_holder)
 
+    def _dense_copy_assuming_contexts_set(self):
+        src = self.tensor
+        flags = src.flags
+        if not (flags.c_contiguous or flags.f_contiguous):
+            _check_dense(src.shape, self.strides)
+        # copy(order="K") may change the strides of axes of extent 1.
+        buffer = numpy.empty(src.nbytes, dtype=numpy.uint8)
+        dst = numpy.ndarray(src.shape, dtype=src.dtype, buffer=buffer, strides=src.strides)
+        numpy.copyto(dst, src)
+        return self.__class__(dst)
+
     def istensor(self):
         """
         Check if the object is ndarray-like.
@@ -161,7 +174,7 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
         t = self.tensor
         # TODO: ensure tensor is dense for now, and later support linear
         # memory with constant stride.
-        v = NumpyTensor(t.ravel(order="K"))
+        v = self.__class__(t.ravel(order="K"))
         assert v.data_ptr == self.data_ptr, "Internal error."
         return v
 
@@ -172,8 +185,8 @@ class NumpyTensor(TensorHolder[npt.NDArray]):
         """
         assert len(self.shape) == 1, "Internal error."
         t = self.tensor
-        strides = [s * self.itemsize for s in strides]
-        v = NumpyTensor(numpy.lib.stride_tricks.as_strided(t, shape=shape, strides=strides))
+        strides = to_byte_strides(tuple(strides), self.itemsize)
+        v = self.__class__(numpy.lib.stride_tricks.as_strided(t, shape=shape, strides=strides))
         assert v.data_ptr == self.data_ptr, "Internal error."
         return v
 

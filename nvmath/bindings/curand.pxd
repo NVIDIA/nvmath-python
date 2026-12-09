@@ -2,11 +2,18 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1301+g7215ac36e. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport intptr_t
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython
 
-from libc.stdint cimport intptr_t
 
 from .cycurand cimport *
 
@@ -16,12 +23,9 @@ from .cycurand cimport *
 ###############################################################################
 
 ctypedef curandGenerator_t Generator
-ctypedef curandDistribution_t Distribution
 ctypedef curandDistributionShift_t DistributionShift
 ctypedef curandDistributionM2Shift_t DistributionM2Shift
 ctypedef curandHistogramM2_t HistogramM2
-ctypedef curandHistogramM2K_t HistogramM2K
-ctypedef curandHistogramM2V_t HistogramM2V
 ctypedef curandDiscreteDistribution_t DiscreteDistribution
 
 ctypedef cudaStream_t Stream
@@ -62,7 +66,7 @@ cpdef generate_normal(intptr_t generator, intptr_t output_ptr, size_t n, float m
 cpdef generate_normal_double(intptr_t generator, intptr_t output_ptr, size_t n, double mean, double stddev)
 cpdef generate_log_normal(intptr_t generator, intptr_t output_ptr, size_t n, float mean, float stddev)
 cpdef generate_log_normal_double(intptr_t generator, intptr_t output_ptr, size_t n, double mean, double stddev)
-cpdef create_poisson_distribution(double lambda_, intptr_t discrete_distribution)
+cpdef intptr_t create_poisson_distribution(double lambda_) except? 0
 cpdef destroy_distribution(intptr_t discrete_distribution)
 cpdef generate_poisson(intptr_t generator, intptr_t output_ptr, size_t n, double lambda_)
 cpdef generate_poisson_method(intptr_t generator, intptr_t output_ptr, size_t n, double lambda_, int method)

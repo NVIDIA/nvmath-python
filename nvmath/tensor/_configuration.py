@@ -17,8 +17,9 @@ from logging import Logger
 from typing import Literal
 
 from nvmath._internal import templates
+from nvmath._internal.workspace import WorkspaceAllocator
 from nvmath.bindings import cutensor
-from nvmath.memory import BaseCUDAMemoryManager
+from nvmath.internal import utils
 
 ContractionAlgo = cutensor.Algo
 ContractionAutotuneMode = cutensor.AutotuneMode
@@ -26,6 +27,7 @@ ContractionJitMode = cutensor.JitMode
 ContractionCacheMode = cutensor.CacheMode
 
 
+@utils.docstring_decorator(utils.COMMON_SHARED_DOC_MAP, skip_missing=True)
 @dataclass
 class ContractionOptions:
     """
@@ -50,10 +52,7 @@ class ContractionOptions:
 
         handle: cuTensor library handle. A handle will be created if one is not provided.
 
-        allocator: An object that supports the :class:`BaseCUDAMemoryManager` protocol, used
-            to draw device memory. If an allocator is not provided, a memory allocator from
-            the library package will be used (:func:`torch.cuda.caching_allocator_alloc` for
-            PyTorch operands, :func:`cupy.cuda.alloc` otherwise).
+        allocator: {allocator}
 
         memory_limit: Maximum memory available to the contraction operation.
             It can be specified as a value (with optional suffix like K[iB], M[iB],
@@ -93,7 +92,7 @@ class ContractionOptions:
     logger: Logger | None = None
     blocking: Literal[True, "auto"] = "auto"
     handle: int | None = None
-    allocator: BaseCUDAMemoryManager | None = None
+    allocator: WorkspaceAllocator | None = None
     memory_limit: int | str | None = r"80%"
     result_layout: Literal["auto", "C", "F", "optimized"] = "auto"
 

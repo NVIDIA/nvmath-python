@@ -16,6 +16,7 @@ Enums and constants
     ConfigParam
     cuDSSError
     DataParam
+    DowncastFactorsMode
     FactorizationAlg
     IndexBase
     Layout
@@ -23,12 +24,15 @@ Enums and constants
     MatrixFormat
     MatrixType
     MatrixViewType
+    MemoryEstimateState
+    MemoryOptimizationFlags
     OpType
     Phase
     PivotEpsilonAlg
     PivotType
     ReorderingAlg
     SolveAlg
+    SolveMode
     Status
 
 Functions
@@ -52,6 +56,7 @@ Functions
     get_config_param_dtype
     get_data_param_dtype
     get_device_mem_handler
+    get_pinned_mem_handler
     get_property
     matrix_create_batch_csr
     matrix_create_batch_dn
@@ -69,5 +74,7 @@ Functions
     matrix_set_values
     set_comm_layer
     set_device_mem_handler
+    set_jit_cache_dir
+    set_pinned_mem_handler
     set_stream
     set_threading_layer

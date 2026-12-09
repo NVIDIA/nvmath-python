@@ -4,11 +4,7 @@
 
 import os
 import sys
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
+import tomllib
 
 from Cython.Build import cythonize
 from setuptools import Extension, setup
@@ -83,7 +79,7 @@ def get_ext_modules() -> list[Extension]:
     return ext_modules + ext_nvmath_internal_modules
 
 
-nthreads = os.cpu_count()
+nthreads = int(os.environ.get("BUILD_NPROC") or os.cpu_count() or 1)
 setup(
     ext_modules=cythonize(
         get_ext_modules(),

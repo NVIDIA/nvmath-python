@@ -2,60 +2,60 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import _cython_3_2_5
+import _cython_3_2_4
 import enum
 from typing import Any, Callable, ClassVar
 
 __pyx_capi__: dict
 __test__: dict
-block_sparse_contract: _cython_3_2_5.cython_function_or_method
-check_status: _cython_3_2_5.cython_function_or_method
-contract: _cython_3_2_5.cython_function_or_method
-contract_trinary: _cython_3_2_5.cython_function_or_method
-create: _cython_3_2_5.cython_function_or_method
-create_block_sparse_contraction: _cython_3_2_5.cython_function_or_method
-create_block_sparse_tensor_descriptor: _cython_3_2_5.cython_function_or_method
-create_contraction: _cython_3_2_5.cython_function_or_method
-create_contraction_trinary: _cython_3_2_5.cython_function_or_method
-create_elementwise_binary: _cython_3_2_5.cython_function_or_method
-create_elementwise_trinary: _cython_3_2_5.cython_function_or_method
-create_permutation: _cython_3_2_5.cython_function_or_method
-create_plan: _cython_3_2_5.cython_function_or_method
-create_plan_preference: _cython_3_2_5.cython_function_or_method
-create_reduction: _cython_3_2_5.cython_function_or_method
-create_tensor_descriptor: _cython_3_2_5.cython_function_or_method
-destroy: _cython_3_2_5.cython_function_or_method
-destroy_block_sparse_tensor_descriptor: _cython_3_2_5.cython_function_or_method
-destroy_operation_descriptor: _cython_3_2_5.cython_function_or_method
-destroy_plan: _cython_3_2_5.cython_function_or_method
-destroy_plan_preference: _cython_3_2_5.cython_function_or_method
-destroy_tensor_descriptor: _cython_3_2_5.cython_function_or_method
-elementwise_binary_execute: _cython_3_2_5.cython_function_or_method
-elementwise_trinary_execute: _cython_3_2_5.cython_function_or_method
-estimate_workspace_size: _cython_3_2_5.cython_function_or_method
-get_cudart_version: _cython_3_2_5.cython_function_or_method
-get_error_string: _cython_3_2_5.cython_function_or_method
-get_operation_descriptor_attribute_dtype: _cython_3_2_5.cython_function_or_method
-get_plan_attribute_dtype: _cython_3_2_5.cython_function_or_method
-get_plan_preference_attribute_dtype: _cython_3_2_5.cython_function_or_method
-get_version: _cython_3_2_5.cython_function_or_method
-handle_read_plan_cache_from_file: _cython_3_2_5.cython_function_or_method
-handle_resize_plan_cache: _cython_3_2_5.cython_function_or_method
-handle_write_plan_cache_to_file: _cython_3_2_5.cython_function_or_method
-logger_force_disable: _cython_3_2_5.cython_function_or_method
-logger_open_file: _cython_3_2_5.cython_function_or_method
-logger_set_file: _cython_3_2_5.cython_function_or_method
-logger_set_level: _cython_3_2_5.cython_function_or_method
-logger_set_mask: _cython_3_2_5.cython_function_or_method
-operation_descriptor_get_attribute: _cython_3_2_5.cython_function_or_method
-operation_descriptor_set_attribute: _cython_3_2_5.cython_function_or_method
-permute: _cython_3_2_5.cython_function_or_method
-plan_get_attribute: _cython_3_2_5.cython_function_or_method
-plan_preference_get_attribute: _cython_3_2_5.cython_function_or_method
-plan_preference_set_attribute: _cython_3_2_5.cython_function_or_method
-read_kernel_cache_from_file: _cython_3_2_5.cython_function_or_method
-reduce: _cython_3_2_5.cython_function_or_method
-write_kernel_cache_to_file: _cython_3_2_5.cython_function_or_method
+block_sparse_contract: _cython_3_2_4.cython_function_or_method
+check_status: _cython_3_2_4.cython_function_or_method
+contract: _cython_3_2_4.cython_function_or_method
+contract_trinary: _cython_3_2_4.cython_function_or_method
+create: _cython_3_2_4.cython_function_or_method
+create_block_sparse_contraction: _cython_3_2_4.cython_function_or_method
+create_block_sparse_tensor_descriptor: _cython_3_2_4.cython_function_or_method
+create_contraction: _cython_3_2_4.cython_function_or_method
+create_contraction_trinary: _cython_3_2_4.cython_function_or_method
+create_elementwise_binary: _cython_3_2_4.cython_function_or_method
+create_elementwise_trinary: _cython_3_2_4.cython_function_or_method
+create_permutation: _cython_3_2_4.cython_function_or_method
+create_plan: _cython_3_2_4.cython_function_or_method
+create_plan_preference: _cython_3_2_4.cython_function_or_method
+create_reduction: _cython_3_2_4.cython_function_or_method
+create_tensor_descriptor: _cython_3_2_4.cython_function_or_method
+destroy: _cython_3_2_4.cython_function_or_method
+destroy_block_sparse_tensor_descriptor: _cython_3_2_4.cython_function_or_method
+destroy_operation_descriptor: _cython_3_2_4.cython_function_or_method
+destroy_plan: _cython_3_2_4.cython_function_or_method
+destroy_plan_preference: _cython_3_2_4.cython_function_or_method
+destroy_tensor_descriptor: _cython_3_2_4.cython_function_or_method
+elementwise_binary_execute: _cython_3_2_4.cython_function_or_method
+elementwise_trinary_execute: _cython_3_2_4.cython_function_or_method
+estimate_workspace_size: _cython_3_2_4.cython_function_or_method
+get_cudart_version: _cython_3_2_4.cython_function_or_method
+get_error_string: _cython_3_2_4.cython_function_or_method
+get_operation_descriptor_attribute_dtype: _cython_3_2_4.cython_function_or_method
+get_plan_attribute_dtype: _cython_3_2_4.cython_function_or_method
+get_plan_preference_attribute_dtype: _cython_3_2_4.cython_function_or_method
+get_version: _cython_3_2_4.cython_function_or_method
+handle_read_plan_cache_from_file: _cython_3_2_4.cython_function_or_method
+handle_resize_plan_cache: _cython_3_2_4.cython_function_or_method
+handle_write_plan_cache_to_file: _cython_3_2_4.cython_function_or_method
+logger_force_disable: _cython_3_2_4.cython_function_or_method
+logger_open_file: _cython_3_2_4.cython_function_or_method
+logger_set_file: _cython_3_2_4.cython_function_or_method
+logger_set_level: _cython_3_2_4.cython_function_or_method
+logger_set_mask: _cython_3_2_4.cython_function_or_method
+operation_descriptor_get_attribute: _cython_3_2_4.cython_function_or_method
+operation_descriptor_set_attribute: _cython_3_2_4.cython_function_or_method
+permute: _cython_3_2_4.cython_function_or_method
+plan_get_attribute: _cython_3_2_4.cython_function_or_method
+plan_preference_get_attribute: _cython_3_2_4.cython_function_or_method
+plan_preference_set_attribute: _cython_3_2_4.cython_function_or_method
+read_kernel_cache_from_file: _cython_3_2_4.cython_function_or_method
+reduce: _cython_3_2_4.cython_function_or_method
+write_kernel_cache_to_file: _cython_3_2_4.cython_function_or_method
 
 class Algo(enum.IntEnum):
     """
@@ -125,6 +125,7 @@ class ComputeDesc:
     COMPUTE_3XTF32: ClassVar[method] = ...
     COMPUTE_4X16F: ClassVar[method] = ...
     COMPUTE_64F: ClassVar[method] = ...
+    COMPUTE_64F_FIXEDPOINT_EMULATED: ClassVar[method] = ...
     COMPUTE_8XINT8: ClassVar[method] = ...
     COMPUTE_9X16BF: ClassVar[method] = ...
     COMPUTE_TF32: ClassVar[method] = ...
@@ -153,6 +154,7 @@ class OperationDescriptorAttribute(enum.IntEnum):
     See `cutensorOperationDescriptorAttribute_t`.
     """
     __new__: ClassVar[Callable] = ...
+    BLOCKSPARSE_REPRODUCIBLE: ClassVar[OperationDescriptorAttribute] = ...
     FLOPS: ClassVar[OperationDescriptorAttribute] = ...
     MOVED_BYTES: ClassVar[OperationDescriptorAttribute] = ...
     PADDING_LEFT: ClassVar[OperationDescriptorAttribute] = ...

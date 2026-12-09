@@ -1,0 +1,23 @@
+---
+fixes:
+  - |
+    PyTorch lazy conjugation (e.g., ``x.conj()``) is now handled identically for every
+    memory and execution space. Previously, depending on the memory space and on in-place
+    use, the flag was silently ignored (leading to wrong results), honored, or rejected.
+    It is now honored where the underlying library can apply it: operands ``a`` and ``b``
+    of the ``Matmul`` classes and the multiplicand operands of tensor contractions.
+    Everywhere else (FFT, distributed FFT, ``Redistribute``, the ``DirectSolver``
+    classes, ``Matmul`` operand ``c``, and contraction addend and ``out``), including the
+    function forms, a lazily conjugated operand raises :class:`ValueError`; call
+    ``resolve_conj()`` first. Other lazy flags (e.g., the negative bit set by
+    ``x.conj().imag``) are never respected and must be resolved by the caller. See
+    ``examples/tensor/contraction/example08_torch_lazy_conjugation.py`` for an example.
+  - |
+    ``reset_operands`` of :class:`nvmath.linalg.Matmul`,
+    :class:`nvmath.linalg.advanced.Matmul`, :class:`nvmath.sparse.Matmul` and
+    :class:`nvmath.distributed.linalg.advanced.Matmul` no longer raises a spurious
+    "different conjugate flag" error when the operands are copied to the execution space.
+doc:
+  - |
+    Added a "PyTorch Lazy Flags" section to the Host APIs overview, and a note in the
+    docstring of each affected stateful class on which lazy flags it supports.

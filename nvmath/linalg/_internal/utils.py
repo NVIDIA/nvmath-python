@@ -7,16 +7,15 @@ Utilities.
 """
 
 __all__ = [
-    "axis_order_in_memory",
-    "calculate_strides",
+    "compute_axis_order",
+    "compute_strides",
     "check_batch_tileable",
     "get_handle",
     "pointer_aligned_to",
 ]
 
-import typing
-
 from nvmath._internal import threadsafe
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 from nvmath.bindings import cublas
 from nvmath.bindings import cublasLt as cublaslt
 from nvmath.internal import utils
@@ -80,36 +79,6 @@ def pointer_aligned_to(address):
     Return the number of bytes the address is aligned to.
     """
     return address & ~(address - 1)
-
-
-def axis_order_in_memory(strides):
-    """
-    Compute the order in which the axes appear in memory.
-    """
-    if len(strides) == 0:
-        return ()
-
-    _, axis_order = zip(*sorted(zip(strides, range(len(strides)), strict=True)), strict=True)
-
-    return axis_order
-
-
-def calculate_strides(shape: typing.Sequence[int], axis_order: typing.Sequence[int], min_stride: int = 1):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    assert len(axis_order) == len(shape), f"axis_order length ({len(axis_order)}) must equal shape length ({len(shape)})"
-    assert len(set(axis_order)) == len(axis_order), f"axis_order must not contain duplicates: {axis_order}"
-    assert set(axis_order) == set(range(len(shape))), f"axis_order must be permutation of range({len(shape)}): {axis_order}"
-
-    strides: list[None | int] = [None] * len(shape)
-
-    stride = min_stride
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return strides
 
 
 def check_batch_tileable(batch_shape, batch_strides):

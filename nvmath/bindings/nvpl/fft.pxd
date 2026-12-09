@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 25.5, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated with version 25.5. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport intptr_t
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from libc.stdint cimport intptr_t
 
@@ -13,7 +21,8 @@ from .cyfft cimport *
 # Types
 ###############################################################################
 
-
+ctypedef fftw_plan FftwPlan
+ctypedef fftwf_plan FftwfPlan
 
 
 cdef class Plan:

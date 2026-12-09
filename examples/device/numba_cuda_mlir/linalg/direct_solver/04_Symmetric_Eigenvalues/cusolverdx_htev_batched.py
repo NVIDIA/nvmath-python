@@ -21,7 +21,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import random as random_arr  # type: ignore[misc, import-not-found]
 from common import verify_relative_error  # type: ignore[misc, import-not-found]
-from common_numba import load_to_shared_strided, store_from_shared_strided  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import load_to_shared_strided, store_from_shared_strided  # type: ignore[misc, import-not-found]
 
 warnings.filterwarnings("ignore", module="numba")
 

@@ -7,12 +7,15 @@ SPHINXOPTS    ?= -j auto -W
 SPHINXBUILD   ?= sphinx-build
 SOURCEDIR     = sphinx
 BUILDDIR      ?= _build/html
+# Keep the Sphinx build cache out of BUILDDIR so that it is not packaged with the docs.
+DOCTREEDIR    ?= _build/doctrees
 
 help:
-	@$(SPHINXBUILD) -b help "$(SOURCEDIR)" "$(BUILDDIR)/${SPHINX_NVMATH_PYTHON_VER}" $(SPHINXOPTS) $(O)
+	@$(SPHINXBUILD) -b help -d "$(DOCTREEDIR)" "$(SOURCEDIR)" "$(BUILDDIR)/${SPHINX_NVMATH_PYTHON_VER}" $(SPHINXOPTS) $(O)
 
 clean:
 	rm -rf $(BUILDDIR)
+	rm -rf $(DOCTREEDIR)
 	rm -rf ${SOURCEDIR}/_xml/
 	rm -rf ${SOURCEDIR}/bindings/generated/
 	rm -rf ${SOURCEDIR}/host-apis/**/generated
@@ -23,7 +26,7 @@ clean:
 html: Makefile
 	@echo BUILDDIR=${BUILDDIR}
 	mkdir -p ${BUILDDIR}/latest
-	$(SPHINXBUILD) -b $@ "$(SOURCEDIR)" "$(BUILDDIR)/${SPHINX_NVMATH_PYTHON_VER}" $(SPHINXOPTS) $(O)
+	$(SPHINXBUILD) -b $@ -d "$(DOCTREEDIR)" "$(SOURCEDIR)" "$(BUILDDIR)/${SPHINX_NVMATH_PYTHON_VER}" $(SPHINXOPTS) $(O)
 	cp ${SOURCEDIR}/_templates/main.html $(BUILDDIR)/index.html
 	cd $(BUILDDIR) && cp -a ${SPHINX_NVMATH_PYTHON_VER}/* latest/
 	cp $(BUILDDIR)/latest/objects.inv $(BUILDDIR)

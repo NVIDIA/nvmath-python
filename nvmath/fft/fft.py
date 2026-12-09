@@ -2,20 +2,31 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-__all__ = ["FFT", "fft", "ifft", "rfft", "irfft", "UnsupportedLayoutError", "estimate_workspace_size"]
+__all__ = ["FFT", "FFTKey", "fft", "ifft", "rfft", "irfft", "UnsupportedLayoutError", "estimate_workspace_size"]
 
+import contextlib
 import enum
 import functools
 import logging
 import math
-import operator
-from collections.abc import Sequence
-from dataclasses import astuple as data_cls_astuple
-from dataclasses import dataclass, replace
-from typing import Any, Literal
+from collections.abc import Hashable, Sequence
+from dataclasses import replace
+from typing import Any, Literal, Protocol
+
+import numpy as np
 
 from nvmath.bindings import cufft  # type: ignore
 
+from . import _fft_impl  # type: ignore
+from ._common import (
+    _RESULT_LAYOUT_IGNORED,
+    NULL_PLAN_TRAITS_LOGGER,
+    PlanTraits,
+    UnsupportedLayoutError,
+    _get_fft_result_and_compute_types,
+    complex_to_real_equivalent,  # noqa: F401
+    real_to_complex_equivalent,  # noqa: F401
+)
 from ._configuration import DeviceCallable, ExecutionCPU, ExecutionCUDA, FFTDirection, FFTOptions
 
 try:
@@ -23,12 +34,16 @@ try:
 except ImportError:
     fftw = None  # type: ignore
 from nvmath import memory
-from nvmath._internal.layout import is_contiguous_in_memory, is_contiguous_layout, is_overlapping_layout
+from nvmath._internal.cuda_scopes import ThreadLocalCudaScopes
+from nvmath._internal.stream.resolution import create_stream_resolver_for_stateful_api
+from nvmath._internal.utils import check_no_lazy_conjugation
 from nvmath._internal.workspace import Workspace
 from nvmath.bindings._internal import utils as _bindings_utils  # type: ignore
 from nvmath.fft._exec_utils import _check_init_cufft, _check_init_fftw, _get_num_threads_default
 from nvmath.internal import tensor_wrapper, utils
+from nvmath.internal._layout import StridedLayout, validate_axes
 from nvmath.internal.package_wrapper import AnyStream, StreamHolder
+from nvmath.internal.tensor_ifc import _numpy_dtype_name
 from nvmath.internal.typemaps import (
     DATA_TYPE_TO_NAME,
     FFTW_SUPPORTED_COMPLEX,
@@ -40,55 +55,38 @@ from nvmath.internal.typemaps import (
     cudaDataType,
 )
 
+# Reusable and reentrant, so one instance serves every call.
+_NULL_CONTEXT = contextlib.nullcontext()
+_NULL_LAUNCH_CONTEXT = contextlib.nullcontext((None, None))
 
-class UnsupportedLayoutError(Exception):
+
+class FFTKey(Hashable, Protocol):
     """
-    Error type for layouts not supported by the library.
+    A protocol for FFT key type annotations.
 
-    Args:
-        message: The error message.
+    FFT key APIs use this protocol to keep their type annotations independent of
+    the key's internal representation. Hashability allows applications to use keys
+    to look up cached FFT objects and reuse their plans. The same keys identify
+    FFT problem specifications for workspace estimation with
+    :func:`estimate_workspace_size`.
 
-        permutation: The permutation needed to convert the input layout to a supported
-            layout to the FFT operation. The same permutation needs to be applied to the
-            result to obtain the axis sequence corresponding to the non-permuted input.
+    Keys compare the problem specification by value, except a custom workspace allocator
+    (``FFTOptions.allocator``), which compares by identity: pass the same allocator
+    object to get equal keys.
 
-        axes: The dimensions along which the FFT is performed corresponding to the permuted
-            operand layout.
+    .. seealso::
+        :meth:`FFT.create_key`, :meth:`FFT.create_key_from_metadata`,
+        :meth:`FFT.get_key`, :func:`estimate_workspace_size`.
+
+        See the `plan caching example
+        <https://github.com/NVIDIA/nvmath-python/tree/main/examples/fft/example14_caching.py>`_
+        and its `cache implementation
+        <https://github.com/NVIDIA/nvmath-python/tree/main/examples/fft/caching.py>`_.
+
+    .. versionadded:: 1.1.0
     """
 
-    def __init__(self, message, permutation, axes):
-        self.message = message
-        self.permutation = permutation
-        self.axes = axes
-
-    def __str__(self):
-        return self.message
-
-
-@dataclass
-class TensorLayout:
-    """An internal data class for capturing the tensor layout."""
-
-    shape: Sequence[int]
-    strides: Sequence[int]
-
-
-@dataclass
-class PlanTraits:
-    """An internal data class for capturing FFT plan traits."""
-
-    result_shape: Sequence[int]
-    result_strides: Sequence[int]
-    optimized_result_layout: bool
-    ordered_axes: Sequence[int]
-    ordered_fft_in_shape: Sequence[int]
-    ordered_fft_in_embedding_shape: Sequence[int]
-    ordered_fft_out_shape: Sequence[int]
-    fft_batch_size: int
-    istride: int
-    idistance: int
-    ostride: int
-    odistance: int
+    pass
 
 
 class CBLoadType(enum.IntEnum):
@@ -111,9 +109,8 @@ SHARED_FFT_DOCUMENTATION = utils.COMMON_SHARED_DOC_MAP.copy()
 SHARED_FFT_DOCUMENTATION.update(
     {
         "axes": """\
-The dimensions along which the FFT is performed. ``axes[-1]`` is the 'last transformed' axis for rffts. Currently, it is
-required that the axes are contiguous and include the first or the last dimension. Only up to 3D FFTs are
-supported.""".replace("\n", " "),
+The dimensions along which the FFT is performed. ``axes[-1]`` is the 'last transformed' axis for rffts.
+Only up to 3D FFTs are supported.""".replace("\n", " "),
         #
         "options": """\
 Specify options for the FFT as a :class:`FFTOptions` object. Alternatively, a `dict` containing the parameters for the
@@ -142,7 +139,7 @@ Specify whether forward or inverse FFT is performed (:class:`FFTDirection` objec
 'inverse'], "or as an int from [-1, 1] denoting forward and inverse directions respectively).""".replace("\n", " "),
         #
         "fft_key": """\
-A tuple as the key to represent the input FFT problem.""".replace("\n", " "),
+FFTKey: A key satisfying the :class:`~nvmath.fft.FFTKey` protocol.""".replace("\n", " "),
         #
         "function_signature": """\
 operand,
@@ -151,62 +148,12 @@ operand,
 axes: Sequence[int] | None = None,
 options: FFTOptions | dict[str, Any] | None = None,
 execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
-prolog: DeviceCallable | None = None,
-epilog: DeviceCallable | None = None,
+prolog: DeviceCallable | dict[str, Any] | None = None,
+epilog: DeviceCallable | dict[str, Any] | None = None,
 stream: AnyStream | None = None
 """.replace("\n", " "),
     }
 )
-
-
-def complex_to_real_equivalent(name):
-    assert "complex" in name, f"Internal Error ({name=})"
-    m = name.split("complex")
-    assert len(m) in (1, 2)
-    size = int(m[-1]) // 2
-    if len(m) == 1:
-        return f"float{size}"
-    else:
-        return f"{m[0]}float{size}"
-
-
-def real_to_complex_equivalent(name):
-    assert "float" in name, f"Internal Error ({name=})"
-    m = name.split("float")
-    assert len(m) in (1, 2)
-    size = int(m[-1])
-    if len(m) == 1:
-        return f"complex{size * 2}"
-    else:
-        return f"{m[0]}complex{size * 2}"
-
-
-def _get_default_fft_abstract_type(dtype, fft_type):
-    if fft_type is not None:
-        return fft_type
-
-    f, c = "float", "complex"
-    if dtype[: len(f)] == f:
-        fft_type = "R2C"
-    elif dtype[: len(c)] == c:
-        fft_type = "C2C"
-    else:
-        raise ValueError(f"Unsupported dtype '{dtype}' for FFT.")
-    return fft_type
-
-
-def _get_fft_result_and_compute_types(dtype, fft_abstract_type):
-    """
-    Return result and compute data type given the input data type and the FFT type.
-    """
-    if fft_abstract_type == "C2C":
-        return dtype, dtype
-    elif fft_abstract_type == "C2R":
-        return complex_to_real_equivalent(dtype), dtype
-    elif fft_abstract_type == "R2C":
-        return real_to_complex_equivalent(dtype), dtype
-    else:
-        raise ValueError(f"Unsupported FFT Type: '{fft_abstract_type}'")
 
 
 def _get_fft_default_direction(fft_abstract_type):
@@ -220,45 +167,6 @@ def _get_fft_default_direction(fft_abstract_type):
         return FFTDirection.INVERSE
     else:
         raise ValueError(f"Unsupported FFT Type: '{fft_abstract_type}'")
-
-
-def _get_size(shape):
-    return functools.reduce(operator.mul, shape, 1)
-
-
-def _get_last_axis_id_and_size(
-    axes: Sequence[int],
-    operand_shape: Sequence[int],
-    fft_abstract_type: Literal["C2C", "C2R", "R2C"],
-    last_axis_parity: Literal["even", "odd"],
-) -> tuple[int, int]:
-    """
-    Args:
-        axes: The user-specified or default FFT axes.
-
-        operand_shape: The input operand shape.
-
-        fft_abstract_type: The "abstract" type of the FFT ('C2C', 'C2R', 'R2C').
-
-        last_axis_parity: For 'C2R' FFTs, specify whether the last axis size is even or odd.
-
-    Returns the last axis ID and the corresponding axis size required for the result.
-    """
-    last_axis_id = axes[-1]
-
-    if fft_abstract_type == "C2C":
-        return last_axis_id, operand_shape[last_axis_id]
-
-    if fft_abstract_type == "C2R":
-        if last_axis_parity == "even":
-            return last_axis_id, 2 * (operand_shape[last_axis_id] - 1)
-        elif last_axis_parity == "odd":
-            return last_axis_id, 2 * operand_shape[last_axis_id] - 1
-        else:
-            raise AssertionError("Unreachable.")
-
-    if fft_abstract_type == "R2C":
-        return last_axis_id, operand_shape[last_axis_id] // 2 + 1
 
 
 def _has_only_small_factors(extent):
@@ -332,439 +240,46 @@ def _is_lto_supported_shape(
     return real_len < cap
 
 
-def check_inplace_overlapping_layout(shape: Sequence[int], strides: Sequence[int]):
-    if is_overlapping_layout(shape, strides):
+def check_inplace_overlapping_layout(layout: StridedLayout):
+    if not layout.is_unique:
         raise ValueError(
             f"In-place transform is not supported because the tensor with shape "
-            f"{shape} and strides {strides} overlaps in memory."
+            f"{layout.shape} and strides {layout.strides} overlaps in memory."
         )
 
 
-def check_embedding_possible(strides, presorted=False):
-    """
-    Check if the strides allow for calculating an embedding dimension.
-    """
-    if not presorted:
-        strides = sorted(strides)
-    # with a broadcasted view, stride can be 0
-    if any(strides[i - 1] == 0 for i in range(1, len(strides))):
-        return False
-    return all(strides[i] % strides[i - 1] == 0 for i in range(1, len(strides)))
-
-
-def check_batch_tileable(sorted_batch_shape, sorted_batch_strides):
-    """
-    Check if FFT layout is tileable across the specified batch layout.
-    """
-    return is_contiguous_layout(sorted_batch_shape, sorted_batch_strides)
-
-
-def check_contiguous_layout(axes, strides, shape):
-    if not axes:
-        return True
-    sorted_batch_strides, sorted_batch_shape = zip(*sorted((strides[a], shape[a]) for a in axes), strict=True)
-    return is_contiguous_layout(sorted_batch_shape, sorted_batch_strides)
-
-
-def calculate_embedding_shape(shape: Sequence[int], strides: Sequence[int]):
-    """
-    Calculate the embedding shape for the given shape and strides.
-    """
-    n = len(strides)
-    # The shape is used to resolve cases like (1, 2, 1) : (2, 1, 1) in CuTe notation.
-    ordered_strides, _, order = zip(*sorted(zip(strides, shape, range(n), strict=True)), strict=True)
-
-    ordered_shape = [ordered_strides[i] // ordered_strides[i - 1] for i in range(1, len(ordered_strides))] + [shape[order[-1]]]
-
-    embedding_shape = [0] * n
-    for o in range(n):
-        embedding_shape[order[o]] = ordered_shape[o]
-
-    return embedding_shape, order
-
-
-def axis_order_in_memory(shape, strides):
-    """
-    Compute the order in which the axes appear in memory.
-    """
-    # The shape is used to resolve cases like (1, 2, 1) : (2, 1, 1) in CuTe notation.
-    _, _, axis_order = zip(*sorted(zip(strides, shape, range(len(strides)), strict=True)), strict=True)
-
-    return axis_order
-
-
-def calculate_strides(shape, axis_order):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    strides = [None] * len(shape)
-
-    stride = 1
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return strides
-
-
-def unsupported_layout_exception(operand_dim, axes, message, logger):
-    logger.error(message)
-
-    permutation = tuple(a for a in range(operand_dim) if a not in axes) + tuple(axes)
-    fft_dim = len(axes)
-    axes = tuple(range(operand_dim - fft_dim, operand_dim))
-
-    message = (
-        f"To convert to a supported layout, create a transposed view using transpose{permutation} and copy the "
-        f"view into a new tensor, using view.copy() for instance, and use axes={axes}."
-    )
-    logger.error(message)
-
-    raise UnsupportedLayoutError(message, permutation, axes)
-
-
-def get_null_logger(name):
-    logger = logging.getLogger(name)
-    logger.addHandler(logging.NullHandler())
-    logger.propagate = False
-
-    return logger
-
-
-def get_fft_plan_traits(
-    operand_shape: Sequence[int],
-    operand_strides: Sequence[int],
-    operand_dtype,
-    axes: Sequence[int],
-    execution: ExecutionCUDA | ExecutionCPU,
-    *,
-    fft_abstract_type: Literal["C2C", "C2R", "R2C"] = "C2C",
-    last_axis_parity: Literal["even", "odd"] = "even",
-    result_layout: Literal["optimized", "natural"] = "optimized",
-    logger: logging.Logger | None = None,
-) -> PlanTraits:
-    """
-    Extract the FFT shape from the operand shape, compute the ordered axes so that the data
-    is C-contiguous in memory, and compute the result shape and strides.
-
-    Args:
-        operand_shape: The operand shape
-
-        operand_strides: The operand strides
-
-        axes: The axes over which the FFT is performed. For R2C and C2R transforms, the size
-            of the last axis in `axes` will change.
-
-        execution: The execution options, an instance of either ExecutionCUDA or
-            ExecutionCPU class.
-
-        fft_abstract_type: The "abstract" type of the FFT ('C2C', 'C2R', 'R2C').
-
-        last_axis_parity: For 'C2R' FFTs, specify whether the last axis size is even or odd.
-
-    The data needed for creating a cuFFT plan is returned in the following order:
-    (result_shape, result_strides), ordered_axes, ordered_fft_in_shape,
-    ordered_fft_out_shape, (istride, idistance), (ostride, odistance)
-    """
-    logger = logger if logger is not None else get_null_logger("get_fft_plan_traits_null")
-
-    if len(axes) > 3:
-        raise ValueError(
-            "Only up to 3D FFTs are currently supported. You can use the 'axes' option to specify up to three axes "
-            f"along which to perform the FFT. The current number of dimensions is {len(axes)} corresponding to the "
-            f"axes {axes}."
-        )
-
-    # Check for duplicate axis IDs.
-    if len(axes) != len(set(axes)):
-        raise ValueError(f"The specified FFT axes = {axes} contains duplicate axis IDs, which is not supported.")
-
-    operand_dim = len(operand_shape)
-    batch_axes = [axis for axis in range(operand_dim) if axis not in axes]
-
-    # Check if an embedding is possible for the provided operand layout.
-    if not check_embedding_possible(operand_strides):
-        message = (
-            f"The operand layout corresponding to shape = {operand_shape} and strides = {operand_strides} is "
-            "not currently supported because it does not have a suitable embedding dimension."
-        )
-        unsupported_layout_exception(operand_dim, axes, message, logger)
-
-    # Compute the embedding shape for the operand.
-    operand_embedding_shape, axis_order = calculate_embedding_shape(operand_shape, operand_strides)
-    logger.debug(f"The operand embedding shape = {operand_embedding_shape}.")
-
-    # The first or the last *ordered* axis must be present in the specified axes to be able
-    # to use the "advanced" layout.
-    first, last = axis_order[-1], axis_order[0]
-    if first not in axes and last not in axes:
-        raise ValueError(
-            f"The first ({first}) or the last ({last}) tensor axis in stride order {axis_order} must be present in the "
-            f"specified FFT axes {axes}."
-        )
-
-    # Compute the embedding input shape for the FFT.
-    fft_in_embedding_shape = [operand_embedding_shape[a] for a in axes]
-
-    # Compute the input shape for the FFT.
-    fft_in_shape, fft_in_strides = zip(*[(operand_shape[a], operand_strides[a]) for a in axes], strict=True)
-    if not is_contiguous_in_memory(fft_in_embedding_shape, fft_in_strides):
-        message = (
-            f"The FFT axes {axes} cannot be reordered so that the data is contiguous in memory for "
-            f"operand shape = {operand_shape} and operand strides = {operand_strides}."
-        )
-        unsupported_layout_exception(operand_dim, axes, message, logger)
-
-    # Reorder the FFT axes and input shape so that they are contiguous or separated by
-    # constant stride in memory.
-    quadruple = sorted(
-        zip(fft_in_strides, fft_in_shape, fft_in_embedding_shape, axes, strict=True), key=lambda v: v[:2], reverse=True
-    )
-
-    ordered_in_strides, ordered_fft_in_shape, ordered_fft_in_embedding_shape, ordered_axes = zip(*quadruple, strict=True)
-
-    # Check if R2C and C2R can be supported without copying.
-    if fft_abstract_type in ["R2C", "C2R"] and ordered_axes[-1] != axes[-1]:
-        message = (
-            f"The last FFT axis specified ({axes[-1]}) must have the smallest stride of all the FFT axes' "
-            f"strides {fft_in_strides} for FFT type '{fft_abstract_type}'."
-        )
-        unsupported_layout_exception(operand_dim, axes, message, logger)
-
-    # Input FFT size and batch size.
-    fft_in_size = _get_size(fft_in_shape)
-    if fft_in_size == 0:
-        raise ValueError("Invalid number of FFT data points (0) specified.")
-    fft_batch_size = _get_size(operand_shape) // fft_in_size
-
-    # Output FFT (ordered) shape and size.
-    last_axis_id, last_axis_size = _get_last_axis_id_and_size(axes, operand_shape, fft_abstract_type, last_axis_parity)
-    if last_axis_size == 0:
-        raise ValueError(
-            f"The size of the last FFT axis in the result for FFT type '{fft_abstract_type}' is 0 for operand shape = "
-            f"{operand_shape} and axes = {axes}. To fix this, provide 'last_axis_parity' = 'odd' to the FFT options."
-        )
-    ordered_fft_out_shape = list(ordered_fft_in_shape)
-    index = ordered_axes.index(last_axis_id)
-    ordered_fft_out_shape[index] = last_axis_size
-    fft_out_size = _get_size(ordered_fft_out_shape)
-
-    # Check that batch dimensions are tileable, as required by the "advanced" layout.
-    sorted_batch_shape: Sequence[int] = []
-    sorted_batch_strides: Sequence[int] = []
-    if batch_axes:
-        sorted_batch_strides, sorted_batch_shape = zip(
-            *sorted((operand_strides[a], operand_shape[a]) for a in batch_axes), strict=True
-        )
-        if not check_embedding_possible(sorted_batch_strides, presorted=True):
-            raise ValueError(
-                f"The operand layout corresponding to shape = {operand_shape} and strides = {operand_strides} "
-                f"together with the specified axes = {axes} is currently not supported because it is not tileable."
-            )
-        logger.debug(f"The sorted batch shape is {sorted_batch_shape}.")
-        logger.debug(f"The sorted batch strides are {sorted_batch_strides}.")
-    if not check_batch_tileable(sorted_batch_shape, sorted_batch_strides):
-        message = (
-            f"The operand layout corresponding to shape = {operand_shape} and strides = {operand_strides} "
-            f"together with the specified axes = {axes} is currently not supported because it is not tileable."
-        )
-        unsupported_layout_exception(operand_dim, axes, message, logger)
-    logger.debug(
-        f"The operand layout corresponding to shape = {operand_shape} and strides = {operand_strides} together with "
-        f"the specified axes = {axes} IS tileable."
-    )
-
-    # The result tensor has updated shape for R2C and C2R transforms.
-    result_shape = list(operand_shape)
-    result_shape[last_axis_id] = last_axis_size
-
-    # The result tensor layout is either natural or chosen for optimal cuFFT performance,
-    # based on the operand layout and user-provided option.
-
-    # We can keep the input's layout (i.e. operand's extents order of increasing strides)
-    # without performance hit, if the samples do not interleave.
-    # Otherwise, we try to keep it only when explicitly asked (result_layout=natural)
-    is_sample_interleaved = bool(sorted_batch_strides and sorted_batch_strides[0] <= ordered_in_strides[0])
-    logger.debug(f"Are the samples interleaved? {is_sample_interleaved}.")
-
-    use_optimized_result_layout = is_sample_interleaved and result_layout != "natural"
-    if not use_optimized_result_layout:  # Natural (== operand) layout.
-        axis_order = axis_order_in_memory(operand_shape, operand_strides)
-        result_strides = calculate_strides(result_shape, axis_order)
-        # If the resulting output operand is not tilable, keeping the original layout is not
-        # possible. If `not is_sample_interleaved` the batch must be tilable, because the
-        # min batch stride is bigger than max fft stride
-        if is_sample_interleaved:
-            if not check_contiguous_layout(batch_axes, result_strides, result_shape):
-                message = (
-                    f"The operand layout corresponding to shape = {operand_shape} and strides = {operand_strides} "
-                    f"together with the specified axes = {axes} is currently not supported with "
-                    "result_layout='natural', because the output batch would not be tileable."
-                )
-                unsupported_layout_exception(operand_dim, axes, message, logger)
-            if not check_contiguous_layout(axes, result_strides, result_shape):
-                message = (
-                    f"The operand layout corresponding to shape = {operand_shape} and strides = {operand_strides} "
-                    f"together with the specified axes = {axes} is currently not supported with "
-                    "result_layout='natural', because the output sample would be non-contiguous."
-                )
-                unsupported_layout_exception(operand_dim, axes, message, logger)
-    else:  # Optimized layout.
-        axis_order = tuple(
-            list(reversed(ordered_axes)) + sorted((a for a in batch_axes), key=lambda v: (operand_strides[v], operand_shape[v]))
-        )
-        result_strides = calculate_strides(result_shape, axis_order)
-    logger.debug(f"The result layout is '{result_layout}' with the result_strides {result_strides}.")
-
-    # Compute the operand linear stride and distance needed for the cuFFT plan.
-    last_ordered_in_stride = ordered_in_strides[-1]
-    min_in_stride = min(operand_strides)
-
-    if last_ordered_in_stride == min_in_stride:
-        istride, idistance = (
-            min_in_stride,
-            _get_size(ordered_fft_in_embedding_shape) if not sorted_batch_strides else sorted_batch_strides[0],
-        )
-    else:
-        istride, idistance = (
-            last_ordered_in_stride,
-            min_in_stride if not sorted_batch_strides else sorted_batch_strides[0],
-        )
-
-    # Compute the result linear stride and distance needed for the cuFFT plan.
-    ostride = result_strides[ordered_axes[-1]]  #  minimal output fft stride
-    odistance = fft_out_size if not batch_axes else min(result_strides[axis] for axis in batch_axes)
-
-    if execution.name == "cpu":
-        if fft_out_size == 1:
-            istride = ostride = 1
-    else:
-        assert execution.name == "cuda"
-        if operand_dtype in ("float16", "complex32"):
-            if fft_abstract_type == "R2C" and istride != 1:
-                raise ValueError(
-                    f"The {fft_abstract_type} FFT of half-precision tensor ({operand_dtype}) "
-                    f"is currently not supported for strided inputs "
-                    f"(got input stride {istride})."
-                )
-            if fft_abstract_type == "C2R" and ostride != 1:
-                raise ValueError(
-                    f"The {fft_abstract_type} FFT of half-precision tensor ({operand_dtype}) "
-                    f"is currently not supported for strided outputs "
-                    f"(got output stride {ostride})."
-                )
-            if fft_out_size == 1:
-                if cufft.get_version() < 10702:  # 10702 is shipped with CTK 11.7
-                    raise ValueError(
-                        f"The FFT of sample size 1 and half-precision type ({operand_dtype}) "
-                        f"of size 1 is not supported by the installed cuFFT version. "
-                    )
-                # There is a bug that leads to invalid memory access (CTK 12.1) for
-                # one-element, strided C2C complex32 tensors (either in the input or output)
-                # or results in CUFFT_INVALID_SIZE (CTK 12.3). This workaround relies on the
-                # fact that the [i|o]stride effectively does not matter in a one-element
-                # sample.
-                elif fft_abstract_type == "C2C":
-                    istride = ostride = 1
-
-        # There's a bug in cuFFT in CTKs prior to 11.4U2
-        if len(axes) == 3 and fft_batch_size > 1 and cufft.get_version() < 10502:
-            raise ValueError(
-                "The 3D batched FFT is not supported by the installed cuFFT version. "
-                "Please update your CUDA Toolkit (to 11.4.2 or newer)"
-            )
-
-    plan_traits = PlanTraits(
-        result_shape=tuple(result_shape),
-        result_strides=tuple(result_strides),
-        optimized_result_layout=use_optimized_result_layout,
-        ordered_axes=tuple(ordered_axes),
-        ordered_fft_in_shape=tuple(ordered_fft_in_shape),
-        ordered_fft_in_embedding_shape=tuple(ordered_fft_in_embedding_shape),
-        ordered_fft_out_shape=tuple(ordered_fft_out_shape),
-        fft_batch_size=fft_batch_size,
-        istride=istride,
-        idistance=idistance,
-        ostride=ostride,
-        odistance=odistance,
-    )
-    return plan_traits
-
-
-def _allocate_operand_or_identity(
+def _allocate_copy(
     user_operand: utils.TensorHolder,
-    stream_holder,
-    execution_space,
-    memory_space,
+    strides: Sequence[int],
     device_id: int | Literal["cpu"],
-    fft_abstract_type,
-    logger,
-):
-    """
-    Allocate the internal operand for the given execution/memory space, or
-    return the user operand as-is (identity) when
-    no internal buffer/mirror is needed.
-
-    Used during construction and after release_operand() when the internal
-    buffer needs to be created from scratch.
-    """
-    if execution_space == memory_space:
-        if fft_abstract_type != "C2R":
-            return user_operand, None
-        else:
-            # For C2R, we need to take a copy to avoid input being overwritten
-            logger.info("For C2R FFT with input operand on GPU, the input is copied to avoid being overwritten by cuFFT.")
-            internal_operand = utils.create_empty_tensor(
-                user_operand.__class__,
-                user_operand.shape,
-                user_operand.dtype,
-                device_id,
-                stream_holder,
-                verify_strides=True,
-                strides=user_operand.strides,
-            )
-            internal_operand.copy_(user_operand, stream_holder=stream_holder)
-            # We don't need to keep the operand backup, because C2R precludes `inplace=True`
-            return internal_operand, None
-    else:
-        # Copy the `operand` to memory that matches the exec space
-        # and keep the original `operand` to handle `options.inplace=True`
-        if execution_space == "cuda":
-            assert isinstance(device_id, int)
-            to_device: int | Literal["cpu"] = device_id
-        else:
-            assert execution_space == "cpu"
-            to_device = "cpu"
-        exec_space_copy = user_operand.to(to_device, stream_holder)
-        return exec_space_copy, user_operand
-
-
-def _copy_operand_or_identity(
-    internal_operand: utils.TensorHolder,
-    new_operand: utils.TensorHolder,
     stream_holder,
-    execution_space,
-    memory_space,
-    fft_abstract_type,
-    logger,
-):
+) -> utils.TensorHolder:
     """
-    Copy new operand data into an existing internal buffer, or return the
-    new operand as-is (identity) when no internal buffer is needed.
+    Allocate the internal copy that the FFT runs on, on ``device_id`` and with the given
+    dense strides (see ``_fft_impl.create_key_and_copy_strides``), and copy the operand
+    into it. The FFT runs on a copy when the operand is in the other memory space, and for
+    C2R, because cuFFT and NVPL overwrite the C2R input. The caller makes the device
+    current.
 
-    Used by reset_operand() when the operand has NOT been released, so the
-    internal buffer is still valid and can be reused via in-place copy.
+    A copy within the operand's memory space uses ``_dense_copy_assuming_contexts_set``,
+    which only the holders of user operands (NumPy, CuPy, Torch) implement: it must not
+    be called with an internal holder (``HostTensor``, ``CudaTensor``) in its own space.
     """
-    if execution_space == memory_space:
-        if fft_abstract_type != "C2R":
-            return new_operand, None
-        else:
-            logger.info("For C2R FFT with input operand on GPU, the input is copied to avoid being overwritten by cuFFT.")
-            internal_operand.copy_(new_operand, stream_holder=stream_holder)
-            return internal_operand, None
-    else:
-        internal_operand.copy_(new_operand, stream_holder=stream_holder)
-        return internal_operand, new_operand
+    if device_id == user_operand.device_id and tuple(strides) == tuple(user_operand.strides):
+        if stream_holder is None:
+            return user_operand._dense_copy_assuming_contexts_set()
+        with stream_holder.ctx:
+            return user_operand._dense_copy_assuming_contexts_set()
+    tensor_class = user_operand.host_tensor_class if device_id == "cpu" else user_operand.device_tensor_class
+    internal_operand = tensor_class.empty(
+        user_operand.shape,
+        dtype=user_operand.dtype,
+        device_id=device_id,
+        strides=strides,
+        stream_holder=stream_holder,
+    )
+    internal_operand.copy_(user_operand, stream_holder=stream_holder)
+    return internal_operand
 
 
 def create_xt_plan_args(*, plan_traits=None, fft_abstract_type=None, operand_data_type=None, inplace=None):
@@ -910,91 +425,19 @@ def setup_options_and_execution(
     return options, execution
 
 
-def _compute_fft_plan_args_and_traits(
-    shape: Sequence[int],
-    strides: Sequence[int],
-    dtype: str,
-    *,
-    axes: Sequence[int] | None = None,
-    options: FFTOptions,
-    execution: ExecutionCPU | ExecutionCUDA,
-    inplace: bool | None = None,
-    memory_space: Literal["cpu", "cuda"] | None = None,
-) -> tuple[tuple, PlanTraits]:
-    """
-    (private method) Compute plan_args and plan_traits from operand metadata.
-
-    Args:
-        shape: The operand shape (in number of elements per dimension).
-        strides: The operand strides (in number of elements per dimension).
-        dtype: The operand data type name (e.g. ``"complex64"``).
-        axes: The axes along which to perform the FFT.
-        options: Normalized FFTOptions object.
-        execution: ExecutionCPU or ExecutionCUDA object.
-        inplace: Whether the operation is in-place. If None, computed from
-            options.inplace with cross-device override (which requires
-            ``memory_space``).
-        memory_space: Where the operand resides ("cpu" or "cuda"). Only consulted
-            when ``inplace`` is None, to apply the cross-device override.
-
-    Returns:
-        tuple: (plan_args, plan_traits) containing the plan arguments and traits.
-    """
-    fft_abstract_type = _get_default_fft_abstract_type(dtype, options.fft_type)
-    if axes is None:
-        axes = range(len(shape))
-    else:
-        operand_dim = len(shape)
-        # Mirror FFT.__init__: enforce bounds and support negative indices.
-        if any(axis >= operand_dim or axis < -operand_dim for axis in axes):
-            raise ValueError(f"The specified FFT axes {tuple(axes)} are out of bounds for a {operand_dim}-D tensor.")
-        axes = tuple(axis % operand_dim for axis in axes)
-
-    # Determine plan traits.
-    plan_traits = get_fft_plan_traits(
-        shape,
-        strides,
-        dtype,
-        axes,
-        execution,
-        fft_abstract_type=fft_abstract_type,
-        last_axis_parity=options.last_axis_parity,
-        result_layout=options.result_layout,
-        logger=None,
-    )
-
-    # If inplace is not explicitly provided, use options.inplace.
-    # For cross-device, inplace is always True (the operand needs to be copied once anyway).
-    if inplace is None:
-        assert memory_space is not None, "Internal error: memory_space is required when inplace is None."
-        execution_space = execution.name
-        assert execution.name in ("cpu", "cuda")
-        inplace = memory_space != execution_space or options.inplace
-
-    if inplace:
-        check_inplace_overlapping_layout(shape, strides)
-
-    # Get the arguments to xt_make_plan_many.
-    plan_args = create_xt_plan_args(
-        plan_traits=plan_traits,
-        fft_abstract_type=fft_abstract_type,
-        operand_data_type=dtype,
-        inplace=inplace,
-    )
-
-    return plan_args, plan_traits
-
-
 @utils.docstring_decorator(SHARED_FFT_DOCUMENTATION, skip_missing=True)
 def create_fft_key(
     plan_args: tuple,
-    execution: ExecutionCPU | ExecutionCUDA,
+    execution_key: tuple,
+    operand_spec: tuple,
+    operation_spec: tuple,
     *,
-    prolog: DeviceCallable | None = None,
-    epilog: DeviceCallable | None = None,
-) -> tuple[tuple, tuple | None, tuple]:
+    prolog: DeviceCallable | dict[str, Any] | None = None,
+    epilog: DeviceCallable | dict[str, Any] | None = None,
+) -> tuple[tuple, tuple | None, tuple, tuple, tuple]:
     """
-    Create an FFT key from plan_args and execution options.
+    Create an FFT key from plan_args, where the FFT runs, the operand spec, and the
+    operation spec.
 
     This key is not designed to be serialized and used on a different machine. It is meant
     for runtime use only.
@@ -1005,7 +448,18 @@ def create_fft_key(
     Args:
         plan_args: The plan arguments from create_xt_plan_args.
 
-        execution: {execution}
+        execution_key: Where the FFT runs, as ``("cuda", device_id)`` or
+            ``("cpu", num_threads)`` (see ``_fft_impl._resolve_execution_key``).
+
+        operand_spec: ``(package, operand_device_id)``: the operand's package and where it
+            lives (``"cpu"`` or the GPU index).
+
+        operation_spec: ``(inplace, blocking, allocator_identity, result_layout)``:
+            whether the operation overwrites its input, whether execution blocks (the
+            effective value, after ``"auto"`` is resolved), ``None`` or a token for the
+            custom workspace allocator (see ``_fft_impl._allocator_identity``), and the
+            result-layout policy, or ``None`` when it doesn't apply (see
+            ``_fft_impl._result_layout_key``).
 
         prolog: {prolog}
 
@@ -1017,26 +471,24 @@ def create_fft_key(
 
 
     Returns:
-        tuple: (plan_args, callable_data, execution_tuple) representing the FFT key.
+        tuple: (plan_args, callable_data, execution_key, operand_spec, operation_spec)
+        representing the FFT key.
     """
     # Prolog and epilog, if used.
-    if prolog is not None or epilog is not None:
-        prolog = utils.check_or_create_options(DeviceCallable, prolog, "prolog", keep_none=True)
-        epilog = utils.check_or_create_options(DeviceCallable, epilog, "epilog", keep_none=True)
-
-        def get_data(device_callable):
-            return None if device_callable is None else (device_callable.ltoir, device_callable.data)
-
-        callable_data = get_data(prolog), get_data(epilog)
-    else:
-        callable_data = None
+    callable_data = _fft_impl._callback_key(prolog, epilog)
 
     # The key is based on plan arguments, callback data (a callable object of type
-    # DeviceCallback or None) and the execution options (in "normalized" form of
-    # ("cpu"/"cuda", *execution_options)). `name` is a ClassVar on the templates, so
-    # `astuple()` excludes it; prepend it explicitly to preserve the contract.
-    return plan_args, callable_data, (execution.name, *data_cls_astuple(execution))  # type: ignore[arg-type]
+    # DeviceCallback or None), where the FFT runs (`execution_key`, ("cuda", device_id)
+    # or ("cpu", num_threads) from _fft_impl._resolve_execution_key), the operand spec
+    # (the operand's package and device), and the operation spec. The operation spec holds
+    # the in-place mode, which must be explicit because it does not change the plan
+    # arguments, the effective blocking, the allocator identity, and the result-layout
+    # policy when it applies.
+    return plan_args, callable_data, execution_key, operand_spec, operation_spec
 
+
+# The memory spaces each operand package supports, for create_key_from_metadata.
+_PACKAGE_MEMORY_SPACES = {"numpy": ("cpu",), "cupy": ("cuda",), "torch": ("cpu", "cuda")}
 
 _CUDA_TYPES_TO_CUFFT_TYPE = {
     (cudaDataType.CUDA_C_32F, cudaDataType.CUDA_C_32F): cufft.Type.C2C,
@@ -1049,7 +501,7 @@ _CUDA_TYPES_TO_CUFFT_TYPE = {
 
 
 def estimate_workspace_size(
-    key: tuple[tuple, tuple | None, tuple],
+    key: FFTKey,
     *,
     technique: str = "default",
     handle: int | None = None,
@@ -1103,14 +555,8 @@ def estimate_workspace_size(
     if technique not in ("default", "refined"):
         raise ValueError(f"technique must be 'default' or 'refined', got {technique!r}.")
 
-    if not isinstance(key, tuple) or len(key) != 3:
-        raise ValueError(f"The key must be a 3-tuple as returned by FFT.create_key(). Got {key}.")
-
-    plan_args, _, execution_tuple = key
-    if not isinstance(plan_args, tuple) or len(plan_args) != 12:
-        raise ValueError("The first element of the key (plan_args) must be a 12-element tuple as returned by FFT.create_key().")
-    if not isinstance(execution_tuple, tuple) or len(execution_tuple) < 1:
-        raise ValueError("The third element of the key (execution) must be a non-empty tuple as returned by FFT.create_key().")
+    validated_key = _fft_impl._validate_key_structure(key)
+    plan_args, _, execution_tuple, _, _ = validated_key
 
     assert execution_tuple[0] in ("cpu", "cuda"), (
         f"Internal error: expected execution_tuple[0] to be 'cuda' or 'cpu', got {execution_tuple[0]!r}."
@@ -1165,10 +611,13 @@ def set_prolog_and_epilog(handle, prolog, epilog, operand_dtype, result_dtype, l
                 f"shipped with CUDA Toolkit 12.6U2 (11.3.0) or newer. \n"
             ) from e
 
-        logger.info(f"The specified LTO-IR {cbkind} has been set.")
-        if isinstance(cbobj.ltoir, int):
+        log_debug = logger.isEnabledFor(logging.DEBUG)
+        if logger.isEnabledFor(logging.INFO):
+            logger.info(f"The specified LTO-IR {cbkind} has been set.")
+        if isinstance(cbobj.ltoir, int) and log_debug:
             logger.debug(f"The {cbkind} LTO-IR pointer is {cbobj.ltoir}.")
-        logger.debug(f"The {cbkind} LTO-IR size is {cbobj.size}, and data is {cbobj.data}.")
+        if log_debug:
+            logger.debug(f"The {cbkind} LTO-IR size is {cbobj.size}, and data is {cbobj.data}.")
 
     if prolog is not None:
         set_callback("prolog", prolog, operand_dtype)
@@ -1229,6 +678,12 @@ class FFT:
         execution: {execution}
 
         stream: {stream}
+
+    Thread Safety:
+        An :class:`FFT` instance should only be used by its creating thread; it is not safe
+        to use concurrently from multiple threads. The free functions :func:`fft`,
+        :func:`ifft`, :func:`rfft`, and :func:`irfft` each create a fresh instance per call
+        and are safe to call concurrently from multiple threads.
 
     .. seealso::
         :meth:`plan`, :meth:`reset_operand`, :meth:`reset_operand_unchecked`,
@@ -1298,8 +753,8 @@ class FFT:
         All the resources used by the object are released at the end of the block.
 
         The operation was performed on the CPU because ``a`` resides in host memory. With
-        ``execution`` specified to 'cuda', the NumPy array would be temporarily copied to
-        device memory and transformed on the GPU:
+        ``execution="cuda"``, the :class:`FFT` constructor copies ``a`` to the GPU and the
+        transform runs there:
 
         >>> with nvmath.fft.FFT(a, axes=axes, execution="cuda") as f:
         ...     f.plan()
@@ -1307,16 +762,23 @@ class FFT:
         ...     # Execute the FFT to get the first result.
         ...     r1 = f.execute()
 
+        If you modify ``a`` after creating the object, call ``f.reset_operand(a)``
+        before ``f.execute()`` to transform the updated values.
+
         Further examples can be found in the `nvmath/examples/fft
         <https://github.com/NVIDIA/nvmath-python/tree/main/examples/fft>`_ directory.
 
     Notes:
 
         - The input must be Hermitian-symmetric when :attr:`FFTOptions.fft_type` is
-          ``'C2R'``, otherwise the result is undefined. As a specific example, if the input
-          for a C2R FFT was generated using an R2C FFT with an odd last axis size, then
-          :attr:`FFTOptions.last_axis_parity` must be set to `odd` to recover the original
-          signal.
+          ``'C2R'``, otherwise the result is undefined. If the input was produced by an
+          R2C FFT of a real operand with odd length along the last transformed axis, set
+          :attr:`FFTOptions.last_axis_parity` to ``'odd'`` so the result has that
+          length. The transforms are not normalized: divide the result by the product of
+          its lengths along the transformed axes to recover the original values.
+
+        - PyTorch lazy flags, including conjugation (e.g., ``x.conj()``), are not
+          supported and must be resolved by the caller (see :ref:`pytorch-lazy-flags`).
     """
 
     def __init__(
@@ -1330,6 +792,9 @@ class FFT:
         stream: AnyStream | None = None,
     ):
         self.operand = operand = tensor_wrapper.wrap_operand(operand)
+        # The FFT libraries cannot apply PyTorch's lazy conjugation flag. Reject it even
+        # when the operand is copied, so that behavior doesn't depend on the memory space.
+        check_no_lazy_conjugation(operand, name="an FFT operand")
         options, execution = setup_options_and_execution(operand.device, options, execution)
         self.options = options
         self.execution_options = execution
@@ -1346,25 +811,26 @@ class FFT:
             raise ValueError(f"The tensor is {self.operand_dim}-D (i.e. a scalar). FFT does not support scalars.")
 
         self.operand_data_type = operand.dtype
-        self.fft_abstract_type = _get_default_fft_abstract_type(self.operand_data_type, options.fft_type)
+        self.fft_abstract_type = _fft_impl.get_default_fft_abstract_type(self.operand_data_type, options.fft_type)
 
         self.result_data_type, self.compute_data_type = _get_fft_result_and_compute_types(operand.dtype, self.fft_abstract_type)
 
         self.logger = options.logger if options.logger is not None else logging.getLogger()
-        self.logger.info(f"The FFT type is {self.fft_abstract_type}.")
-        self.logger.info(
-            f"The input data type is {self.operand_data_type}, and the result data type is {self.result_data_type}."
-        )
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        if log_info:
+            self.logger.info(f"The FFT type is {self.fft_abstract_type}.")
+            self.logger.info(
+                f"The input data type is {self.operand_data_type}, and the result data type is {self.result_data_type}."
+            )
 
         if axes is None:
             axes = range(self.operand_dim)
 
-        if any(axis >= self.operand_dim or axis < -self.operand_dim for axis in axes):
-            raise ValueError(f"The specified FFT axes {axes} are out of bounds for a {self.operand_dim}-D tensor.")
+        # normalize axes into non-negative, distinct, in range
+        self.axes = validate_axes(axes, self.operand_dim)
 
-        # Handle negative axis indices.
-        self.axes = tuple(axis % self.operand_dim for axis in axes)
-        self.logger.info(f"The specified FFT axes are {self.axes}.")
+        if log_info:
+            self.logger.info(f"The specified FFT axes are {self.axes}.")
 
         self.package = utils.infer_object_package(operand.tensor)
 
@@ -1374,181 +840,28 @@ class FFT:
                 f"The result data type {self.result_data_type} is not supported by the operand package '{self.package}'."
             )
 
-        # Infer operand package, execution space, and memory space.
-        if execution.name == "cuda":
-            if operand.device == "cuda":  # exec space matches the mem space
-                self.memory_space = "cuda"
-                self.device_id = operand.device_id
-            else:  # we need to move inputs cpu -> gpu and outputs gpu -> cpu
-                self.memory_space = "cpu"
-                self.device_id = execution.device_id
+        # The memory space is where the operand lives. Where the FFT runs is resolved once,
+        # by the resolver the key builders use, so a key always names this object's device.
+        # `_execution_key` is the key's execution part: ("cuda", device_id)
+        # or ("cpu", num_threads).
+        self.memory_space = "cpu" if operand.device_id == "cpu" else "cuda"
+        self._execution_key = _fft_impl._resolve_execution_key(operand.device_id, execution)
+        self.execution_space = self._execution_key[0]
+        if self.execution_space == "cuda":
+            self.execution_device_id = self._execution_key[1]
         else:
-            assert execution.name == "cpu"
-            self.device_id = "cpu"
-            if operand.device_id == "cpu":  # exec space matches the mem space
-                self.memory_space = "cpu"
-            else:  # we need to move inputs gpu -> cpu and outputs cpu -> gpu
-                self.memory_space = "cuda"
-        self.execution_space = execution.name
+            self.execution_device_id = "cpu"
         self.operand_device_id = operand.device_id
+        # The key's operand part, from the user's operand (`operand` is rebound to the
+        # internal operand further down).
+        operand_spec = (operand.name, operand.device_id)
         self.internal_op_package = self._internal_operand_package(self.package)
-        exec_stream_holder, operand_stream_holder = self._get_or_create_stream_maybe(stream)
-
-        self.logger.info(
-            f"The input tensor's memory space is {self.memory_space}, and the execution space "
-            f"is {self.execution_space}, with device {self.device_id}."
-        )
-
-        self.logger.info(
-            f"The specified stream for the FFT ctor is "
-            f"{(exec_stream_holder or operand_stream_holder) and getattr(exec_stream_holder or operand_stream_holder, 'obj', None)}."  # noqa: E501
-        )
-
-        # In-place FFT option, available only for C2C transforms.
-        self.inplace = self.options.inplace
-        if self.inplace and self.fft_abstract_type != "C2C":
-            raise ValueError(
-                f"The in-place option (FFTOptions.inplace=True) is only supported for complex-to-complex FFT. "
-                f"The FFT type is '{self.fft_abstract_type}'."
-            )
-
-        # Key and plan_args computed from the user's original operand
-        # before any copy across memory spaces occurs.
-        #
-        # When a copy occurs (cross-device or C2R), the copied operand may have different
-        # strides than the original. We always compute the key from the user's original
-        # operand to match what create_key() does. This ensures:
-        # 1. get_key() returns the same value as create_key() for the same operand
-        # 2. reset_operand() validates against the user-facing key, not the internal copy
-        # We only need one key because reset_operand() validation
-        # ensures the new operand produces the same key.
-        self.key_from_user_operand: tuple[tuple, tuple | None, tuple] | None = None
-        self.plan_args_from_user_operand: tuple | None = None
-
-        # Compute from original operand whenever a copy will occur:
-        # - Cross-device: .to() may change strides
-        # - C2R: copy preserves strides, but we compute for consistency
-        if self.memory_space != self.execution_space or self.fft_abstract_type == "C2R":
-            try:
-                # Pass inplace explicitly to match what create_key() does.
-                self.plan_args_from_user_operand, _ = _compute_fft_plan_args_and_traits(
-                    operand.shape,
-                    operand.strides,
-                    operand.dtype,
-                    axes=self.axes,
-                    options=self.options,
-                    execution=self.execution_options,
-                    inplace=self.options.inplace,
-                    memory_space=operand.device,
-                )
-                self.key_from_user_operand = create_fft_key(self.plan_args_from_user_operand, self.execution_options)
-            except UnsupportedLayoutError:
-                # If the layout is unsupported, we won't be able to compute a key.
-                # This is fine - validation will fall back to other checks.
-                self.key_from_user_operand = None
-                self.plan_args_from_user_operand = None
-
-        # Copy the operand to execution_space's device if needed.
-        self.operand, self.operand_backup = _allocate_operand_or_identity(
-            operand,
-            operand_stream_holder,
-            self.execution_space,
-            self.memory_space,
-            self.device_id,
-            self.fft_abstract_type,
-            self.logger,
-        )
-
-        # Track whether the user has called release_operand(). This flag is
-        # checked in _check_valid_operand to prevent execution after the user
-        # has released their operand. It is cleared by reset_operand() and
-        # reset_operand_unchecked().
-        self._operand_released = False
-
-        # For C2R transforms, cuFFT and FFTW overwrite the input buffer
-        # during execute(). This flag marks the operand as stale after each
-        # execute() call so that users must call reset_operand() or
-        # reset_operand_unchecked() before executing again.
-        self._c2r_operand_stale = False
-
-        # For C2R with same-space CUDA, we allocated an auxiliary buffer above
-        # on operand_stream_holder. Track its allocation stream so we can ensure
-        # proper ordering, for example when the buffer is freed in free().
-        self.c2r_buffer_stream = None
-        if self.execution_space == "cuda" and self.execution_space == self.memory_space and self.fft_abstract_type == "C2R":
-            assert operand_stream_holder is not None
-            self.c2r_buffer_stream = operand_stream_holder.obj
-
-        operand = self.operand
-        # Class invariant: self.internal_operand_layout always reflects the layout of
-        # self.operand. For same-space this is the user's operand; for
-        # cross-space it is the execution-space copy.
-        self.internal_operand_layout = TensorLayout(shape=operand.shape, strides=operand.strides)
-
-        self._preallocated_result: utils.TensorHolder | None = None
-
-        if self.options.inplace:  # Don't use self.inplace here, because we always set it to True for CPU tensors.
-            self.logger.info("The FFT will be performed in-place, with the result overwriting the input.")
-        else:
-            self.logger.info("The FFT will be performed out-of-place.")
-
-        # Check if FFT is supported and calculate plan traits.
-        self.plan_traits = get_fft_plan_traits(
-            operand.shape,
-            operand.strides,
-            operand.dtype,
-            self.axes,
-            self.execution_options,
-            fft_abstract_type=self.fft_abstract_type,
-            last_axis_parity=self.options.last_axis_parity,
-            result_layout=self.options.result_layout,
-            logger=self.logger,
-        )
-
-        # Derive plan_args_from_user_operand from plan_traits if not already set.
-        if self.plan_args_from_user_operand is None:
-            self.plan_args_from_user_operand = create_xt_plan_args(
-                plan_traits=self.plan_traits,
-                fft_abstract_type=self.fft_abstract_type,
-                operand_data_type=self.operand_data_type,
-                inplace=self.options.inplace,
-            )
-
-        # Ensure key_from_user_operand is set (for same-device case
-        # and cross-device fallback).
-        if self.key_from_user_operand is None:
-            self.key_from_user_operand = create_fft_key(self.plan_args_from_user_operand, self.execution_options)
-
-        self.logger.info(
-            f"The operand data type = {self.operand_data_type}, shape = {self.internal_operand_layout.shape}, and "
-            f"strides = {self.internal_operand_layout.strides}."
-        )
-        result_data_type, result_shape, result_strides = (
-            (self.operand_data_type, self.internal_operand_layout.shape, self.internal_operand_layout.strides)
-            if self.inplace
-            else (self.result_data_type, self.plan_traits.result_shape, self.plan_traits.result_strides)
-        )
-        self.logger.info(f"The result data type = {result_data_type}, shape = {result_shape}, and strides = {result_strides}.")
-        self.logger.info(f"The FFT batch size is {self.plan_traits.fft_batch_size}.")
-
-        ordered_fft_out_shape, ostride, odistance = (
-            (self.plan_traits.ordered_fft_in_shape, self.plan_traits.istride, self.plan_traits.idistance)
-            if self.inplace
-            else (self.plan_traits.ordered_fft_out_shape, self.plan_traits.ostride, self.plan_traits.odistance)
-        )
-        self.logger.debug(
-            f"The plan ordered axes = {self.plan_traits.ordered_axes}, ordered input shape = "
-            f"{self.plan_traits.ordered_fft_in_shape}, ordered input embedding shape = "
-            f"{self.plan_traits.ordered_fft_in_embedding_shape}, ordered output shape = {ordered_fft_out_shape}."
-        )
-        self.logger.debug(f"The plan input stride is {self.plan_traits.istride} with distance {self.plan_traits.idistance}.")
-        self.logger.debug(f"The plan output stride is {ostride} with distance {odistance}.")
-
-        # The result's package and device.
-        self.result_class = operand.__class__
 
         # Set blocking or non-blocking behavior.
-        self.blocking = self.options.blocking is True or self.memory_space == "cpu" or self.execution_space == "cpu"
+        self.blocking = _fft_impl._effective_blocking(
+            self.options.blocking is True, self.operand_device_id, self.execution_space
+        )
+        self._allocator_identity = _fft_impl._allocator_identity(self.options.allocator, self.execution_space)
         if self.blocking:
             self.call_prologue = "This call is blocking and will return only after the operation is complete."
         else:
@@ -1556,68 +869,258 @@ class FFT:
                 "This call is non-blocking and will return immediately after the operation is launched on the device."
             )
 
-        # Set memory allocator.
-        if self.execution_space == "cpu":
-            self.allocator = None  # currently, the nvpl/fftw does not support custom workspace allocation
-        else:
-            self.allocator = (
-                options.allocator
-                if options.allocator is not None
-                else memory._MEMORY_MANAGER[self.internal_op_package](self.device_id, self.logger)
+        # As long as we restrict a stateful FFT object to be used only by its
+        # creating thread (see Thread Safety section in the docstring),
+        # we can cache `self._cuda_scopes.local` here once on the
+        # constructing thread, so that it always resolves to the same
+        # per-thread `_Scopes`.
+        self._cuda_scopes = (
+            ThreadLocalCudaScopes(self.execution_device_id, self.blocking).local if self.execution_space == "cuda" else None
+        )
+        self._device_scope = self._cuda_scopes.device_scope if self._cuda_scopes is not None else contextlib.nullcontext()
+
+        with self._device_scope:
+            self._stream_resolver = create_stream_resolver_for_stateful_api(
+                operand_package=self.package,
+                operand_device_id=self.operand_device_id,
+                execution_space=self.execution_space,
+                execution_device_id=self.execution_device_id,
+                logger=self.logger,
+            )
+            stream_holder = self._stream_resolver(stream)
+
+            if log_info:
+                self.logger.info(
+                    f"The input tensor's memory space is {self.memory_space}, and the execution space "
+                    f"is {self.execution_space}, with device {self.execution_device_id}."
+                )
+
+                self.logger.info(f"The specified stream for the FFT ctor is {stream_holder}.")
+
+            # In-place FFT option, available only for C2C transforms.
+            self.inplace = self.options.inplace
+            if self.inplace and self.fft_abstract_type != "C2C":
+                raise ValueError(
+                    f"The in-place option (FFTOptions.inplace=True) is only supported for complex-to-complex FFT. "
+                    f"The FFT type is '{self.fft_abstract_type}'."
+                )
+
+            # Key and plan_args computed from the user's original operand
+            # before any copy occurs.
+            #
+            # When a copy occurs (across memory spaces or C2R), the copied operand may have
+            # different strides than the original. We always compute the key from
+            # the user's original operand to match what create_key() does, which
+            # describes the copy (see _fft_impl.create_key_and_copy_strides).
+            # This ensures:
+            # 1. get_key() returns the same value as create_key() for the same operand
+            # 2. reset_operand() validates against the user-facing key, which describes
+            # the copy the reset makes
+            # We only need one key because reset_operand() validation
+            # ensures the new operand produces the same key.
+            self.key_from_user_operand: tuple[tuple, tuple | None, tuple, tuple, tuple] | None = None
+            self.plan_args_from_user_operand: tuple | None = None
+
+            # The strides of the internal copy, with the operand layout and the axes they
+            # were computed for (see _copy_strides).
+            self._copy_layout: tuple | None = None
+            copied = self.memory_space != self.execution_space or self.fft_abstract_type == "C2R"
+            # Copy the operand to execution_space's device, or for C2R, if needed. The key
+            # raises for an unsupported layout before anything is allocated.
+            if copied:
+                self.key_from_user_operand, copy_strides = self._key_and_copy_strides(operand, self.axes)
+                self.plan_args_from_user_operand = self.key_from_user_operand[0]
+                if log_info and self.fft_abstract_type == "C2R":
+                    self.logger.info("For C2R FFT, the input is copied to avoid being overwritten by the FFT.")
+                self.operand = _allocate_copy(operand, copy_strides, self.execution_device_id, stream_holder)
+                # Across memory spaces, the backup holds the user's operand to handle
+                # `inplace=True`; in the same space, C2R precludes `inplace=True`.
+                self.operand_backup: utils.TensorHolder | None = None if self.execution_space == self.memory_space else operand
+            else:
+                self.operand, self.operand_backup = operand, None
+
+            # Track whether the user has called release_operand(). This flag is
+            # checked in _check_valid_operand to prevent execution after the user
+            # has released their operand. It is cleared by reset_operand() and
+            # reset_operand_unchecked().
+            self._operand_released = False
+
+            # For C2R transforms, cuFFT and FFTW overwrite the input buffer
+            # during execute(). This flag marks the operand as stale after each
+            # execute() call so that users must call reset_operand() or
+            # reset_operand_unchecked() before executing again.
+            self._c2r_operand_stale = False
+
+            # For C2R with same-space CUDA, we allocated an auxiliary buffer above
+            # on stream_holder. Track its allocation stream so we can ensure
+            # proper ordering, for example when the buffer is freed in free().
+            self.c2r_buffer_stream = None
+            if self.execution_space == "cuda" and self.execution_space == self.memory_space and self.fft_abstract_type == "C2R":
+                assert stream_holder is not None
+                self.c2r_buffer_stream = stream_holder.obj
+
+            operand = self.operand
+            # Class invariant: self.internal_operand_layout always reflects the layout of
+            # self.operand. For same-space this is the user's operand; for
+            # cross-space it is the execution-space copy.
+            self.internal_operand_layout = StridedLayout(operand.shape, operand.strides, operand.itemsize)
+
+            self._preallocated_result: utils.TensorHolder | None = None
+
+            if log_info:
+                # Don't use self.inplace here, because we always set it to True for CPU
+                # tensors.
+                if self.options.inplace:
+                    self.logger.info("The FFT will be performed in-place, with the result overwriting the input.")
+                else:
+                    self.logger.info("The FFT will be performed out-of-place.")
+
+            # Check if FFT is supported and calculate plan traits.
+            self.plan_traits = _fft_impl.compute_plan_traits(
+                operand.shape,
+                operand.strides,
+                self.axes,
+                operand.itemsize,
+                operand.dtype,
+                self.execution_options.name,
+                self.fft_abstract_type,
+                self.options.last_axis_parity,
+                _RESULT_LAYOUT_IGNORED if self.options.inplace else self.options.result_layout,
+                self.logger,
             )
 
-        if self.execution_space == "cpu":
-            # the handle is created alongside planning
-            self.handle = None
-        else:
-            # Create handle.
-            with utils.device_ctx(self.device_id):
+            # Derive plan_args_from_user_operand from plan_traits if not already set.
+            if self.plan_args_from_user_operand is None:
+                self.plan_args_from_user_operand = create_xt_plan_args(
+                    plan_traits=self.plan_traits,
+                    fft_abstract_type=self.fft_abstract_type,
+                    operand_data_type=self.operand_data_type,
+                    inplace=self.options.inplace,
+                )
+
+            # Ensure key_from_user_operand is set (for same-device case
+            # and cross-device fallback).
+            if self.key_from_user_operand is None:
+                self.key_from_user_operand = create_fft_key(
+                    self.plan_args_from_user_operand,
+                    self._execution_key,
+                    operand_spec,
+                    (
+                        self.options.inplace,
+                        self.blocking,
+                        self._allocator_identity,
+                        _fft_impl._result_layout_key(
+                            self.options.result_layout, self.plan_traits.is_sample_interleaved, self.options.inplace
+                        ),
+                    ),
+                )
+
+            if log_info:
+                self.logger.info(
+                    f"The operand data type = {self.operand_data_type}, shape = {self.internal_operand_layout.shape}, and "
+                    f"strides = {self.internal_operand_layout.strides}."
+                )
+            result_data_type, result_shape, result_strides = (
+                (self.operand_data_type, self.internal_operand_layout.shape, self.internal_operand_layout.strides)
+                if self.inplace
+                else (self.result_data_type, self.plan_traits.result_shape, self.plan_traits.result_strides)
+            )
+            if log_info:
+                self.logger.info(
+                    f"The result data type = {result_data_type}, shape = {result_shape}, and strides = {result_strides}."
+                )
+                self.logger.info(f"The FFT batch size is {self.plan_traits.fft_batch_size}.")
+
+            ordered_fft_out_shape, ostride, odistance = (
+                (self.plan_traits.ordered_fft_in_shape, self.plan_traits.istride, self.plan_traits.idistance)
+                if self.inplace
+                else (self.plan_traits.ordered_fft_out_shape, self.plan_traits.ostride, self.plan_traits.odistance)
+            )
+            if self.logger.isEnabledFor(logging.DEBUG):
+                self.logger.debug(
+                    f"The plan ordered axes = {self.plan_traits.ordered_axes}, ordered input shape = "
+                    f"{self.plan_traits.ordered_fft_in_shape}, ordered input embedding shape = "
+                    f"{self.plan_traits.ordered_fft_in_embedding_shape}, ordered output shape = {ordered_fft_out_shape}."
+                )
+                self.logger.debug(
+                    f"The plan input stride is {self.plan_traits.istride} with distance {self.plan_traits.idistance}."
+                )
+                self.logger.debug(f"The plan output stride is {ostride} with distance {odistance}.")
+
+            # The result's package and device.
+            self.result_class = operand.__class__
+
+            # Set memory allocator.
+            if self.execution_space == "cpu":
+                self.allocator = None  # currently, the nvpl/fftw does not support custom workspace allocation
+            else:
+                self.allocator = (
+                    options.allocator
+                    if options.allocator is not None
+                    else memory._MEMORY_MANAGER[self.internal_op_package](self.execution_device_id, self.logger)
+                )
+
+            if self.execution_space == "cpu":
+                # the handle is created alongside planning
+                self.handle = None
+            else:
+                # Create handle.
                 self.handle = cufft.create()
 
-            # Set stream for the FFT.
-            cufft.set_stream(self.handle, exec_stream_holder.ptr)  # type: ignore[union-attr]
+                # Set stream for the FFT.
+                cufft.set_stream(self.handle, stream_holder.ptr)  # type: ignore[union-attr]
 
-            # Plan attributes.
-            cufft.set_auto_allocation(self.handle, 0)
+                # Plan attributes.
+                cufft.set_auto_allocation(self.handle, 0)
 
-        self.fft_planned = False
+            self.fft_planned = False
 
-        # Workspace lifecycle is managed by `Workspace` (allocate-on-demand,
-        # reuse, mid-call release, exception cleanup, stream-ordered free).
-        # The on_allocated callback re-registers the buffer with the cuFFT
-        # handle via cufft.set_work_area on every fresh allocation (not on
-        # reuse or the 0-byte fast path). On the CPU/nvpl/fftw path there
-        # is no workspace concept, so self.workspace is left as None.
-        if self.execution_space == "cuda":
-            self.workspace: Workspace | None = Workspace(
-                self.allocator,
-                self.logger,
-                label="fft workspace",
-                on_allocated=lambda raw_ptr: cufft.set_work_area(self.handle, raw_ptr),
-                device_id=self.device_id,
-            )
-        else:
-            self.workspace = None
+            # Workspace lifecycle is managed by `Workspace` (allocate-on-demand,
+            # reuse, mid-call release, exception cleanup, stream-ordered free).
+            # The on_allocated callback re-registers the buffer with the cuFFT
+            # handle via cufft.set_work_area on every fresh allocation (not on
+            # reuse or the 0-byte fast path). On the CPU/nvpl/fftw path there
+            # is no workspace concept, so self.workspace is left as None.
+            if self.execution_space == "cuda":
+                self.workspace: Workspace | None = Workspace(
+                    self.allocator,
+                    self.logger,
+                    label="fft workspace",
+                    on_allocated=lambda raw_ptr: cufft.set_work_area(self.handle, raw_ptr),
+                    device_id=self.execution_device_id,
+                    try_no_context=self.internal_op_package == "cupy",
+                )
+            else:
+                self.workspace = None
 
-        # Last event recorded by cuda_call_ctx; consumed on workspace release
-        # so the free is ordered after the compute that touched the buffer.
-        self.last_compute_event = None
+            # Last event recorded by the launch scope; consumed on workspace release
+            # so the free is ordered after the compute that touched the buffer.
+            self.last_compute_event = None
+            # Resolved in plan() once it is known whether the workspace size is tracked
+            # and whether a completion event must be recorded; defaults hold until then.
+            self._use_workspace = False
+            self._needs_event = False
+            # Built once: a lambda in execute() would turn `self` into a closure cell there,
+            # slowing every attribute access on the hot path.
+            self._get_last_compute_event = lambda: self.last_compute_event
 
-        self.valid_state = True
-        self.logger.info("The FFT operation has been created.")
+            self.valid_state = True
+            if log_info:
+                self.logger.info("The FFT operation has been created.")
 
-    def _check_planned(self, *args, **kwargs):
+    def _check_planned(self, what):
         """ """
-        what = kwargs["what"]
         if not self.fft_planned:
             raise RuntimeError(f"{what} cannot be performed before plan() has been called.")
 
-    @utils.precondition(_check_planned, "Returning the key")
-    def get_key(self, *, prolog: DeviceCallable | None = None, epilog: DeviceCallable | None = None):
+    def get_key(
+        self, *, prolog: DeviceCallable | dict[str, Any] | None = None, epilog: DeviceCallable | dict[str, Any] | None = None
+    ) -> FFTKey:
         """
-        Get the key based on the current state of this FFT object,
-        supplemented with the callbacks. The key is computed from the object's
-        current plan, execution options, and operand properties.
+        Call :meth:`get_key` after :meth:`plan` to get a key for this FFT. If you passed
+        a ``prolog`` or ``epilog`` to :meth:`plan`, pass the same callbacks to
+        :meth:`get_key` to include them in the key. To compute a key before planning,
+        use :meth:`FFT.create_key`.
 
         Args:
             prolog: {prolog}
@@ -1634,13 +1137,11 @@ class FFT:
         .. seealso::
             :meth:`create_key`, :func:`estimate_workspace_size`
         """
-        # plan_args_from_user_operand is guaranteed to be set after __init__
-        return create_fft_key(
-            self.plan_args_from_user_operand,  # type: ignore[arg-type]
-            self.execution_options,
-            prolog=prolog,
-            epilog=epilog,
-        )
+        self._check_planned(what="Returning the key")
+        # The key from __init__, with this call's callbacks.
+        key = self.key_from_user_operand
+        assert key is not None, "Internal error: key_from_user_operand not set."
+        return create_fft_key(key[0], key[2], key[3], key[4], prolog=prolog, epilog=epilog)
 
     @staticmethod
     def create_key(
@@ -1649,9 +1150,9 @@ class FFT:
         axes: Sequence[int] | None = None,
         options: FFTOptions | dict[str, Any] | None = None,
         execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
-        prolog: DeviceCallable | None = None,
-        epilog: DeviceCallable | None = None,
-    ):
+        prolog: DeviceCallable | dict[str, Any] | None = None,
+        epilog: DeviceCallable | dict[str, Any] | None = None,
+    ) -> FFTKey:
         """
         Create a key as a compact representation of the FFT problem specification based on
         the given operand, axes and the FFT options. Note that different combinations of
@@ -1697,56 +1198,134 @@ class FFT:
             :func:`estimate_workspace_size`
         """
         operand = tensor_wrapper.wrap_operand(operand)
-        if len(operand.shape) == 0:
-            # Match FFT.__init__: fail fast before any backend/plan computation.
-            raise ValueError("The FFT of a scalar is a no-op.")
-        options, execution = setup_options_and_execution(operand.device, options, execution)
-        plan_args, _ = _compute_fft_plan_args_and_traits(
+        # Dispatching logic leverages two independent "preferential" conditions:
+        #   (C1) Single transformed axis: a bare int, a tuple/list of length 1, or
+        #        axes=None with a 1-D operand (None means "all axes"); anything else
+        #        falls through to the general entries.
+        #   (C2) Trivial options and execution (execution is None and options is None or an
+        #        empty dict): skips resolving options/execution.
+        # These two conditions compose into a 2x2 over the entry points,
+        # and when neither holds we call the fully general create_key.
+
+        _ta = type(axes)
+        C1 = (len(operand.shape) == 1) if axes is None else (len(axes) == 1 if (_ta is tuple or _ta is list) else _ta is int)
+        C2 = execution is None and (options is None or (type(options) is dict and not options))
+
+        if C2:
+            if C1:
+                return _fft_impl.create_key_single_axis_with_options_and_execution_none_equal_none(
+                    operand.shape,
+                    operand.strides,
+                    axes,
+                    operand.dtype,
+                    operand.name,
+                    operand.device_id,
+                    prolog,
+                    epilog,
+                )
+            return _fft_impl.create_key_with_options_and_execution_none_equal_none(
+                operand.shape,
+                operand.strides,
+                axes,
+                operand.dtype,
+                operand.name,
+                operand.device_id,
+                prolog,
+                epilog,
+            )
+
+        if C1:
+            return _fft_impl.create_key_single_axis(
+                operand.shape,
+                operand.strides,
+                axes,
+                operand.dtype,
+                options,
+                operand.name,
+                operand.device_id,
+                execution,
+                prolog,
+                epilog,
+            )
+
+        # neither C1 nor C2: fully general
+        return _fft_impl.create_key(
             operand.shape,
             operand.strides,
+            axes,
             operand.dtype,
-            axes=axes,
-            options=options,
-            execution=execution,
-            inplace=options.inplace,
+            options,
+            operand.name,
+            operand.device_id,
+            execution,
+            prolog,
+            epilog,
         )
-        return create_fft_key(plan_args, execution, prolog=prolog, epilog=epilog)
 
     @staticmethod
     def create_key_from_metadata(
+        package: Literal["numpy", "cupy", "torch"],
         shape: Sequence[int],
-        dtype: str,
-        memory_space: Literal["cpu", "cuda"],
+        dtype: str | np.dtype | type[np.generic],
+        memory_space: Literal["cpu", "cuda"] | int,
         *,
         strides: Sequence[int] | None = None,
+        strides_in_bytes: bool = False,
         axes: Sequence[int] | None = None,
-        options: FFTOptions | None = None,
-        execution: ExecutionCPU | ExecutionCUDA | None = None,
-        prolog: DeviceCallable | None = None,
-        epilog: DeviceCallable | None = None,
-    ) -> tuple[tuple, tuple | None, tuple]:
+        options: FFTOptions | dict[str, Any] | None = None,
+        execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
+        prolog: DeviceCallable | dict[str, Any] | None = None,
+        epilog: DeviceCallable | dict[str, Any] | None = None,
+    ) -> FFTKey:
         """
         .. experimental:: method
 
         Create an FFT key from metadata.
 
         This is the metadata-based counterpart to :meth:`create_key`. Rather than a live
-        operand, it describes the problem through the operand's layout (``shape``,
-        ``dtype``, ``memory_space``, and optionally ``strides``). This is useful when
-        an operand is yet to be allocated but its layout is already known, for example
-        to estimate the workspace size (see :func:`estimate_workspace_size`) ahead of
-        allocation.
+        operand, it describes the problem through the operand's layout (``package``,
+        ``shape``, ``dtype``, ``memory_space``, and optionally ``strides``). This is useful
+        when an operand is yet to be allocated but its layout is already known, for
+        example to estimate the workspace size (see :func:`estimate_workspace_size`)
+        ahead of allocation.
 
         Args:
+            package: The operand's package, ``"numpy"``, ``"cupy"``, or ``"torch"``: the
+                counterpart of a live operand's package in :meth:`create_key`. The FFT
+                returns its result in this package. ``"numpy"`` requires
+                ``memory_space="cpu"`` and ``"cupy"`` requires a GPU (``"cuda"`` or a
+                device id).
+
+            .. versionadded:: 1.1.0
+
             shape: Sequence of ints (extent of each dimension in number of elements).
 
-            dtype: The data-type name (e.g. ``"complex64"``, ``"float32"``).
+            dtype: The data-type name (e.g. ``"complex64"``, ``"float32"``), or an
+                equivalent :class:`numpy.dtype` or NumPy scalar type (e.g.
+                ``numpy.complex64``). ``"complex32"`` has no NumPy equivalent and must be
+                given as a name.
 
-            memory_space: "cpu" or "cuda"; it is used as the default execution space
-                when ``execution`` is not given.
+            .. versionchanged:: 1.1.0
+                ``dtype`` also accepts a :class:`numpy.dtype` or NumPy scalar type.
+
+            memory_space: Where the operand is stored, as a string or an int. A string
+                must be ``"cpu"`` or ``"cuda"``; ``"cuda"`` means GPU 0. An int is the
+                device id of a specific GPU. It is also the default execution space when
+                ``execution`` is not given.
+
+            .. versionchanged:: 1.1.0
+                ``memory_space`` also accepts a GPU device id.
 
             strides: Sequence of ints (in number of elements per dimension).
                 If omitted, a C-contiguous (row-major) layout is assumed.
+
+            strides_in_bytes: When ``True``, ``strides`` are interpreted as byte strides
+                and converted to element strides internally. Each byte stride must be
+                divisible by the element size (itemsize); otherwise a :class:`ValueError`
+                is raised. Defaults to ``False``, in which case ``strides`` are element
+                strides.
+
+            .. versionadded:: 1.1.0
 
             axes: {axes}
 
@@ -1766,12 +1345,13 @@ class FFT:
             {fft_key}
 
         Examples:
-            Build a key from metadata (a contiguous, GPU-resident operand) and use it to
+            Build a key from metadata (a contiguous CuPy array on the GPU) and use it to
             estimate the cuFFT workspace size, without allocating an operand. Omitting
             ``strides`` assumes a C-contiguous (row-major) layout:
 
             >>> import nvmath
             >>> key = nvmath.fft.FFT.create_key_from_metadata(
+            ...     "cupy",
             ...     (512, 512),
             ...     "complex64",
             ...     "cuda",
@@ -1781,39 +1361,113 @@ class FFT:
             The key matches the one built from an equivalent live operand:
 
             >>> import cupy as cp
-            >>> a = cp.empty((512, 512), dtype=cp.complex64)
+            >>> with cp.cuda.Device(0):
+            ...     a = cp.empty((512, 512), dtype=cp.complex64)
             >>> key == nvmath.fft.FFT.create_key(a, execution="cuda")
             True
+
+            For an operand on another GPU, give its device id as ``memory_space``.
+            The key stores the GPU the FFT runs on, so it differs from
+            the device-0 key above and matches :meth:`create_key`
+            for a live operand on GPU 1:
+
+            >>> key1 = nvmath.fft.FFT.create_key_from_metadata(
+            ...     "cupy",
+            ...     (512, 512),
+            ...     "complex64",
+            ...     1,
+            ... )
+            >>> key1 == key
+            False
 
         .. seealso::
             :meth:`create_key`, :meth:`get_key`, :func:`estimate_workspace_size`
         """
-        if memory_space not in ("cpu", "cuda"):
-            raise ValueError(f"The 'memory_space' must be 'cpu' or 'cuda', got {memory_space!r}.")
+        if type(dtype) is not str:
+            dtype = _numpy_dtype_name(np.dtype(dtype))
 
-        if len(shape) == 0:
-            # Equivalent of FFT.__init__'s scalar guard: FFT does not support 0-D operands.
+        # `memory_space` is where the operand is, the counterpart of `operand.device_id` in
+        # create_key: "cpu", or a GPU as "cuda" (device 0, like ExecutionCUDA) or its id.
+        if memory_space == "cpu":
+            operand_device_id: int | Literal["cpu"] = "cpu"
+        elif memory_space == "cuda":
+            operand_device_id = 0
+        elif type(memory_space) is int and memory_space >= 0:
+            operand_device_id = memory_space
+        else:
             raise ValueError(
-                f"The provided 'shape' {tuple(shape)} identifies a scalar (0-D operand), which FFT does not support."
+                f"The 'memory_space' must be 'cpu' or 'cuda', or a GPU device id (a non-negative int), got {memory_space!r}."
             )
 
-        if not isinstance(dtype, str) or dtype not in NAME_TO_DATA_TYPE:
-            raise ValueError(
-                f"Unsupported or invalid 'dtype' {dtype!r}. It must be one of the supported "
-                f"data-type names: {sorted(NAME_TO_DATA_TYPE)}."
+        package_memory_spaces = _PACKAGE_MEMORY_SPACES.get(package)
+        if package_memory_spaces is None:
+            raise ValueError(f"The 'package' must be 'numpy', 'cupy', or 'torch', got {package!r}.")
+        # A GPU device id is in memory space "cuda".
+        if ("cpu" if operand_device_id == "cpu" else "cuda") not in package_memory_spaces:
+            raise ValueError(f"The package {package!r} doesn't support memory_space {memory_space!r}.")
+
+        # Same dispatching logic as create_key.
+        # A scalar-int shape means a 1-D operand: mirror as_tuple() (used downstream in
+        # _fft_impl) so a bare int does not reach len() here (it has no __len__).
+        _ta = type(axes)
+        _shape_ndim = 1 if isinstance(shape, int) else len(shape)
+        C1 = (_shape_ndim == 1) if axes is None else (len(axes) == 1 if (_ta is tuple or _ta is list) else _ta is int)
+        C2 = execution is None and (options is None or (type(options) is dict and not options))
+
+        if C2:
+            if C1:
+                return _fft_impl.create_key_single_axis_with_options_and_execution_none_equal_none(
+                    shape,
+                    strides,
+                    axes,
+                    dtype,
+                    package,
+                    operand_device_id,
+                    prolog,
+                    epilog,
+                    strides_in_bytes,
+                )
+            return _fft_impl.create_key_with_options_and_execution_none_equal_none(
+                shape,
+                strides,
+                axes,
+                dtype,
+                package,
+                operand_device_id,
+                prolog,
+                epilog,
+                strides_in_bytes,
             )
 
-        if strides is None:
-            # Default to a row-major layout.
-            strides = tuple(calculate_strides(shape, reversed(range(len(shape)))))
-        elif len(strides) != len(shape):
-            raise ValueError(f"The length of 'strides' ({len(strides)}) must match the length of 'shape' ({len(shape)}).")
+        if C1:
+            return _fft_impl.create_key_single_axis(
+                shape,
+                strides,
+                axes,
+                dtype,
+                options,
+                package,
+                operand_device_id,
+                execution,
+                prolog,
+                epilog,
+                strides_in_bytes,
+            )
 
-        options, execution = setup_options_and_execution(memory_space, options, execution)
-        plan_args, _ = _compute_fft_plan_args_and_traits(
-            shape, strides, dtype, axes=axes, options=options, execution=execution, inplace=options.inplace
+        # neither C1 nor C2: fully general
+        return _fft_impl.create_key(
+            shape,
+            strides,
+            axes,
+            dtype,
+            options,
+            package,
+            operand_device_id,
+            execution,
+            prolog,
+            epilog,
+            strides_in_bytes,
         )
-        return create_fft_key(plan_args, execution, prolog=prolog, epilog=epilog)
 
     def __enter__(self):
         return self
@@ -1844,34 +1498,36 @@ class FFT:
         else:
             return package_name if package_name != "cupy" else "cupy_host"
 
-    def _get_or_create_stream_maybe(self, stream: AnyStream) -> tuple[StreamHolder | None, StreamHolder | None]:
-        if self.execution_space == "cuda":
-            assert isinstance(self.device_id, int), self.device_id
-            stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-            return stream_holder, stream_holder
-        elif self.memory_space == "cuda":
-            assert isinstance(self.operand_device_id, int), self.operand_device_id
-            operand_device_steam = utils.get_or_create_stream(self.operand_device_id, stream, self.package)
-            return None, operand_device_steam
-        else:
-            return None, None
+    def _allocate_result_operand(self, stream_holder: StreamHolder | None, log_debug, no_context: bool = False):
+        """Allocate the output tensor.
 
-    def _allocate_result_operand(self, exec_stream_holder: StreamHolder | None, log_debug):
+        If ``no_context`` is ``True``, the output is allocated without entering the device
+        or stream context, and ``stream_holder`` is ignored. The caller must have made the
+        execution device and ``stream_holder``'s stream current, and the result class must
+        implement ``_empty_assuming_contexts_set``. Pass the workspace's
+        ``supports_no_context`` so the output and workspace allocations agree.
+        """
         if log_debug:
             self.logger.debug("Beginning output (empty) tensor creation...")
             self.logger.debug(
                 f"The output tensor shape = {self.plan_traits.result_shape} with strides = "
                 f"{self.plan_traits.result_strides} and data type '{self.result_data_type}'."
             )
-        result = utils.create_empty_tensor(
-            self.result_class,
-            self.plan_traits.result_shape,
-            self.result_data_type,
-            self.device_id,
-            exec_stream_holder,
-            verify_strides=False,  # the strides are computed so that they are contiguous
-            strides=self.plan_traits.result_strides,
-        )
+        result_class = self.result_class
+        if no_context:
+            result = result_class._empty_assuming_contexts_set(  # type: ignore[attr-defined]
+                self.plan_traits.result_shape,
+                self.result_data_type,
+                self.plan_traits.result_strides,
+            )
+        else:
+            result = result_class.empty(
+                self.plan_traits.result_shape,
+                self.execution_device_id,
+                dtype=self.result_data_type,
+                strides=self.plan_traits.result_strides,
+                stream_holder=stream_holder,
+            )
         if log_debug:
             self.logger.debug("The output (empty) tensor has been created.")
         return result
@@ -1899,10 +1555,10 @@ class FFT:
     def plan(
         self,
         *,
-        prolog: DeviceCallable | None = None,
-        epilog: DeviceCallable | None = None,
+        prolog: DeviceCallable | dict[str, Any] | None = None,
+        epilog: DeviceCallable | dict[str, Any] | None = None,
         stream: AnyStream | None = None,
-        direction: FFTDirection | None = None,
+        direction: FFTDirection | str | int | None = None,
     ):
         """Plan the FFT.
 
@@ -1925,116 +1581,123 @@ class FFT:
         log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
         if self.fft_planned:
-            self.logger.debug("The FFT has already been planned, and redoing the plan is not supported.")
+            if log_debug:
+                self.logger.debug("The FFT has already been planned, and redoing the plan is not supported.")
             return
 
-        if self.execution_space == "cpu":
-            stream_holder = None
-            if prolog is not None or epilog is not None:
-                raise ValueError("The 'prolog' and 'epilog' are not supported with CPU 'execution'.")
-        else:
-            assert isinstance(self.device_id, int)
-            stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-
-            # Set stream for the FFT.
-            cufft.set_stream(self.handle, stream_holder.ptr)
-
-            # Set LTO-IR callbacks, if present.
-            prolog = utils.check_or_create_options(DeviceCallable, prolog, "prolog", keep_none=True)
-            epilog = utils.check_or_create_options(DeviceCallable, epilog, "epilog", keep_none=True)
-            if not _is_lto_supported_shape(
-                self.plan_traits,
-                self.fft_abstract_type,
-                self.operand_data_type,
-                prolog,
-                epilog,
-            ):
-                cb_kind = "prologs" if self.fft_abstract_type == "R2C" else "epilogs"
-                raise ValueError(
-                    f"CUFFT_NOT_SUPPORTED\n"
-                    f"cuFFT 12.3.x (CUDA 13.3) does not support LTO {cb_kind} for "
-                    f"{self.fft_abstract_type} FFT. "
-                    f"As a workaround, you may: "
-                    f"1. upgrade to CUDA 13.4 or later, "
-                    f"2. apply the callback only on the complex side (epilog for R2C, prolog for C2R), "
-                    f"3. adjust the real operand size to comprise prime factors not larger than 127"
-                )
-            set_prolog_and_epilog(self.handle, prolog, epilog, self.operand_data_type, self.result_data_type, self.logger)
-
-        # Get all the arguments to xt_make_plan_many except for the first (the handle).
-        if self.inplace:
-            check_inplace_overlapping_layout(self.operand.shape, self.operand.strides)
-            if self.operand_backup is not None:
-                check_inplace_overlapping_layout(self.operand_backup.shape, self.operand_backup.strides)
-
-        plan_args = create_xt_plan_args(
-            plan_traits=self.plan_traits,
-            fft_abstract_type=self.fft_abstract_type,
-            operand_data_type=self.operand_data_type,
-            inplace=self.inplace,
-        )
-
-        if log_debug:
-            self.logger.debug(f"The FFT key (sans callback) is {self.key_from_user_operand}.")
-
-            self.logger.debug(
-                f"The operand CUDA type is {NAME_TO_DATA_TYPE[self.operand_data_type].name}, and the result CUDA type is "
-                f"{NAME_TO_DATA_TYPE[self.result_data_type].name}."
-            )
-            self.logger.debug(f"The CUDA type used for compute is {NAME_TO_DATA_TYPE[self.compute_data_type].name}.")
-        if log_info:
-            self.logger.info("Starting FFT planning...")
-
-        if self.execution_space == "cpu":
-            if direction is not None:
-                direction = self._get_validate_direction(direction)
-            if self.inplace:
-                result_ptr = self.operand.data_ptr
+        with self._device_scope:
+            if self.execution_space == "cpu":
+                stream_holder = None
+                if prolog is not None or epilog is not None:
+                    raise ValueError("The 'prolog' and 'epilog' are not supported with CPU 'execution'.")
             else:
-                # FFTW3 API requires passing pointers to the input and output during
-                # planning. Passing different pointers to (properly strided and aligned)
-                # data in subsequent execute calls is supported, but it is not clear what
-                # planning is allowed to do with the provided pointers. For one, planning
-                # can compare the two pointers for equality to decide if it is inplace or
-                # out-of-place operation. To avoid subtle issues, just preallocate the
-                # result tensor earlier.
-                self._preallocated_result = self._allocate_result_operand(None, True)
-                result_ptr = self._preallocated_result.data_ptr  # type: ignore[attr-defined, union-attr]
-            precision, *plan_args = fftw_plan_args(
-                plan_args,
-                self.operand.data_ptr,
-                result_ptr,
-                fft_abstract_type=self.fft_abstract_type,
-                direction=direction,
-            )
-            with utils.host_call_ctx(timing=log_info) as elapsed:
-                fftw.plan_with_nthreads(precision, self.execution_options.num_threads)  # type: ignore[union-attr]
-                try:
-                    assert self.handle is None
-                    self.handle = fftw.plan_many(precision, *plan_args)
-                except OverflowError as e:
+                stream_holder = self._stream_resolver(stream)
+
+                # Set stream for the FFT.
+                cufft.set_stream(self.handle, stream_holder.ptr)  # type: ignore[union-attr]
+
+                # Set LTO-IR callbacks, if present.
+                prolog = utils.check_or_create_options(DeviceCallable, prolog, "prolog", keep_none=True)
+                epilog = utils.check_or_create_options(DeviceCallable, epilog, "epilog", keep_none=True)
+                if not _is_lto_supported_shape(
+                    self.plan_traits,
+                    self.fft_abstract_type,
+                    self.operand_data_type,
+                    prolog,
+                    epilog,
+                ):
+                    cb_kind = "prologs" if self.fft_abstract_type == "R2C" else "epilogs"
                     raise ValueError(
-                        "Currently, the CPU FFT only supports the problem sizes that "
-                        "can be expressed as 32-bit signed integer. "
-                        "Tensors with shape extents or stride larger than "
-                        "`2147483647` are not currently supported."
-                    ) from e
-        else:
-            # FIXME: Move creation of stream_holder into this block, so assertion is not
-            # needed
-            assert isinstance(self.device_id, int), self.device_id
-            assert stream_holder is not None
-            with utils.cuda_call_ctx(stream_holder, blocking=True, timing=log_info) as (
-                self.last_compute_event,
-                elapsed,
-            ):
-                assert self.workspace is not None  # cuda execution space => workspace was created
-                self.workspace.set_size(int(cufft.xt_make_plan_many(self.handle, *plan_args)))
+                        f"CUFFT_NOT_SUPPORTED\n"
+                        f"cuFFT 12.3.x (CUDA 13.3) does not support LTO {cb_kind} for "
+                        f"{self.fft_abstract_type} FFT. "
+                        f"As a workaround, you may: "
+                        f"1. upgrade to CUDA 13.4 or later, "
+                        f"2. apply the callback only on the complex side (epilog for R2C, prolog for C2R), "
+                        f"3. adjust the real operand size to comprise prime factors not larger than 127"
+                    )
+                set_prolog_and_epilog(self.handle, prolog, epilog, self.operand_data_type, self.result_data_type, self.logger)
 
-        self.fft_planned = True
+            # Get all the arguments to xt_make_plan_many except for the first (the handle).
+            if self.inplace:
+                check_inplace_overlapping_layout(self.internal_operand_layout)
+                if self.operand_backup is not None:
+                    backup_layout = StridedLayout(
+                        self.operand_backup.shape, self.operand_backup.strides, self.operand_backup.itemsize
+                    )
+                    check_inplace_overlapping_layout(backup_layout)
 
-        if log_info and elapsed.data is not None:
-            self.logger.info(f"The FFT planning phase took {elapsed.data:.3f} ms to complete.")
+            plan_args = create_xt_plan_args(
+                plan_traits=self.plan_traits,
+                fft_abstract_type=self.fft_abstract_type,
+                operand_data_type=self.operand_data_type,
+                inplace=self.inplace,
+            )
+
+            if log_debug:
+                self.logger.debug(f"The FFT key (sans callback) is {self.key_from_user_operand}.")
+
+                self.logger.debug(
+                    f"The operand CUDA type is {NAME_TO_DATA_TYPE[self.operand_data_type].name}, and the result CUDA type is "
+                    f"{NAME_TO_DATA_TYPE[self.result_data_type].name}."
+                )
+                self.logger.debug(f"The CUDA type used for compute is {NAME_TO_DATA_TYPE[self.compute_data_type].name}.")
+            if log_info:
+                self.logger.info("Starting FFT planning...")
+
+            if self.execution_space == "cpu":
+                if direction is not None:
+                    direction = self._get_validate_direction(direction)
+                if self.inplace:
+                    result_ptr = self.operand.data_ptr
+                else:
+                    # cuFFT API requires passing pointers to the input and output during
+                    # planning. Passing different pointers to (properly strided and
+                    # aligned) data in subsequent execute calls is supported, but it is
+                    # not clear what planning is allowed to do with the provided pointers.
+                    # For one, planning can compare the two pointers for equality to
+                    # decide if it is inplace or out-of-place operation. To avoid subtle
+                    # issues, just preallocate the result tensor earlier.
+                    self._preallocated_result = self._allocate_result_operand(None, log_debug)
+                    result_ptr = self._preallocated_result.data_ptr  # type: ignore[attr-defined, union-attr]
+                precision, *plan_args = fftw_plan_args(
+                    plan_args,
+                    self.operand.data_ptr,
+                    result_ptr,
+                    fft_abstract_type=self.fft_abstract_type,
+                    direction=direction,
+                )
+                with utils.host_call_ctx(timing=log_info) as elapsed:
+                    fftw.plan_with_nthreads(precision, self.execution_options.num_threads)  # type: ignore[union-attr]
+                    try:
+                        assert self.handle is None
+                        self.handle = fftw.plan_many(precision, *plan_args)
+                    except OverflowError as e:
+                        raise ValueError(
+                            "Currently, the CPU FFT only supports the problem sizes that "
+                            "can be expressed as 32-bit signed integer. "
+                            "Tensors with shape extents or stride larger than "
+                            "`2147483647` are not currently supported."
+                        ) from e
+            else:
+                assert stream_holder is not None
+                assert self._cuda_scopes is not None
+
+                # Planning uses no operand or workspace memory: no last_compute_event.
+                with self._cuda_scopes.launch_scope(stream_holder, timing=log_info) as (_, elapsed):
+                    assert self.workspace is not None  # cuda execution space => workspace was created
+                    self.workspace.set_size(int(cufft.xt_make_plan_many(self.handle, *plan_args)))
+
+                # Record whether a workspace is needed.
+                self._use_workspace = self.workspace.size != 0
+                # Even without scratch workspace, C2R needs a completion event
+                # to order freeing its private input copy after cuFFT finishes.
+                self._needs_event = self._use_workspace or self.fft_abstract_type == "C2R" or self.blocking
+
+            self.fft_planned = True
+
+            if log_info and elapsed.data is not None:
+                self.logger.info(f"The FFT planning phase took {elapsed.data:.3f} ms to complete.")
 
     def _maybe_wait_c2r_aux_buffer_on_last_compute(self):
         """
@@ -2052,7 +1715,21 @@ class FFT:
         ):
             self.c2r_buffer_stream.wait(self.last_compute_event)
 
-    def _reset_operand_validate(self, operand):
+    def _reset_axes(self, operand, axes) -> tuple[int, ...]:
+        """
+        (private) The FFT axes a reset uses: the current ones for ``None``, else ``axes``
+        normalized against the new operand's rank, which a reset can change.
+        Unlike in __init__, ``None`` does not mean all axes: in a reset, an argument that
+        is not passed leaves the object unchanged.
+        """
+        if axes is None:
+            return self.axes
+        # Normalize the axes as __init__ does (e.g. -1 is the new operand's last axis) and
+        # reject out-of-range or repeated ones: the key and the plan traits expect
+        # non-negative, distinct axes (the traits code indexes the shape with them).
+        return validate_axes(axes, len(operand.shape))
+
+    def _reset_operand_validate(self, operand, normalized_axes: tuple[int, ...]):
         """(private method) Validate operand compatibility.
         This method is used by :meth:`reset_operand` to validate that the new
         user-provided operand satisfies all the requirements listed in
@@ -2060,6 +1737,8 @@ class FFT:
 
         Args:
             operand: The new operand tensor to validate.
+            normalized_axes: The normalized FFT axes for the new
+                             operand (see :meth:`_reset_axes`).
 
         Raises:
             TypeError: If the library package doesn't match.
@@ -2072,6 +1751,8 @@ class FFT:
         if self.package != package:
             message = f"Library package mismatch: '{self.package}' => '{package}'"
             raise TypeError(message)
+
+        check_no_lazy_conjugation(operand, name="an FFT operand")
 
         # Validate data type match
         utils.check_attribute_match(self.operand_data_type, operand.dtype, "data type")
@@ -2098,182 +1779,204 @@ class FFT:
         assert self.key_from_user_operand is not None, "Internal error: key_from_user_operand not set."
 
         try:
-            # Pass inplace explicitly to match what create_key() does.
-            new_plan_args, _ = _compute_fft_plan_args_and_traits(
-                operand.shape,
-                operand.strides,
-                operand.dtype,
-                axes=self.axes,
-                options=self.options,
-                execution=self.execution_options,
-                inplace=self.options.inplace,
-                memory_space=operand.device,
-            )
-            new_key = create_fft_key(new_plan_args, self.execution_options)
+            if self.memory_space != self.execution_space or self.fft_abstract_type == "C2R":
+                # Also caches the copy layout for _reset_operand_apply.
+                new_key, _ = self._key_and_copy_strides(operand, normalized_axes)
+            else:
+                new_key = _fft_impl.create_key(
+                    operand.shape,
+                    operand.strides,
+                    normalized_axes,
+                    operand.dtype,
+                    self.options,
+                    operand.name,
+                    operand.device_id,
+                    self.execution_options,
+                    None,
+                    None,
+                )
         except UnsupportedLayoutError:
             new_key = None
 
         if self.key_from_user_operand != new_key:
-            self.logger.debug(f"The FFT key corresponding to the original operand is: {self.key_from_user_operand}.")
+            if self.logger.isEnabledFor(logging.DEBUG):
+                self.logger.debug(f"The FFT key corresponding to the original operand is: {self.key_from_user_operand}.")
             if new_key is None:
-                self.logger.debug(
-                    "The FFT key for the new operand cannot be computed since the layout "
-                    f"(shape = {operand.shape}, strides = {operand.strides}) and axes = {self.axes} combination "
-                    "is unsupported."
-                )
-            else:
+                if self.logger.isEnabledFor(logging.DEBUG):
+                    self.logger.debug(
+                        "The FFT key for the new operand cannot be computed since the layout "
+                        f"(shape = {operand.shape}, strides = {operand.strides}) and axes = {normalized_axes} combination "
+                        "is unsupported."
+                    )
+            elif self.logger.isEnabledFor(logging.DEBUG):
                 self.logger.debug(f"The FFT key corresponding to the new operand is: {new_key}.")
             raise ValueError(
-                "The new operand's traits (data type, shape, or strides) are incompatible with that of the original operand."
+                "The new operand's traits (data type, shape, or strides), combined with the FFT axes, are incompatible "
+                "with the existing FFT plan."
             )
 
-        # Validation passed. No updates needed because:
+        # Validation passed. The immutable plan state remains valid because:
         # - key_from_user_operand == new_key
         # - plan_args_from_user_operand produces same key, get_key() returns correct value
-        # - plan_traits stays unchanged (copy produces the same layout)
-        self.logger.debug("Validation passed; no updates needed since keys match.")
+        # The mutable operand state (axes, layout, and plan traits) is updated separately.
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug("Validation passed; the new operand is compatible with the existing plan.")
 
-    def _update_plan_traits_for_new_operand(self, new_operand_shape, new_operand_strides):
+    def _prepare_reset_state(
+        self, operand, axes: tuple[int, ...], *, enable_logging: bool = True
+    ) -> tuple[StridedLayout, PlanTraits | None]:
         """
-        (private) Recompute plan_traits.result_shape/strides after
-        a reset whose operand has different properties but a matching key.
+        Prepare the layout-dependent reset state without mutating this object.
 
-        Args:
-            new_operand_shape: Shape of the internal buffer. Batch
-                dimensions may differ from the original (e.g.
-                (2,3,64) -> (3,2,64) with axes=(2,)).
-            new_operand_strides: Strides of the internal buffer. Used to
-                recompute the result axis order.
-
-        The FFT axis sizes in result_shape may differ from the operand
-        (R2C/C2R), so we preserve them from the old result_shape and only
-        replace the batch dimensions from the new operand.
-
-        The axis order used to compute result_strides depends on the
-        layout strategy chosen at plan time (stored in
-        plan_traits.optimized_result_layout):
-        - Natural: axis_order_in_memory (mirrors the operand layout).
-        - Optimized: reversed FFT axes + batch axes sorted by stride.
+        ``None`` for the returned traits means that the current traits remain valid.
         """
-        new_shape = list(new_operand_shape)
-        old_result_shape = self.plan_traits.result_shape
-        # Preserve FFT axis sizes (they differ from operand for R2C/C2R).
-        for ax in self.plan_traits.ordered_axes:
-            new_shape[ax] = old_result_shape[ax]
-        new_result_shape = tuple(new_shape)
-
-        if self.plan_traits.optimized_result_layout:
-            fft_axes_set = set(self.plan_traits.ordered_axes)
-            batch_axes = [a for a in range(len(new_operand_shape)) if a not in fft_axes_set]
-            axis_order = tuple(
-                list(reversed(self.plan_traits.ordered_axes))
-                + sorted(batch_axes, key=lambda v: (new_operand_strides[v], new_operand_shape[v]))
+        new_layout = StridedLayout(operand.shape, operand.strides, operand.itemsize)
+        new_plan_traits = None
+        if axes != self.axes or new_layout != self.internal_operand_layout:
+            new_plan_traits = _fft_impl.compute_plan_traits(
+                operand.shape,
+                operand.strides,
+                axes,
+                operand.itemsize,
+                operand.dtype,
+                self.execution_options.name,
+                self.fft_abstract_type,
+                self.options.last_axis_parity,
+                _RESULT_LAYOUT_IGNORED if self.options.inplace else self.options.result_layout,
+                # reset_operand_unchecked() skips the DEBUG trace of the plan traits.
+                # The null logger, not None, keeps an unsupported layout raising
+                # as in reset_operand().
+                self.logger if enable_logging else NULL_PLAN_TRAITS_LOGGER,
             )
-        else:
-            axis_order = axis_order_in_memory(new_operand_shape, new_operand_strides)
+        return new_layout, new_plan_traits
 
-        self.plan_traits.result_shape = new_result_shape
-        self.plan_traits.result_strides = calculate_strides(new_result_shape, axis_order)
+    def _commit_reset_state(
+        self,
+        operand,
+        operand_backup,
+        axes: tuple[int, ...],
+        layout: StridedLayout,
+        plan_traits: PlanTraits | None,
+    ):
+        """Commit fully prepared mutable operand state."""
+        self.operand = operand
+        self.operand_backup = operand_backup
+        self.axes = axes
+        self.operand_dim = len(operand.shape)
+        self.internal_operand_layout = layout
+        self._operand_released = False
+        self._c2r_operand_stale = False
+        if plan_traits is not None:
+            self.plan_traits = plan_traits
+            # A CPU result preallocated by plan() has the previous result layout.
+            self._preallocated_result = None
 
-    def _update_layout_and_plan_traits_if_needed(self):
+    def _update_layout_and_plan_traits_if_needed(self, *, enable_logging: bool = True):
         """
-        (private) Update internal_operand_layout from the current internal operand,
-        and recompute plan_traits if shape or strides changed.
+        Update layout-derived state after an unchecked direct operand swap.
 
-        The comparison is against self.operand (the internal buffer), not the
-        user's original operand. For cross-space scenarios, the internal
-        buffer is always a contiguous copy, so stride-only user changes are
-        invisible here — which is correct because cuFFT sees contiguous data.
+        This method is used only when execution and memory space match, the transform is
+        not C2R, and the FFT axes are unchanged.
 
-        When does _update_plan_traits_for_new_operand get called?
-        The columns below refer to the *internal buffer* (self.operand),
-        not the user's original operand.
+        When are plan traits recomputed?
 
-                                                  internal   internal
-                                                  shape      strides   plan_traits
-            Scenario (user's operand)             changed    changed   updated
-            --------------------------------      --------   --------  -----------
-            Same operand (no change)              No         No        No
-            Different shape, same-space           Yes        Yes       Yes
-            Different shape, cross-space          Yes        Yes       Yes
-            Different strides only, same-space    No         Yes       Yes
-            Different strides only, cross-space   No         No        No
-              (cross-space copy is always contiguous, so internal strides
-               are unchanged regardless of the user's strides)
+        ===========================  ==============  ===================
+        Internal operand             Layout changed  Plan traits updated
+        ===========================  ==============  ===================
+        Same shape and strides       No              No
+        Different shape or strides   Yes             Yes
+        ===========================  ==============  ===================
         """
-        new_layout = TensorLayout(shape=self.operand.shape, strides=self.operand.strides)
-        if tuple(self.internal_operand_layout.shape) != tuple(new_layout.shape) or tuple(
-            self.internal_operand_layout.strides
-        ) != tuple(new_layout.strides):
-            self._update_plan_traits_for_new_operand(new_layout.shape, new_layout.strides)
+        new_layout = StridedLayout(self.operand.shape, self.operand.strides, self.operand.itemsize)
+        if new_layout == self.internal_operand_layout:
+            return
+        layout, plan_traits = self._prepare_reset_state(self.operand, self.axes, enable_logging=enable_logging)
+        self._commit_reset_state(self.operand, self.operand_backup, self.axes, layout, plan_traits)
 
-        # Always update: the new operand may have a different layout but a
-        # compatible key. Class invariant: self.internal_operand_layout
-        # always reflects the layout of the currently stored operand.
-        self.internal_operand_layout = new_layout
+    def _key_and_copy_strides(self, operand, axes: tuple[int, ...]) -> tuple[tuple, tuple[int, ...]]:
+        """
+        The key (without callbacks) for ``operand`` along ``axes``, and the strides of the
+        internal copy of ``operand`` (C2R or across memory spaces), which the key describes
+        (see ``_fft_impl.create_key_and_copy_strides``). Caches the copy strides by the
+        operand's shape and strides and ``axes``.
+        """
+        key, copy_strides = _fft_impl.create_key_and_copy_strides(
+            operand.shape,
+            operand.strides,
+            axes,
+            operand.dtype,
+            self.options,
+            operand.name,
+            operand.device_id,
+            self.execution_options,
+        )
+        self._copy_layout = (tuple(operand.shape), tuple(operand.strides), axes, copy_strides)
+        return key, copy_strides
 
-    def _reset_operand_set_stream_and_update_operand(self, operand, stream: AnyStream | None):
-        """(private method) Set the stream, copy the operand, and update layout information.
-        This method is used by ``reset_operand()`` after validation has passed.
-        It performs the following operations:
+    def _copy_strides(self, operand, axes: tuple[int, ...]) -> tuple[int, ...]:
+        """
+        The strides of the internal copy of ``operand`` along ``axes``, from the cache
+        when the operand's shape and strides and ``axes`` are unchanged.
+        """
+        cached = self._copy_layout
+        if cached is not None and cached[:3] == (tuple(operand.shape), tuple(operand.strides), axes):
+            return cached[3]
+        return self._key_and_copy_strides(operand, axes)[1]
 
-        1. Gets or creates the execution and operand streams
-        2. Sets the stream for the cuFFT handle (for CUDA execution)
-        3. Copies the operand tensor if necessary (reallocates when shape changed)
-        4. Updates internal_operand_layout and plan_traits if needed
+    def _reset_operand_apply(self, operand, stream_holder: StreamHolder | None, axes: tuple[int, ...]):
+        """(private method) Apply a validated reset: install or copy the operand, and update
+        layout information. This method is used by ``reset_operand()`` after validation has
+        passed. It performs the following operations:
+
+        1. Copies the operand tensor if necessary (reallocates when shape changed), ordered
+           on the stream that ``reset_operand()`` resolved before changing any state
+        2. Updates internal_operand_layout and plan_traits if needed
 
         Args:
             operand: The validated operand tensor to use.
-            stream: Optional stream to use for execution.
-                    If None, a stream is created or retrieved.
+            stream_holder: The stream to use for execution, resolved by ``reset_operand()``.
+            axes: The normalized axes for the new operand.
         """
 
-        exec_stream_holder, operand_stream_holder = self._get_or_create_stream_maybe(stream)
-        self.logger.info(
-            "The specified stream for reset_operand() is "
-            f"{(exec_stream_holder or operand_stream_holder) and (exec_stream_holder or operand_stream_holder).obj}."  # type: ignore[union-attr]
-        )
+        log_info = self.logger.isEnabledFor(logging.INFO)
 
-        # Allocate a new internal buffer when the previous one was released
-        # or when the new operand has a different shape (e.g., same FFT key but
-        # rearranged batch dimensions). copy_() rejects incompatible shapes
-        # due to broadcasting, and the underlying tensor type varies across
-        # backends, so there is no uniform reshape; we reallocate instead.
-        needs_reallocation = self._operand_released or self.operand.shape != operand.shape
-        if needs_reallocation:
-            # When the shape changes, the old self.operand buffer is implicitly
-            # released here (replaced by the new allocation). For the C2R
-            # same-space case this is an internal aux buffer the user cannot
-            # stream-order against; in the other cases the old buffer is
-            # either the user's tensor (same-space non-C2R, user orders) or a
-            # cross-space mirror (cross-space operations are blocking).
-            # When the operand was already released, release_operand() already
-            # performed this ordering, so we skip it here.
-            if not self._operand_released:
-                self._maybe_wait_c2r_aux_buffer_on_last_compute()
-            self.operand, self.operand_backup = _allocate_operand_or_identity(
-                operand,
-                operand_stream_holder,
-                self.execution_space,
-                self.memory_space,
-                self.device_id,
-                self.fft_abstract_type,
-                self.logger,
-            )
+        needs_reallocation = False
+        if self.execution_space == self.memory_space and self.fft_abstract_type != "C2R":
+            # The FFT runs on the user's operand.
+            new_operand, new_operand_backup = operand, None
         else:
-            self.operand, self.operand_backup = _copy_operand_or_identity(
-                self.operand,
-                operand,
-                operand_stream_holder,
-                self.execution_space,
-                self.memory_space,
-                self.fft_abstract_type,
-                self.logger,
+            # The FFT runs on an internal copy. Allocate a new one when the previous one was
+            # released, when the new operand has a different shape (e.g., same FFT key but
+            # rearranged batch dimensions), or when the copy layout changes (e.g. a square
+            # `a` copied in K order, then `a.T` with the FFT along axis 0). copy_() rejects
+            # incompatible shapes due to broadcasting, and the underlying tensor type varies
+            # across backends, so there is no uniform reshape; we reallocate instead.
+            copy_strides = self._copy_strides(operand, axes)
+            needs_reallocation = (
+                self._operand_released
+                or self.operand.shape != operand.shape
+                or copy_strides != self.internal_operand_layout.strides
             )
+            if log_info and self.fft_abstract_type == "C2R":
+                self.logger.info("For C2R FFT, the input is copied to avoid being overwritten by the FFT.")
+            if needs_reallocation:
+                # The old self.operand buffer is implicitly released here (replaced by
+                # the new allocation). For the C2R same-space case this is an internal
+                # aux buffer the user cannot stream-order against; otherwise it is a
+                # cross-space mirror (cross-space operations are blocking).
+                # When the operand was already released, release_operand() already
+                # performed this ordering, so we skip it here.
+                if not self._operand_released:
+                    self._maybe_wait_c2r_aux_buffer_on_last_compute()
+                new_operand = _allocate_copy(operand, copy_strides, self.execution_device_id, stream_holder)
+            else:
+                new_operand = self.operand
+                new_operand.copy_(operand, stream_holder=stream_holder)
+            # Across memory spaces, the backup holds the user's operand.
+            new_operand_backup = None if self.execution_space == self.memory_space else operand
 
-        # No-op for non-C2R; for C2R same-space, the operand copy above
-        # provides fresh data so the stale flag can be cleared.
-        self._c2r_operand_stale = False
+        layout, plan_traits = self._prepare_reset_state(new_operand, axes)
+        self._commit_reset_state(new_operand, new_operand_backup, axes, layout, plan_traits)
 
         if (
             needs_reallocation
@@ -2281,26 +1984,26 @@ class FFT:
             and self.execution_space == self.memory_space
             and self.fft_abstract_type == "C2R"
         ):
-            assert operand_stream_holder is not None
-            self.c2r_buffer_stream = operand_stream_holder.obj
-
-        self._update_layout_and_plan_traits_if_needed()
+            assert stream_holder is not None
+            self.c2r_buffer_stream = stream_holder.obj
 
         # Log final result layout
-        self.logger.info(
-            f"The reset operand shape = {self.internal_operand_layout.shape}, "
-            f"and strides = {self.internal_operand_layout.strides}."
-        )
+        if log_info:
+            self.logger.info(
+                f"The reset operand shape = {self.internal_operand_layout.shape}, "
+                f"and strides = {self.internal_operand_layout.strides}."
+            )
         result_shape, result_strides = (
             (self.internal_operand_layout.shape, self.internal_operand_layout.strides)
             if self.inplace
             else (self.plan_traits.result_shape, self.plan_traits.result_strides)
         )
-        self.logger.info(f"The result shape = {result_shape}, and strides = {result_strides}.")
-        self.logger.info("The operand has been reset to the specified operand.")
+        if log_info:
+            self.logger.info(f"The result shape = {result_shape}, and strides = {result_strides}.")
+            self.logger.info("The operand has been reset to the specified operand.")
 
     @utils.precondition(_check_valid_fft)
-    def reset_operand(self, operand, *, stream: AnyStream | None = None):
+    def reset_operand(self, operand, *, axes: Sequence[int] | None = None, stream: AnyStream | None = None):
         """
         Reset the operand held by this :class:`FFT` instance to a new compatible
         operand for subsequent execution.
@@ -2310,13 +2013,31 @@ class FFT:
                 The new operand is considered compatible if all the
                 following properties match with the previous one:
 
-                - The problem specification key for the new operand. Generally the keys will
-                  match if the operand shares the same layout (shape, strides and data
-                  type). The keys may still match for certain operands with different
-                  layout, see :meth:`create_key` for details.
+                - The problem specification key for the new operand along ``axes``.
+                  Generally the keys will match if the operand shares the same layout
+                  (shape, strides and data type). The keys may still match for certain
+                  operands with a different layout (shape, rank or strides), see
+                  :meth:`create_key` for details.
                 - The package that the new operand belongs to.
                 - The memory space of the new operand (CPU or GPU).
                 - The device that new operand belongs to if it is on GPU.
+
+            axes: The axes along which the FFT runs on the new operand:
+
+                - If ``None`` (the default), the FFT keeps its current axes.
+                - If a sequence of ints, the FFT runs on those axes of the new operand.
+
+                The new operand and the axes together determine whether the plan can be
+                reused (see ``operand``). For example, a plan for ``a`` along axis 1 can
+                be reused for ``a.T`` along axis 0, which is the same transform (see the
+                example below).
+
+                .. note::
+                    ``None`` does not mean the same as in the :class:`FFT` constructor and
+                    :meth:`create_key`, where it selects all axes of the operand. In a
+                    reset, ``None`` leaves the axes unchanged. To run the FFT on all axes
+                    of the new operand, pass them explicitly, e.g.
+                    ``axes=range(operand.ndim)``.
 
             stream: {stream}
 
@@ -2379,27 +2100,46 @@ class FFT:
             For more details, please refer to `inplace update example
             <https://github.com/NVIDIA/nvmath-python/tree/main/examples/fft/example05_stateful_inplace.py>`_.
 
+            The new operand may also have a different layout or FFT axes, as long as the
+            key still matches. For example, an FFT along axis 1 of a 2-D ndarray can be
+            reused for its transpose along axis 0 (the same transforms), without creating
+            a new plan:
+
+            >>> a = cp.random.rand(64, 128) + 1j * cp.random.rand(64, 128)
+            >>> with nvmath.fft.FFT(a, axes=(1,)) as f:
+            ...     f.plan()
+            ...     r1 = f.execute()
+            ...
+            ...     # Reuse the plan for a.T along axis 0: r2 equals r1.T.
+            ...     f.reset_operand(a.T, axes=(0,))
+            ...     r2 = f.execute()
+
         .. seealso::
             :meth:`reset_operand_unchecked`, :meth:`release_operand`
         """
-
-        self.logger.info("Resetting operand...")
+        if self.logger.isEnabledFor(logging.INFO):
+            self.logger.info("Resetting operand...")
 
         if operand is None:
             raise ValueError("reset_operand() requires a valid operand.")
 
-        operand = tensor_wrapper.wrap_operand(operand)
-        self._reset_operand_validate(operand)
-        self._reset_operand_set_stream_and_update_operand(operand, stream)
-        self._operand_released = False
+        with self._device_scope:
+            operand = tensor_wrapper.wrap_operand(operand)
+            normalized_axes = self._reset_axes(operand, axes)
+            self._reset_operand_validate(operand, normalized_axes)
+            # Resolve the stream before changing any state, so that an
+            # invalid stream leaves the object as it was.
+            stream_holder = self._stream_resolver(stream)
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info(f"The specified stream for reset_operand() is {stream_holder}.")
+            self._reset_operand_apply(operand, stream_holder, normalized_axes)
 
-    def reset_operand_unchecked(self, operand, *, stream: AnyStream | None = None):
+    def reset_operand_unchecked(self, operand, *, axes: Sequence[int] | None = None, stream: AnyStream | None = None):
         """
         .. experimental:: method
 
-        This method is a performance-optimized alternative to :meth:`reset_operand` that
-        eliminates validation and logging overhead, making it ideal for
-        performance-critical loops where operand compatibility is guaranteed by the caller.
+        Reset the operand as :meth:`reset_operand` does, but skip its operand-compatibility
+        checks and logging.
 
         Args:
             operand: A tensor (ndarray-like object) that is **guaranteed** by the user
@@ -2407,15 +2147,21 @@ class FFT:
                 See the ``operand`` parameter in :meth:`reset_operand` for the definition
                 of compatibility.
 
+            axes: Same meaning as the ``axes`` parameter in :meth:`reset_operand`
+                (``None``, the default, keeps the current axes, unlike in the :class:`FFT`
+                constructor), and **guaranteed** by the user to be compatible for the new
+                operand.
+
             stream: {stream}
 
         Returns:
             None
 
         Semantics:
-            The semantics are the same as in :meth:`reset_operand`,
-            except that this method does not perform any validation (e.g. package
-            match, data type match, key match, etc.) or logging.
+            The semantics are the same as in :meth:`reset_operand`, except that this method
+            skips the operand-compatibility checks (such as the package, data type, device
+            and key match) and logging. Explicitly passed ``axes`` are still checked to be
+            distinct and in range for the new operand.
 
         When to Use:
             - Performance-critical loops with repeated FFT executions on different operands
@@ -2434,7 +2180,7 @@ class FFT:
                 import nvmath
 
                 shape = (1024, 1024)
-                operand = cp.random.rand(*shape, dtype=cp.complex64)
+                operand = cp.ones(shape, dtype=cp.complex64)
 
                 fft = nvmath.fft.FFT(operand, execution="cuda")
                 with fft:
@@ -2481,64 +2227,79 @@ class FFT:
             :meth:`create_key`: For understanding FFT key compatibility.
             :func:`estimate_workspace_size`: For estimating workspace size.
         """
-        # Case 1: Same execution and memory space, non-C2R transform
-        # The user guarantees that the operand is in the same memory space as the original
-        # operand so we can directly update the operand reference without copying data.
-        # The TensorHolder wrapper is always alive (release_operand only clears
-        # .tensor), so we can unconditionally swap the inner tensor.
-        if self.execution_space == self.memory_space and self.fft_abstract_type != "C2R":
-            self.operand.tensor = operand
-            self.operand_backup = None
-            self._operand_released = False
-            self._update_layout_and_plan_traits_if_needed()
-            return
+        with self._device_scope:
+            normalized_axes = self._reset_axes(operand, axes)
+            axes_changed = normalized_axes != self.axes
 
-        # Cases 2 and 3 require data copying, so we need the stream
-        _, operand_stream_holder = self._get_or_create_stream_maybe(stream)
-        # and also require the wrapped operand
-        operand_wrapped = tensor_wrapper.wrap_operand(operand)
+            # Case 1: Same execution and memory space, non-C2R transform
+            # The user guarantees that the operand is in the same memory space as
+            # the original operand so we can directly update the operand
+            # reference without copying data.
+            if self.execution_space == self.memory_space and self.fft_abstract_type != "C2R":
+                if axes_changed:
+                    # Axis changes require new plan traits. Stage the state so a failure
+                    # leaves the current operand state intact.
+                    new_operand = self.operand.__class__(operand)
+                    layout, plan_traits = self._prepare_reset_state(new_operand, normalized_axes, enable_logging=False)
+                    self._commit_reset_state(new_operand, None, normalized_axes, layout, plan_traits)
+                else:
+                    # Reuse the existing wrapper when the axes are unchanged.
+                    self.operand.tensor = operand
+                    self.operand_backup = None
+                    self._update_layout_and_plan_traits_if_needed(enable_logging=False)
+                    self._operand_released = False
+                return
 
-        # Case 2: C2R transform with same execution and memory space
-        # Data must be copied to prevent cuFFT from overwriting the user's input buffer.
-        # This is a corner case that stems from cuFFT behavior.
-        if self.execution_space == self.memory_space:
-            needs_reallocation = self._operand_released or self.operand.shape != operand_wrapped.shape
-            if needs_reallocation:
-                self.operand = utils.create_empty_tensor(
-                    operand_wrapped.__class__,
-                    operand_wrapped.shape,
-                    operand_wrapped.dtype,
-                    self.device_id,
-                    operand_stream_holder,
-                    verify_strides=True,
-                    strides=operand_wrapped.strides,
+            # Cases 2 and 3 require data copying, so we need the stream
+            stream_holder = self._stream_resolver(stream)
+
+            # Case 2: C2R transform with same execution and memory space
+            # Data must be copied to prevent cuFFT from overwriting the user's input buffer.
+            # This is a corner case that stems from cuFFT behavior.
+            if self.execution_space == self.memory_space:
+                # The internal buffer has the class of the user's (compatible) operand.
+                operand_wrapped = self.operand.__class__(operand)
+                # A new copy layout needs a new buffer, as in _reset_operand_apply.
+                copy_strides = self._copy_strides(operand_wrapped, normalized_axes)
+                needs_reallocation = (
+                    self._operand_released
+                    or self.operand.shape != operand_wrapped.shape
+                    or copy_strides != self.internal_operand_layout.strides
                 )
-                if self.execution_space == "cuda":
-                    self.c2r_buffer_stream = operand_stream_holder.obj  # type: ignore[union-attr]
+                if needs_reallocation:
+                    if not self._operand_released:
+                        self._maybe_wait_c2r_aux_buffer_on_last_compute()
+                    new_operand = _allocate_copy(operand_wrapped, copy_strides, self.execution_device_id, stream_holder)
+                else:
+                    new_operand = self.operand
+                    new_operand.copy_(operand_wrapped, stream_holder=stream_holder)
+                layout, plan_traits = self._prepare_reset_state(new_operand, normalized_axes, enable_logging=False)
+                self._commit_reset_state(new_operand, None, normalized_axes, layout, plan_traits)
+                if needs_reallocation and self.execution_space == "cuda":
+                    self.c2r_buffer_stream = stream_holder.obj  # type: ignore[union-attr]
+                return
 
-            self.operand.copy_(operand_wrapped, stream_holder=operand_stream_holder)
-            self.operand_backup = None
-            self._operand_released = False
-            self._c2r_operand_stale = False
-            self._update_layout_and_plan_traits_if_needed()
-            return
-
-        # Case 3: Cross-space scenario (execution_space != memory_space)
-        # Example: CPU operand with CUDA execution, or CUDA operand with CPU execution.
-        # Data must be copied between memory spaces.
-        needs_reallocation = self._operand_released or self.operand.shape != operand_wrapped.shape
-        if needs_reallocation:
-            if self.execution_space == "cuda":
-                to_device = self.device_id
+            # Case 3: Cross-space scenario (execution_space != memory_space)
+            # Example: CPU operand with CUDA execution, or CUDA operand with CPU execution.
+            # Data must be copied between memory spaces.
+            # The internal operand is a mirror in the execution space; the backup has the
+            # class of the user's (compatible) operand.
+            assert self.operand_backup is not None, "Internal error."
+            operand_wrapped = self.operand_backup.__class__(operand)
+            # A new copy layout needs a new mirror, as in _reset_operand_apply.
+            copy_strides = self._copy_strides(operand_wrapped, normalized_axes)
+            needs_reallocation = (
+                self._operand_released
+                or self.operand.shape != operand_wrapped.shape
+                or copy_strides != self.internal_operand_layout.strides
+            )
+            if needs_reallocation:
+                new_operand = _allocate_copy(operand_wrapped, copy_strides, self.execution_device_id, stream_holder)
             else:
-                to_device = "cpu"
-            self.operand = operand_wrapped.to(to_device, operand_stream_holder)
-        else:
-            self.operand.copy_(operand_wrapped, stream_holder=operand_stream_holder)
-        self.operand_backup.tensor = operand_wrapped.tensor
-        self._operand_released = False
-        self._c2r_operand_stale = False
-        self._update_layout_and_plan_traits_if_needed()
+                new_operand = self.operand
+                new_operand.copy_(operand_wrapped, stream_holder=stream_holder)
+            layout, plan_traits = self._prepare_reset_state(new_operand, normalized_axes, enable_logging=False)
+            self._commit_reset_state(new_operand, operand_wrapped, normalized_axes, layout, plan_traits)
 
     @utils.precondition(_check_valid_fft)
     def release_operand(self):
@@ -2546,52 +2307,57 @@ class FFT:
         {release_operand}
         """
         if self._operand_released:
-            self.logger.info("Operand has already been released; nothing to do.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("Operand has already been released; nothing to do.")
             return
 
-        # We release the references to the user-provided
-        # operand and/or GPU mirrors of the user-provided operand
-        # and/or the internal auxiliary buffer for C2R transforms
-        # since it can be non-negligible memory.
-        # Note that we do not release the whole wrapper objects,
-        # but only their internal tensor references, which allow
-        # us to reuse them without re-wrapping saving some overhead.
+        with self._device_scope:
+            # We release the references to the user-provided
+            # operand and/or GPU mirrors of the user-provided operand
+            # and/or the internal auxiliary buffer for C2R transforms
+            # since it can be non-negligible memory.
+            # Note that we do not release the whole wrapper objects,
+            # but only their internal tensor references, which allow
+            # us to reuse them without re-wrapping saving some overhead.
 
-        # Case 1 (same-space, non-C2R):
-        #   self.operand is the user's tensor,
-        #   self.operand_backup is None.
-        # Case 2 (same-space, C2R):
-        #   self.operand references the internal auxiliary buffer
-        #   The user's tensor is not referenced. We must ensure the compute
-        #   that used this buffer has completed before releasing it.
-        # Case 3 (cross-space):
-        #   self.operand is an internal mirror, self.operand_backup
-        #   is the user's tensor. Release both.
+            # Case 1 (same-space, non-C2R):
+            #   self.operand is the user's tensor,
+            #   self.operand_backup is None.
+            # Case 2 (same-space, C2R):
+            #   self.operand references the internal auxiliary buffer
+            #   The user's tensor is not referenced. We must ensure the compute
+            #   that used this buffer has completed before releasing it.
+            # Case 3 (cross-space):
+            #   self.operand is an internal mirror, self.operand_backup
+            #   is the user's tensor. Release both.
 
-        self._maybe_wait_c2r_aux_buffer_on_last_compute()
-        self.c2r_buffer_stream = None
-        self.operand.tensor = None
-        if self.operand_backup is not None:
-            self.operand_backup.tensor = None
+            self._maybe_wait_c2r_aux_buffer_on_last_compute()
+            self.c2r_buffer_stream = None
+            self.operand.tensor = None
+            if self.operand_backup is not None:
+                self.operand_backup.tensor = None
 
-        self._operand_released = True
-        self.logger.info("User-provided operand has been released.")
+            self._operand_released = True
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("User-provided operand has been released.")
 
     def get_input_layout(self):
         """
         Returns a pair of tuples: shape and strides of the FFT input.
+        Strides are measured in elements.
 
         .. note::
             In some cases, the FFT operation requires taking a copy of the input tensor
             (e.g. C2R cuFFT, or provided tensor resides on CPU but FFT is executed on GPU).
-            The copied tensor strides may differ from the input tensor passed by the user,
-            if the original tensor's strides do not conform to dense C-like layout.
+            The copy is dense, in a layout that the FFT supports, so its strides may differ
+            from those of the input tensor passed by the user.
         """
         return self.internal_operand_layout.shape, self.internal_operand_layout.strides
 
     def get_output_layout(self):
         """
         Returns a pair of tuples: shape and strides of the FFT output.
+        Strides are measured in elements.
         """
         return (
             (self.internal_operand_layout.shape, self.internal_operand_layout.strides)
@@ -2599,19 +2365,20 @@ class FFT:
             else (self.plan_traits.result_shape, self.plan_traits.result_strides)
         )
 
-    def _check_valid_operand(self, *args, **kwargs):
+    def _check_valid_operand(self, what):
         """ """
-        what = kwargs["what"]
         if self._operand_released:
             raise RuntimeError(
                 f"{what} cannot be performed after the operand has been released. Use reset_operand() to provide a new "
                 f"operand before performing the {what.lower()}."
             )
 
-    @utils.precondition(_check_valid_fft)
-    @utils.precondition(_check_planned, "Execution")
-    @utils.precondition(_check_valid_operand, "Execution")
-    def execute(self, direction: FFTDirection | None = None, stream: AnyStream | None = None, release_workspace: bool = False):
+    def execute(
+        self,
+        direction: FFTDirection | str | int | None = None,
+        stream: AnyStream | None = None,
+        release_workspace: bool = False,
+    ):
         """
         Execute the FFT operation.
 
@@ -2624,12 +2391,40 @@ class FFT:
 
         Returns:
             The transformed operand, which remains on the same device and utilizes the same
-            package as the input operand. The data type and shape of the transformed operand
-            depend on the type of input operand:
+            package as the input operand. Let ``n`` be the input length along the last
+            transformed axis (``axes[-1]``). All other axes keep their input lengths.
 
             - For C2C FFT, the data type and shape remain identical to the input.
-            - For R2C and C2R FFT, both data type and shape differ from the input.
+            - For R2C FFT, the output is complex and has length ``n // 2 + 1`` along
+              the last transformed axis.
+            - For C2R FFT, the output is real and has length ``2 * (n - 1)`` along
+              the last transformed axis when :attr:`FFTOptions.last_axis_parity` is
+              ``'even'`` (the default), or ``2 * n - 1`` when it is ``'odd'``.
+
+        Semantics:
+            - Call :meth:`plan` before the first execution. To reuse the plan with
+              another compatible operand, pass it to :meth:`reset_operand`. After
+              :meth:`release_operand`, reset the operand before executing again.
+
+            - By default, each call returns a newly allocated result. For complex-to-complex
+              (C2C) transforms, setting ``inplace=True`` in :class:`FFTOptions` writes
+              the result into the input operand and returns it.
+
+            - A complex-to-real (C2R) transform can overwrite its input, so it runs on
+              an internal copy. Between calls to :meth:`execute`, you must call
+              :meth:`reset_operand` or :meth:`reset_operand_unchecked` to refresh that
+              copy from the same operand or another compatible one. If you skip the
+              reset, :meth:`execute` raises :class:`RuntimeError`, because the previous
+              execution may have overwritten the copy.
+
+            - With the default ``blocking="auto"``, CUDA execution on a GPU operand is
+              asynchronous. Set ``blocking=True`` in :class:`FFTOptions` to wait for
+              completion. The call always blocks if the operand is on the CPU or the
+              transform runs on the CPU.
         """
+        self._check_valid_fft()
+        self._check_planned(what="Execution")
+        self._check_valid_operand(what="Execution")
 
         if self.fft_abstract_type == "C2R" and self._c2r_operand_stale:
             raise RuntimeError(
@@ -2638,57 +2433,31 @@ class FFT:
                 "reset_operand_unchecked() before executing again."
             )
 
-        log_info = self.logger.isEnabledFor(logging.INFO)
-        log_debug = self.logger.isEnabledFor(logging.DEBUG)
+        with self._device_scope:
+            log_info = self.logger.isEnabledFor(logging.INFO)
+            log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
-        if direction is None:
-            direction = _get_fft_default_direction(self.fft_abstract_type)
-        else:
-            direction = self._get_validate_direction(direction)
-
-        exec_stream_holder, operand_stream_holder = self._get_or_create_stream_maybe(stream)
-
-        if self.execution_space == "cpu":
-            # Allocate output operand if needed.
-            if self.inplace:
-                result_ptr = self.operand.data_ptr
+            if direction is None:
+                direction = _get_fft_default_direction(self.fft_abstract_type)
             else:
-                if self._preallocated_result is not None:
-                    self.result = self._preallocated_result
-                    self._preallocated_result = None
-                else:
-                    self.result = self._allocate_result_operand(exec_stream_holder, log_debug)
-                result_ptr = self.result.data_ptr
+                direction = self._get_validate_direction(direction)
 
-            if log_info:
-                self.logger.info(
-                    f"Starting FFT {self.fft_abstract_type} calculation in the {direction.name} direction..."  # type: ignore[union-attr]
-                )
-                self.logger.info(f"{self.call_prologue}")
+            stream_holder = self._stream_resolver(stream)
 
-            with utils.host_call_ctx(timing=log_info) as elapsed:
-                fftw.execute(self.handle, self.operand.data_ptr, result_ptr, direction)
-        else:
-            assert isinstance(self.device_id, int), self.device_id
-            assert exec_stream_holder is not None
-            assert self.workspace is not None  # cuda execution space => workspace was created
-
-            # Set stream for the FFT.
-            cufft.set_stream(self.handle, exec_stream_holder.ptr)
-
-            # The workspace buffer is plumbed into cuFFT via cufft.set_work_area,
-            # which is invoked by the Workspace.on_allocated callback wired in
-            # __init__ — so we don't need ws.raw_ptr / ws.size at the xt_exec
-            # call site, only the with-block lifetime guarantees.
-            with self.workspace.allocate_perhaps(
-                exec_stream_holder,
-                get_last_event=lambda: self.last_compute_event,
-            ):
+            if self.execution_space == "cpu":
                 # Allocate output operand if needed.
                 if self.inplace:
                     result_ptr = self.operand.data_ptr
                 else:
-                    self.result = self._allocate_result_operand(exec_stream_holder, log_debug)
+                    if self._preallocated_result is not None:
+                        self.result = self._preallocated_result
+                        self._preallocated_result = None
+                    else:
+                        # For cpu execution we must allocate the result on the host,
+                        # but we cannot just forward stream_holder to
+                        # _allocate_result_operand because the holder could be not
+                        # None when execution is cpu but operands are on gpu.
+                        self.result = self._allocate_result_operand(None, log_debug)
                     result_ptr = self.result.data_ptr
 
                 if log_info:
@@ -2697,39 +2466,83 @@ class FFT:
                     )
                     self.logger.info(f"{self.call_prologue}")
 
-                with utils.cuda_call_ctx(exec_stream_holder, self.blocking, timing=log_info) as (
-                    self.last_compute_event,
-                    elapsed,
-                ):
-                    if log_debug:
-                        self.logger.debug("The cuFFT execution function is 'xt_exec'.")
-                    cufft.xt_exec(self.handle, self.operand.data_ptr, result_ptr, direction)
-
-                if release_workspace:
-                    self.workspace.release(self.last_compute_event)
-
-        if self.fft_abstract_type == "C2R":
-            self._c2r_operand_stale = True
-
-        if log_info and elapsed.data is not None:
-            self.logger.info(f"The FFT calculation took {elapsed.data:.3f} ms to complete.")
-
-        # Return the result.
-        result = self.operand if self.inplace else self.result
-        if self.memory_space == self.execution_space:
-            out = result.tensor
-        else:
-            if self.options.inplace:  # Don't use self.inplace here, because we always set it to True for CPU tensors.
-                self.operand_backup.copy_(result, stream_holder=operand_stream_holder)
-                out = self.operand_backup.tensor
+                with utils.host_call_ctx(timing=log_info) as elapsed:
+                    fftw.execute(self.handle, self.operand.data_ptr, result_ptr, direction)
             else:
-                target_dev = "cpu" if self.memory_space == "cpu" else self.operand_device_id
-                out = result.to(target_dev, stream_holder=operand_stream_holder).tensor  # type: ignore[arg-type]
+                assert isinstance(self.execution_device_id, int), self.execution_device_id
+                assert stream_holder is not None
+                assert self.workspace is not None  # cuda execution space => workspace was created
+                assert self._cuda_scopes is not None
 
-        # Release internal reference to the result to permit recycling of memory.
-        self.result = None  # type: ignore
+                scopes = self._cuda_scopes
+                # Set stream for the FFT.
+                cufft.set_stream(self.handle, stream_holder.ptr)
 
-        return out
+                # The workspace buffer is plumbed into cuFFT via cufft.set_work_area,
+                # which is invoked by the Workspace.on_allocated callback wired in
+                # __init__ — so we don't need ws.raw_ptr / ws.size at the xt_exec
+                # call site, only the with-block lifetime guarantees.
+                # Context-free workspace and result allocations need the current stream.
+                no_context = self.workspace.supports_no_context
+                stream_ctx = stream_holder.ctx if no_context else _NULL_CONTEXT
+                # A zero-byte plan has no workspace buffer to manage.
+                with (
+                    stream_ctx,
+                    self.workspace.allocate_perhaps(
+                        stream_holder,
+                        get_last_event=self._get_last_compute_event,
+                    )
+                    if self._use_workspace
+                    else _NULL_CONTEXT,
+                ):
+                    # Allocate output operand if needed.
+                    if self.inplace:
+                        result_ptr = self.operand.data_ptr
+                    else:
+                        self.result = self._allocate_result_operand(stream_holder, log_debug, no_context)
+                        result_ptr = self.result.data_ptr
+
+                    if log_info:
+                        self.logger.info(
+                            f"Starting FFT {self.fft_abstract_type} calculation in the {direction.name} direction..."  # type: ignore[union-attr]
+                        )
+                        self.logger.info(f"{self.call_prologue}")
+
+                    # Skip event recording when nothing consumes it. The event need is
+                    # resolved at plan time; timing is the only per-call addition.
+                    record = self._needs_event or log_info
+                    launch_ctx = scopes.launch_scope(stream_holder, timing=log_info) if record else _NULL_LAUNCH_CONTEXT
+                    with launch_ctx as (self.last_compute_event, elapsed):
+                        if log_debug:
+                            self.logger.debug("The cuFFT execution function is 'xt_exec'.")
+                        cufft.xt_exec(self.handle, self.operand.data_ptr, result_ptr, direction)
+
+                    if release_workspace:
+                        self.workspace.release(self.last_compute_event)
+
+            if self.fft_abstract_type == "C2R":
+                self._c2r_operand_stale = True
+
+            if log_info and elapsed.data is not None:
+                self.logger.info(f"The FFT calculation took {elapsed.data:.3f} ms to complete.")
+
+            # Return the result.
+            result = self.operand if self.inplace else self.result
+            if self.memory_space == self.execution_space:
+                out = result.tensor
+            else:
+                if self.options.inplace:  # Don't use self.inplace here, because we always set it to True for CPU tensors.
+                    assert self.operand_backup is not None, "Internal error."
+                    self.operand_backup.copy_(result, stream_holder=stream_holder)
+                    out = self.operand_backup.tensor
+                else:
+                    target_dev = "cpu" if self.memory_space == "cpu" else self.operand_device_id
+                    out = result.to(target_dev, stream_holder=stream_holder).tensor  # type: ignore[arg-type]
+
+            # Release internal reference to the result to permit recycling of memory.
+            self.result = None  # type: ignore
+
+            return out
 
     def free(self):
         """Free FFT resources.
@@ -2738,39 +2551,40 @@ class FFT:
         is not possible then this method must be called explicitly to ensure that the FFT
         resources (especially internal library objects) are properly cleaned up.
         """
-
         if not self.valid_state:
             return
 
-        try:
-            # Ensure ordering with respect to the last computation
-            # to avoid race conditions when releasing internal resources.
-            self._maybe_wait_c2r_aux_buffer_on_last_compute()
-            if self.workspace is not None:
-                self.workspace.release(self.last_compute_event)
-            self.last_compute_event = None
+        with self._device_scope:
+            try:
+                # Ensure ordering with respect to the last computation
+                # to avoid race conditions when releasing internal resources.
+                self._maybe_wait_c2r_aux_buffer_on_last_compute()
+                if self.workspace is not None:
+                    self.workspace.release(self.last_compute_event)
+                self.last_compute_event = None
 
-            if self.handle is not None:
-                if self.execution_space == "cuda":
-                    cufft.destroy(self.handle)
-                else:
-                    fftw.destroy(self.handle)
-                self.handle = None
+                if self.handle is not None:
+                    if self.execution_space == "cuda":
+                        cufft.destroy(self.handle)
+                    else:
+                        fftw.destroy(self.handle)
+                    self.handle = None
 
-            # Set all attributes to None except for logger and valid_state
-            _keep = {"logger", "valid_state"}
-            for attr in list(vars(self)):
-                if attr not in _keep:
-                    setattr(self, attr, None)
+                # Set all attributes to None except for logger and valid_state
+                _keep = {"logger", "valid_state"}
+                for attr in list(vars(self)):
+                    if attr not in _keep:
+                        setattr(self, attr, None)
 
-        except Exception as e:
-            self.logger.critical("Internal error: only part of the FFT object's resources have been released.")
-            self.logger.critical(str(e))
-            raise e
-        finally:
-            self.valid_state = False
+            except Exception as e:
+                self.logger.critical("Internal error: only part of the FFT object's resources have been released.")
+                self.logger.critical(str(e))
+                raise e
+            finally:
+                self.valid_state = False
 
-        self.logger.info("The FFT object's resources have been released.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("The FFT object's resources have been released.")
 
 
 def _fft(
@@ -2778,11 +2592,11 @@ def _fft(
     /,
     *,
     axes: Sequence[int] | None = None,
-    direction: FFTDirection | None = None,
+    direction: FFTDirection | str | int | None = None,
     options: FFTOptions | dict[str, Any] | None = None,
     execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
-    prolog: DeviceCallable | None = None,
-    epilog: DeviceCallable | None = None,
+    prolog: DeviceCallable | dict[str, Any] | None = None,
+    epilog: DeviceCallable | dict[str, Any] | None = None,
     stream: AnyStream | None = None,
     check_dtype: str | None = None,
 ):
@@ -2915,8 +2729,8 @@ def rfft(
     axes: Sequence[int] | None = None,
     options: FFTOptions | dict[str, Any] | None = None,
     execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
-    prolog: DeviceCallable | None = None,
-    epilog: DeviceCallable | None = None,
+    prolog: DeviceCallable | dict[str, Any] | None = None,
+    epilog: DeviceCallable | dict[str, Any] | None = None,
     stream: AnyStream | None = None,
 ):
     r"""
@@ -3027,8 +2841,8 @@ def irfft(
     axes: Sequence[int] | None = None,
     options: FFTOptions | dict[str, Any] | None = None,
     execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
-    prolog: DeviceCallable | None = None,
-    epilog: DeviceCallable | None = None,
+    prolog: DeviceCallable | dict[str, Any] | None = None,
+    epilog: DeviceCallable | dict[str, Any] | None = None,
     stream: AnyStream | None = None,
 ):
     """
@@ -3097,10 +2911,12 @@ def irfft(
           additional `constraints
           <https://docs.nvidia.com/cuda/cufft/#fourier-transform-types>`_. As a specific
           example, 1-D transforms require the first element (and the last element, if the
-          extent is even) of the input to be purely real-valued. In addition, if the input
-          to `irfft` was generated using an R2C FFT with an odd last axis size,
-          :attr:`FFTOptions.last_axis_parity` must be set to ``odd`` to recover the original
-          signal.
+          extent is even) of the input to be purely real-valued. If the input was
+          produced by an R2C FFT of a real operand with odd length along the last
+          transformed axis, set :attr:`FFTOptions.last_axis_parity` to ``'odd'`` so the
+          result has that length. The transforms are not normalized: divide the result by
+          the product of its lengths along the transformed axes to recover the original
+          values.
         - For more details, please refer to `C2R example
           <https://github.com/NVIDIA/nvmath-python/tree/main/examples/fft/example07_c2r.py>`_
           and `odd C2R example

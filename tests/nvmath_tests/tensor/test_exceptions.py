@@ -10,9 +10,11 @@ import pytest
 import nvmath
 from nvmath.tensor._internal.cutensor_config_ifc import ContractionPlanPreference
 from nvmath.tensor._internal.typemaps import get_supported_compute_types
+from nvmath.tensor._internal.wrappers import Handle
 from nvmath.tensor.contract import (
     ComputeDesc,
     ContractionOptions,
+    InvalidContractionState,
     binary_contraction,
 )
 
@@ -84,8 +86,8 @@ def test_contraction_rejects_mixed_packages():
     expr = "ij,jk->ik"
     c = c_torch_cuda
 
-    message = "operand has package 'torch' but expected 'numpy'"
-    with pytest.raises(ValueError, match=message):
+    message = "All tensors must be from the same library package"
+    with pytest.raises(TypeError, match=message):
         nvmath.tensor.binary_contraction(expr, a, b, c=c, beta=1.0)
 
 
@@ -119,39 +121,6 @@ def test_ternary_contraction_invalid_qualifiers_length():
     qualifiers = np.array([0, 0, 0], dtype=np.int32)
 
     message = "The qualifiers must be a numpy array of length 4"
-    with pytest.raises(ValueError, match=message):
-        nvmath.tensor.ternary_contraction(expr, a, b, c, qualifiers=qualifiers)
-
-
-def test_binary_contraction_invalid_qualifier_operator():
-    expr = "ij,jk->ik"
-    qualifiers = np.array(
-        [
-            255,
-            nvmath.tensor.Operator.OP_IDENTITY,
-            nvmath.tensor.Operator.OP_IDENTITY,
-        ],
-        dtype=np.int32,
-    )
-
-    message = "Each operator must be a valid cuTensor operator"
-    with pytest.raises(ValueError, match=message):
-        nvmath.tensor.binary_contraction(expr, a, b, qualifiers=qualifiers)
-
-
-def test_ternary_contraction_invalid_qualifier_operator():
-    expr = "ij,jk,kl->il"
-    qualifiers = np.array(
-        [
-            nvmath.tensor.Operator.OP_IDENTITY,
-            255,
-            nvmath.tensor.Operator.OP_IDENTITY,
-            nvmath.tensor.Operator.OP_IDENTITY,
-        ],
-        dtype=np.int32,
-    )
-
-    message = "Each operator must be a valid cuTensor operator"
     with pytest.raises(ValueError, match=message):
         nvmath.tensor.ternary_contraction(expr, a, b, c, qualifiers=qualifiers)
 
@@ -271,11 +240,37 @@ def test_binary_contraction_reset_operands_rejects_unspecified_c():
     with nvmath.tensor.BinaryContraction(expr, a, b) as contraction:
         message = re.escape(
             "operand c was not specified during the initialization "
-            "of the ElementaryContraction object and therefore can not be reset "
+            "of the contraction object and therefore can not be reset "
             "to a concrete tensor."
         )
         with pytest.raises(ValueError, match=message):
             contraction.reset_operands(c=c)
+
+
+def test_binary_contraction_reset_operands_rejects_unspecified_out():
+    expr = "ij,jk->ik"
+
+    with nvmath.tensor.BinaryContraction(expr, a, b) as contraction:
+        message = re.escape(
+            "operand out was not specified during the initialization "
+            "of the contraction object and therefore can not be reset "
+            "to a concrete tensor."
+        )
+        with pytest.raises(ValueError, match=message):
+            contraction.reset_operands(out=d)
+
+
+def test_ternary_contraction_reset_operands_rejects_unspecified_out():
+    expr = "ij,jk,kl->il"
+
+    with nvmath.tensor.TernaryContraction(expr, a, b, c) as contraction:
+        message = re.escape(
+            "operand out was not specified during the initialization "
+            "of the contraction object and therefore can not be reset "
+            "to a concrete tensor."
+        )
+        with pytest.raises(ValueError, match=message):
+            contraction.reset_operands(out=d)
 
 
 @torch_required
@@ -299,7 +294,7 @@ def test_binary_contraction_reset_operands_requires_same_device():
     with nvmath.tensor.BinaryContraction(expr, a, b) as contraction:
         message = (
             "The operand a must be on the same device as the operands provided during the initialization of "
-            "the ElementaryContraction object."
+            "the contraction object."
         )
         with pytest.raises(ValueError, match=message):
             contraction.reset_operands(a=new_a)
@@ -311,8 +306,7 @@ def test_binary_contraction_reset_operands_requires_same_dtype():
 
     with nvmath.tensor.BinaryContraction(expr, a, b) as contraction:
         message = (
-            "The operand a must have the same dtype as the one specified during the initialization of the "
-            "ElementaryContraction object."
+            "The operand a must have the same dtype as the one specified during the initialization of the contraction object."
         )
         with pytest.raises(ValueError, match=message):
             contraction.reset_operands(a=new_a)
@@ -337,7 +331,7 @@ def test_binary_contraction_reset_operands_requires_compatible_pointer_alignment
     with nvmath.tensor.BinaryContraction(expr, aligned, b) as contraction:
         message = (
             "The pointer alignment of the operand a must be the same or a multiple of the corresponding "
-            "pointer alignment specified during the initialization of the BinaryContraction object."
+            "pointer alignment specified during the initialization of the contraction object."
         )
         with pytest.raises(ValueError, match=message):
             contraction.reset_operands(a=misaligned)
@@ -363,7 +357,7 @@ def test_ternary_contraction_reset_operands_requires_compatible_pointer_alignmen
     with nvmath.tensor.TernaryContraction(expr, aligned, b, c) as contraction:
         message = (
             "The pointer alignment of the operand a must be the same or a multiple of the corresponding "
-            "pointer alignment specified during the initialization of the TernaryContraction object."
+            "pointer alignment specified during the initialization of the contraction object."
         )
         with pytest.raises(ValueError, match=message):
             contraction.reset_operands(a=misaligned)
@@ -455,6 +449,41 @@ def test_binary_contraction_rejects_incompatible_compute_type():
         binary_contraction("ij,jk->ik", a, b, options=options)
 
 
+def test_binary_contraction_rejects_unsupported_mixed_dtype():
+    a = np.ones((2, 2), dtype=np.float32)
+    b = np.ones((2, 2), dtype=np.complex64)
+
+    with pytest.raises(ValueError, match="Unsupported mixed operand data type combination"):
+        binary_contraction("ij,jk->ik", a, b)
+
+
+def test_ternary_contraction_rejects_mixed_dtype():
+    a = np.ones((2, 2), dtype=np.float64)
+    b = np.ones((2, 2), dtype=np.complex128)
+    c = np.ones((2, 2), dtype=np.complex128)
+
+    with pytest.raises(ValueError, match="Unsupported mixed operand data type combination"):
+        nvmath.tensor.ternary_contraction("ij,jk,kl->il", a, b, c)
+
+
+def test_binary_contraction_rejects_mismatched_addend_dtype():
+    a = np.ones((2, 2), dtype=np.float32)
+    b = np.ones((2, 2), dtype=np.float32)
+    addend = np.ones((2, 2), dtype=np.complex64)
+
+    with pytest.raises(ValueError, match="The operand c must have data type float32 to match"):
+        binary_contraction("ij,jk->ik", a, b, c=addend, beta=1.0)
+
+
+def test_binary_contraction_rejects_mismatched_out_dtype():
+    a = np.ones((2, 2), dtype=np.float32)
+    b = np.ones((2, 2), dtype=np.float32)
+    out = np.ones((2, 2), dtype=np.complex64)
+
+    with pytest.raises(ValueError, match="The output operand out must have data type float32 to match"):
+        binary_contraction("ij,jk->ik", a, b, out=out)
+
+
 def test_binary_contraction_rejects_optimized_result_layout_with_addend():
     message = "Optimized result layout is not supported when an addend is specified."
 
@@ -469,20 +498,44 @@ def test_ternary_contraction_rejects_optimized_result_layout():
         nvmath.tensor.ternary_contraction("ij,jk,kl->il", a, b, c, options={"result_layout": "optimized"})
 
 
+def test_binary_contraction_rejects_repeated_output_modes_without_out():
+    message = "When repeated modes are specified in the output, the output must be specified."
+
+    with pytest.raises(ValueError, match=message):
+        binary_contraction("ij,jk->iik", a, b)
+
+
+def test_ternary_contraction_rejects_repeated_output_modes_without_out():
+    message = "When repeated modes are specified in the output, the output must be specified."
+
+    with pytest.raises(ValueError, match=message):
+        nvmath.tensor.ternary_contraction("ij,jk,kl->iiil", a, b, c)
+
+
 def test_typemap_invalid_dtype_errors():
     invalid_dtype = "float256"
 
     with pytest.raises(ValueError, match="Invalid data type"):
-        get_supported_compute_types(invalid_dtype)
+        get_supported_compute_types([invalid_dtype])
 
 
 def test_plan_preference_rejects_invalid_contraction():
-    plan_pref = ContractionPlanPreference(SimpleNamespace(valid_state=False, handle=None))
+    handle = Handle(device_id=0)
+    plan_pref = ContractionPlanPreference(SimpleNamespace(valid_state=False, handle=handle))
 
     error_message = "The ContractionPlanPreference object cannot be used after its contraction object is free'd."
 
     with pytest.raises(RuntimeError, match=re.escape(error_message)):
         _ = plan_pref.autotune_mode
+
+
+def test_plan_preference_rejects_freed_contraction():
+    contraction = nvmath.tensor.BinaryContraction("ij,jk->ik", a, b)
+    assert isinstance(contraction.plan_preference, ContractionPlanPreference)
+    contraction.free()
+
+    with pytest.raises(InvalidContractionState):
+        _ = contraction.plan_preference
 
 
 @pytest.mark.parametrize("with_release", [False, True])

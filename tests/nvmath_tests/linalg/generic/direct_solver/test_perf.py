@@ -24,7 +24,7 @@ def run_test(data, n, nrhs, precision, *, batch_count=None, ncycles=10, seed=23)
         solver.plan()
 
         def execute():
-            solver.reset_operands(a=A, b=B, stream=stream)
+            solver.reset_operands_unchecked(a=A, b=B, stream=stream)
             solver.factorize(stream=stream)
             solver.solve(stream=stream)
 
@@ -51,9 +51,9 @@ def test_non_batched_solver_perf():
     seed = 23
     data = []
     for precision in [np.float32, np.float64, np.complex64, np.complex128]:
-        for n in [2**i for i in range(5, 14)]:
+        for n in [2**i for i in range(5, 12)]:
             nrhs = max(n // 2, 1)
-            run_test(data, n, nrhs, precision, batch_count=batch_count, seed=seed, ncycles=10)
+            run_test(data, n, nrhs, precision, batch_count=batch_count, seed=seed, ncycles=50)
     print("\n")
     cols = [
         "precision",

@@ -1,0 +1,12 @@
+---
+issues:
+  - |
+    In advanced matrix multiplication (:class:`nvmath.linalg.advanced.Matmul` and
+    :func:`nvmath.linalg.advanced.matmul`), the tensor-wide output normalization
+    factor ``quantization_scales.d`` defaults to ``1``. At this setting, the largest
+    representable NVFP4 output magnitude is ``2688``, the product of the maximum
+    FP4 value (``6``) and the maximum E4M3 block scale (``448``). If a block needs
+    a scale above ``448``, cuBLAS may cap the scale at ``448`` and clip out-of-range
+    values, or return a NaN block scale. The behavior depends on the cuBLAS
+    version and backend. See the NVFP4 guidance under Narrow-precision support in
+    :class:`nvmath.linalg.advanced.Matmul` for mitigation options.

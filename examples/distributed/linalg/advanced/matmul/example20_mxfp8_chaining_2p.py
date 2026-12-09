@@ -94,7 +94,8 @@ with nvmath.distributed.linalg.advanced.Matmul(
     for i in range(1, p + 1):
         d, aux = mm.execute()
 
-        torch.cuda.default_stream().synchronize()
+        with torch.cuda.device(device_id):
+            torch.cuda.default_stream().synchronize()
 
         # Replace 'a' with a*b and use the output scale as input scale for the new 'a'
         d_out_scale = aux["d_out_scale"]

@@ -4,6 +4,7 @@
 
 __all__ = ["RedistributeOptions"]
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from logging import Logger
 from typing import Literal
@@ -27,13 +28,36 @@ class RedistributeOptions:
             is on the CPU to ensure that the user doesn't inadvertently use the result
             before it becomes available. The default is ``"auto"``.
 
+        result_layout: The memory layout of the result: ``"auto"`` (default),
+            ``"C"`` (row-major), ``"F"`` (column-major), or explicit axis order
+            (fastest axis first). When ``"auto"`` is specified, the result has the
+            same layout as the input operand. When the input and output distributions
+            are compatible with ``BlockCyclic`` and NCCL is initialized, the result
+            may use a different axis order from the input, and if the result is
+            non-Fortran, it must have identical local strides across non-empty ranks.
+
+            .. versionadded:: 1.1
+
     .. seealso::
         :class:`Redistribute` and :func:`redistribute`.
     """
 
     logger: Logger | None = None
     blocking: Literal[True, "auto"] = "auto"
+    result_layout: Literal["auto", "C", "F"] | Sequence[int] = "auto"
 
     def __post_init__(self):
         if self.blocking not in (True, "auto"):
             raise ValueError("The value specified for 'blocking' must be either True or 'auto'.")
+        if self.result_layout not in ("auto", "C", "F"):
+            if not isinstance(self.result_layout, Sequence) or isinstance(self.result_layout, str):
+                raise ValueError(
+                    f"The value specified for 'result_layout' must be 'auto', 'C', 'F', or a "
+                    f"sequence of non-negative ints, got {self.result_layout}"
+                )
+            for x in self.result_layout:
+                if not isinstance(x, int) or x < 0:
+                    raise ValueError(
+                        f"result_layout as axis order must be a list of non-negative ints, got {self.result_layout}"
+                    )
+            self.result_layout = tuple(self.result_layout)

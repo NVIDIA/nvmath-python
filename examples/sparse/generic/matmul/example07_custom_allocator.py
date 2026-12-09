@@ -31,6 +31,14 @@ class CustomMemoryManager(BaseCUDAMemoryManager):
         # Create the device context, if needed.
         self.device = Device(device_id)
         self.device.set_current()
+        # NOTE: This MemoryManager orders its frees by enqueuing allocation and deallocation
+        # to the legacy default stream. That stream implicitly synchronizes with other
+        # *blocking* streams, which is what ensures any other stream using the MemoryPointer
+        # completes before the memory is freed. This implicit synchronization does NOT
+        # extend to streams created with cudaStreamNonBlocking. Passing such a stream to an
+        # operation using this allocator is a silent use-after-free, with no error raised.
+        # If using non-blocking streams, implement BaseCUDAMemoryManagerAsync instead: it
+        # receives the allocation stream explicitly and can order the free against it.
         self.stream = self.device.default_stream
         self.mem_resource = DeviceMemoryResource(device_id)
         self.logger = logger
@@ -43,7 +51,7 @@ class CustomMemoryManager(BaseCUDAMemoryManager):
         def create_finalizer():
             def finalizer():
                 # Capture buffer here for RAII/DIRR.
-                self.mem_resource.deallocate(buffer.handle, size, stream=self.stream)
+                buffer.close(stream=self.stream)
                 self.logger.info(f"[CUSTOM FREE] Free'd allocated memory using {type(self).__name__}.")
 
             return finalizer

@@ -48,7 +48,6 @@ NVFP4_SUPPORTED, NVFP4_SKIP_REASON = _check_nvfp4_support()
 
 if NVFP4_SUPPORTED:
     from nvmath.linalg.advanced.helpers.matmul import (
-        _FP4_DECODE_VALUES,
         expand_block_scale,
         unpack_fp4,
     )
@@ -513,6 +512,9 @@ class Fp4Helper:
     """
 
     def __init__(self):
+        # The comparison helper also works on CPUs without NVFP4 support.
+        from nvmath.linalg.advanced.helpers.matmul import _FP4_DECODE_VALUES
+
         # FP4 E2M1 representable values (excluding -0.0 which equals 0.0)
         values = sorted(set(_FP4_DECODE_VALUES))
         self.values = np.asarray(values)
@@ -536,7 +538,17 @@ class Fp4Helper:
 
         If expected falls within the quantized value's range, returns 0.
         """
-        left, right = np.vectorize(self.range)(quantized)
+        indices = np.searchsorted(self.values, quantized).clip(0, len(self.values) - 1)
+        left, right = self.lranges[indices], self.rranges[indices]
+
+        # FP4 values are exact entries in the table. For other inputs,
+        # including NaN and infinity, use the original lookup to keep the same results.
+        unmatched = self.values[indices] != quantized
+        if np.any(unmatched):
+            values, inverse = np.unique(quantized[unmatched], return_inverse=True)
+            bounds = np.asarray([self.range(value) for value in values])
+            left[unmatched], right[unmatched] = bounds[inverse].T
+
         diff = np.minimum(abs(left - expected), abs(right - expected))
         diff[(left <= expected) & (right >= expected)] = 0.0
         return diff

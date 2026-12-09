@@ -2,10 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 # This layer exposes the C header to Cython as-is.
 
-from libc.stdint cimport int64_t
 from libc.stdio cimport FILE
 from ._internal.common_types cimport cudaDataType, cudaDataType_t, cudaStream_t, libraryPropertyType, libraryPropertyType_t
 
@@ -87,9 +86,11 @@ ctypedef curandMethod curandMethod_t "curandMethod_t"
 
 
 # types
-ctypedef void* curandGenerator_t 'curandGenerator_t'
+ctypedef double curandDistribution_st 'curandDistribution_st'
 
-ctypedef void* curandDistribution_t 'curandDistribution_t'
+ctypedef unsigned int curandHistogramM2K_st 'curandHistogramM2K_st'
+
+ctypedef void* curandGenerator_t 'curandGenerator_t'
 
 ctypedef void* curandDistributionShift_t 'curandDistributionShift_t'
 
@@ -97,11 +98,15 @@ ctypedef void* curandDistributionM2Shift_t 'curandDistributionM2Shift_t'
 
 ctypedef void* curandHistogramM2_t 'curandHistogramM2_t'
 
-ctypedef void* curandHistogramM2K_t 'curandHistogramM2K_t'
-
-ctypedef void* curandHistogramM2V_t 'curandHistogramM2V_t'
-
 ctypedef void* curandDiscreteDistribution_t 'curandDiscreteDistribution_t'
+
+ctypedef curandDistribution_st* curandDistribution_t 'curandDistribution_t'
+
+ctypedef curandDistribution_st curandHistogramM2V_st 'curandHistogramM2V_st'
+
+ctypedef curandHistogramM2K_st* curandHistogramM2K_t 'curandHistogramM2K_t'
+
+ctypedef curandHistogramM2V_st* curandHistogramM2V_t 'curandHistogramM2V_t'
 ctypedef unsigned int curandDirectionVectors32_t[32]
 ctypedef unsigned long long curandDirectionVectors64_t[64]
 

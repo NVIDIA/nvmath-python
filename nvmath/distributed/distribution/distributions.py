@@ -6,6 +6,7 @@ from __future__ import annotations  # allows typehint of class methods to return
 
 import copy
 import math
+import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from enum import IntEnum
@@ -19,6 +20,7 @@ from nvmath.bindings import cufftMp  # type: ignore
 __all__ = [
     "ProcessGrid",
     "Distribution",
+    "FullyReplicated",
     "Slab",
     "Box",
     "BlockCyclic",
@@ -30,20 +32,61 @@ __all__ = [
 
 class ProcessGrid:
     """
-    N-dimensional grid of processes used by some distributions like the PBLAS block-cyclic
-    distribution.
+    N-dimensional grid of processes used by the
+    :class:`BlockCyclic <nvmath.distributed.distribution.BlockCyclic>` distribution.
 
-    Example 2D process grid for 4 processes, with processes arranged in column-major order::
+    Example 2D process grid of 4 processes, with processes arranged in column-major order:
+    ``ProcessGrid(shape=(2, 2), layout=ProcessGrid.Layout.COL_MAJOR)``::
 
         ---------
         | 0 | 2 |
         ---------
         | 1 | 3 |
         ---------
+
+    Args:
+        shape: Shape of the process grid (ignoring replication).
+            The following must be true: ``prod(shape) * replication_factor == nranks``.
+
+            ``shape`` is required when ``process_array=None``, otherwise it can
+            be omitted (shape taken from ``process_array``).
+
+        layout: Layout of the process grid (column-major or row-major). This is
+            optional for grid that partitions on a single dimension or for full
+            replication, and must be ``None`` when a custom grid is provided.
+
+        replication_factor: The number of processes that hold the same shard (partition)
+            of the global tensor; ``1`` means no replication. The grid can be viewed as an
+            *extended grid* of shape ``(replication_factor,) + shape``, where the leading
+            axis is the replica index and the remaining axes give the grid coordinate that
+            determines the shard.
+
+            - With ``process_array=None``, replication is the outermost (slowest-varying)
+              dimension of the grid, whatever the ``layout``: process ``rank`` belongs to
+              replica ``rank // prod(shape)``, so processes ``r * prod(shape) + k`` over all
+              replicas ``r`` hold the same shard.
+            - With ``process_array`` when ``replication_factor > 1``, the leading index of
+              the array is the replica, i.e. ``process_array[r, i1, ..., in]`` is the
+              process at grid coordinate ``(i1, ..., in)`` in replica ``r``.
+
+            See :ref:`distribution-process-grid-replication` for the full mapping, with
+            examples.
+
+            .. versionadded:: 1.1
+
+        process_array: Optional ndarray specifying custom arrangement of processes.
+            If replication factor > 1, its shape must be ``(replication_factor,) + shape``,
+            otherwise it is the grid shape without replication.
+
+            .. versionchanged:: 1.1
+                Custom grid layouts now determine how processes map to grid
+                coordinates. Also, ``replication_factor > 1`` is supported,
+                in which case the first dimension of the array must be the
+                replication factor.
     """
 
     class Layout(IntEnum):
-        """Process-grid layout used by distributed nvmath routines."""
+        """Process grid layout (how processes are laid out on the grid)."""
 
         COL_MAJOR = 0
         ROW_MAJOR = 1
@@ -55,27 +98,21 @@ class ProcessGrid:
         *,
         shape: Sequence[int] | None = None,
         layout: ProcessGrid.Layout | None = None,
-        process_array=None,
+        replication_factor: int = 1,
+        process_array: np.ndarray | None = None,
     ):
-        """
-        Create a new ProcessGrid object.
-
-        Args:
-            shape: Shape of the process grid.
-
-            layout: Layout of the process grid (column-major or row-major). This is optional
-                for 1D grid or when a custom grid is provided.
-
-            process_array: optional ndarray specifying custom arrangement of processes.
-        """
         self._nranks = _get_process_group().nranks
+
+        if not isinstance(replication_factor, int) or replication_factor < 1:
+            raise ValueError(f"replication_factor must be integer >= 1, got {replication_factor}.")
+        self._replication_factor = replication_factor
 
         if process_array is None:
             if shape is None:
                 raise ValueError("shape must be provided when process_array=None")
             self._shape = tuple(shape)
             if layout is None:
-                if self._is_1d_distribution():
+                if self._is_1d_distribution() or self._is_fully_replicated():
                     layout = ProcessGrid.Layout.ROW_MAJOR  # layout doesn't matter in this case.
                 else:
                     raise ValueError("layout must be provided when process_array=None and partitioning on multiple dimensions")
@@ -83,63 +120,162 @@ class ProcessGrid:
                 raise TypeError(f"layout must be of type ProcessGrid.Layout, got {layout}")
             self._layout = layout
             self._process_array = None
+            self._extended_shape = (self._replication_factor,) + self._shape
         else:
-            self._shape = tuple(process_array.shape)
+            if not isinstance(process_array, np.ndarray):
+                raise TypeError("process_array is not a numpy ndarray")
+            if not np.issubdtype(process_array.dtype, np.integer):
+                raise TypeError("process_array must have integer dtype")
+            if replication_factor > 1:
+                if process_array.shape[0] != replication_factor:
+                    raise ValueError(
+                        f"Replication factor must be the first dimension of the custom process grid "
+                        f"when passing process_array and replication_factor > 1, but got "
+                        f"process_array.shape={process_array.shape} and replication_factor={replication_factor}."
+                    )
+                self._shape = tuple(process_array.shape[1:])
+                self._extended_shape = tuple(process_array.shape)
+            else:
+                self._shape = tuple(process_array.shape)
+                self._extended_shape = (1,) + self._shape
             if shape is not None and self._shape != tuple(shape):
-                raise ValueError(f"shape {shape} and process_array.shape ({process_array.shape}) don't match")
-            # TODO: Can set layout to COL_MAJOR or ROW_MAJOR automatically if the
-            # process_array matches.
+                raise ValueError(
+                    f"shape argument {shape} and shape derived from process_array.shape {self._shape} don't match."
+                )
             if layout is not None:
-                raise NotImplementedError
+                raise ValueError("layout must be None when providing a process array")
             self._layout = None
             self._process_array = process_array
 
-        if math.prod(self._shape) != self._nranks:
+        if math.prod(self._extended_shape) != self._nranks:
             raise ValueError(
-                f"Number of grid elements ({math.prod(self._shape)}) must equal the number of processes ({self._nranks})"
+                f"Number of grid elements ({math.prod(self._shape)}) times replication "
+                f"factor ({replication_factor}) must equal the number of processes "
+                f"(is {self._nranks})."
             )
 
     @property
     def shape(self) -> tuple[int, ...]:
-        """Shape of process grid."""
+        """Shape of the process grid (ignoring replication)."""
         return self._shape
 
     @property
+    def replication_factor(self) -> int:
+        """The number of processes holding the same shard of the global tensor.
+
+        Replication is always the outermost (slowest-varying) dimension of the grid, so
+        process ``rank`` belongs to replica ``rank // prod(shape)``, and, for a custom
+        ``process_array``, the leading index of the array is the replica index.
+
+        See :ref:`distribution-process-grid-replication` for the full mapping, with
+        examples.
+
+        .. versionadded:: 1.1
+        """
+        return self._replication_factor
+
+    @property
     def layout(self) -> ProcessGrid.Layout | None:
-        """Layout of process grid if row-major or column-major, otherwise None."""
+        """
+        Layout of process grid if row-major or column-major, or ``None`` for custom
+        process grid.
+        """
         return self._layout
 
     @property
-    def process_array(self):
+    def process_array(self) -> np.ndarray | None:
+        """
+        ndarray specifying custom arrangement of processes, if provided at creation time,
+        otherwise ``None``.
+        """
         return self._process_array
 
     def __str__(self):
-        return f"ProcessGrid(shape={self._shape}, layout={self._layout.name}, process_array={self._process_array})"
+        layout_str = self._layout.name if self._layout is not None else "None"
+        return (
+            f"{self.__class__.__name__}(shape={self._shape}, layout={layout_str}, "
+            f"replication_factor={self._replication_factor}, "
+            f"process_array={self._process_array})"
+        )
 
     def __hash__(self):
         # NOTE: The layout isn't considered for the hash, to allow process grids
         # partitioned on a single dimension with the same shape but different layout
-        # to be the same dictionary key.
-        return hash(self._shape)
+        # to have the same dictionary key.
+        return hash(self._extended_shape)
 
     def __eq__(self, other):
-        if self._process_array is None and other._process_array is None:
-            if self._shape == other._shape:
-                return self._is_1d_distribution() or self._layout == other._layout
+        if not isinstance(other, ProcessGrid):
             return False
-        raise NotImplementedError
+        if self._process_array is None and other._process_array is None:
+            if self._extended_shape == other._extended_shape:
+                # The layout doesn't matter if only partitioning on one dimension or if
+                # fully replicated, otherwise also check that the layout matches.
+                return self._is_1d_distribution() or self._is_fully_replicated() or self._layout == other._layout
+            return False
+        elif self._process_array is not None and other._process_array is not None:
+            return self._extended_shape == other._extended_shape and np.array_equal(self._process_array, other.process_array)
+        return False
+
+    def _is_fully_replicated(self) -> bool:
+        # Fully replicated if the extended shape is (nranks, 1, ..., 1)
+        return math.prod(self._shape) == 1
 
     def _is_1d_distribution(self) -> bool:
         """True if process grid partitions on a single dimension."""
-        return self._nranks in self._shape
+        return self._nranks // self._replication_factor in self._shape
 
     def _is_row_wise(self) -> bool:
         """True if 2D process grid partitioned only on rows."""
-        return self._shape == (self._nranks, 1)
+        return self._shape == (self._nranks // self._replication_factor, 1)
 
     def _is_col_wise(self) -> bool:
         """True if 2D process grid partitioned only on columns."""
-        return self._shape == (1, self._nranks)
+        return self._shape == (1, self._nranks // self._replication_factor)
+
+    def _get_process_index(self, rank) -> tuple[int, ...]:
+        """
+        Returns index of rank in the extended shape (R, x1, ..., xn) where R is the
+        replication factor and (x1, ..., xn) is the ProcessGrid.shape.
+        The first element in the returned index is thus the replica ID of the given rank.
+        """
+        if self._process_array is not None:
+            indices = np.argwhere(self._process_array == rank)
+            if len(indices) == 0:
+                raise ValueError(f"Rank {rank} is not in this process grid.")
+            process_index = tuple(int(v) for v in indices[0])
+            if self._replication_factor == 1:
+                return (0,) + process_index
+            return process_index
+
+        if rank < 0:
+            raise ValueError(f"rank must be a positive integer, got {rank}.")
+
+        if rank >= self._nranks:
+            raise ValueError(f"Rank {rank} is not in this process grid.")
+
+        is_row_major = self._layout == ProcessGrid.Layout.ROW_MAJOR
+        if not is_row_major and self._layout != ProcessGrid.Layout.COL_MAJOR:
+            raise NotImplementedError(
+                "_get_process_index() requires row-major or column-major process layout with process_array=None"
+            )
+
+        extended_shape = (
+            (self._replication_factor,) + self._shape if is_row_major else self._shape + (self._replication_factor,)
+        )
+        ndim = len(extended_shape)
+
+        active_rank = rank
+        index = [0] * ndim
+        seq = range(ndim) if not is_row_major else reversed(range(ndim))
+        for i in seq:
+            index[i] = active_rank % extended_shape[i]
+            active_rank //= extended_shape[i]
+
+        if not is_row_major:
+            # move replication_factor to first dimension
+            return tuple(index[-1:] + index[:-1])
+        return tuple(index)
 
 
 class BindDistributionError(Exception):
@@ -174,6 +310,16 @@ class Distribution(ABC):
 
             global_shape: Global shape of data. Required if the distribution is
                 not bound to a global shape, otherwise not required.
+        """
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def replication_factor(self) -> int:
+        """The number of processes holding the same shard of the global tensor, or ``1``
+        if the data is not replicated.
+
+        .. versionadded:: 1.1
         """
         raise NotImplementedError
 
@@ -297,6 +443,130 @@ class Distribution(ABC):
         raise NotImplementedError
 
 
+class FullyReplicated(Distribution):
+    """
+    This distribution indicates that the data is not partitioned across processes
+    and instead each process holds a copy of the same data.
+
+    .. versionadded:: 1.1
+    """
+
+    def __init__(
+        self,
+    ):
+        super().__init__()
+        self._ndim = None
+
+    def __eq__(self, other):
+        if not isinstance(other, FullyReplicated):
+            return False
+        if self._ndim is None or other._ndim is None:
+            return True
+        return self._ndim == other._ndim
+
+    def __hash__(self):
+        return hash(self.__class__.__name__)
+
+    def __str__(self):
+        return self.__class__.__name__ + self._binding_str()
+
+    @property
+    def ndim(self) -> int | None:
+        return self._ndim
+
+    def shape(self, rank: int, global_shape: Sequence[int] | None = None) -> tuple[int, ...]:
+        self._local_shape_checks(rank, _get_process_group().nranks, global_shape)
+        if global_shape is None:
+            global_shape = self._data_global_shape
+        return tuple(global_shape)
+
+    @property
+    def replication_factor(self) -> int:
+        """The number of processes in the process group, since every process holds a
+        copy of the entire global operand.
+
+        .. versionadded:: 1.1
+        """
+        return _get_process_group().nranks
+
+    def _bind(self, global_shape, *, shape=None) -> FullyReplicated:
+        if self._bound:
+            raise BindDistributionError(f"{self} is already bound")
+
+        if self._ndim is not None and len(global_shape) != self._ndim:
+            raise ValueError(f"The given shape doesn't have the same dimensionality as this {self} distribution")
+
+        if shape is not None and tuple(shape) != tuple(global_shape):
+            raise BindDistributionError(
+                f"The local shape ({shape}) and global shape ({global_shape}) "
+                f"must be the same when using FullyReplicated distribution."
+            )
+
+        self._ndim = len(global_shape)
+        self._data_shape = self._data_global_shape = tuple(global_shape)
+        self._bound = True
+        return self
+
+    def to(self, cls, /, *, ndim=None, copy=False):
+        super()._to_checks(cls, ndim)
+        nranks = _get_process_group().nranks
+
+        if ndim is None:
+            ndim = self._ndim
+
+        if cls is FullyReplicated:
+            if ndim is not None and ndim != self._ndim:
+                d = FullyReplicated()
+                d._ndim = ndim
+                if self._bound:
+                    d._bind(self._data_global_shape + (1,) * (ndim - self._ndim))
+                return d
+            elif copy:
+                d = cast(FullyReplicated, self.copy())
+                d._ndim = ndim
+                return d
+            return self
+        elif cls is Slab:
+            raise ConvertDistributionError("FullyReplicated distribution isn't compatible with Slab")
+        elif issubclass(cls, BlockCyclic):
+            if ndim is None:
+                raise ConvertDistributionError(
+                    "Can't convert FullyReplicated distribution to BlockCyclic: unknown dimensionality"
+                )
+
+            process_grid = ProcessGrid(shape=(1,) * ndim, replication_factor=nranks)
+
+            if not self._bound:
+                return BlockCyclic(process_grid, block_sizes=None)
+            else:
+                data_global_shape = self._data_global_shape + (1,) * (ndim - self._ndim)
+                data_shape = self._data_shape + (1,) * (ndim - self._ndim)
+                b = BlockCyclic(process_grid, block_sizes=tuple(data_global_shape))
+                return b._bind(data_global_shape, shape=data_shape)
+        raise NotImplementedError
+
+    def _global_shape_reduction_prologue(self, rank: int, local_shape: Sequence[int]) -> None:
+        if self._ndim is not None and self._ndim != len(local_shape):
+            raise ValueError(
+                f"The dimensionality of {self} doesn't match the dimensionality of the local operand ({len(local_shape)})"
+            )
+        self._ndim = len(local_shape)
+        self._global_shape = tuple(local_shape)
+
+    def _global_shape_reduction(self, other: Distribution) -> None:
+        if self is other:
+            return
+
+        if self != other:
+            raise ValueError(f"The distribution is inconsistent across processes: {self} != {other}")
+
+        if self._global_shape != other._global_shape:  # type: ignore[attr-defined]
+            raise ValueError("FullyReplicated requires operand shape to be the same on all processes")
+
+    def _global_shape_reduction_epilogue(self) -> tuple[int, ...]:
+        return self._global_shape
+
+
 def _calculate_local_box(global_shape, partition_dim, rank, nranks):
     """Given a global shape of data that is partitioned across ranks along the
     `partition_dim` dimension according to the Slab distribution, return
@@ -413,6 +683,17 @@ class Slab(Distribution):
         return tuple(slab_shape)
 
     @property
+    def replication_factor(self) -> int:
+        """Always ``1`` because replication isn't supported for Slab (each slab is held
+        by exactly one process).
+
+        .. versionadded:: 1.1
+        """
+        # TODO: support Slab with replication_factor > 1 (adding it as optional
+        # argument to ctor).
+        return 1
+
+    @property
     def _cufftmp_value(self):
         if self._partition_dim not in (0, 1):
             raise TypeError(f"Unsupported distribution {self} for cuFFTMp: partition dimension must be X or Y")
@@ -471,12 +752,15 @@ class Slab(Distribution):
             # layout doesn't matter when partitioning on a single axis.
             process_grid = ProcessGrid(shape=process_grid_shape, layout=ProcessGrid.Layout.ROW_MAJOR)
             if not self._bound:
-                return BlockNonCyclic(process_grid)
+                return BlockCyclic(process_grid, block_sizes=None)
             else:
                 data_global_shape = self._data_global_shape + (1,) * (ndim - self._ndim)
                 data_shape = self._data_shape + (1,) * (ndim - self._ndim)
-                b = BlockNonCyclic(process_grid)
-                return b._bind(data_global_shape, shape=data_shape)
+                b = BlockCyclic(process_grid, block_sizes=None)
+                try:
+                    return b._bind(data_global_shape, shape=data_shape)
+                except ValueError as e:
+                    raise ConvertDistributionError(f"Can't convert this Slab distribution to BlockCyclic: {e}") from e
         elif cls is Box:
             if not self._bound:
                 raise ConvertDistributionError("Unbound Slab distribution can't be converted to Box.")
@@ -484,6 +768,9 @@ class Slab(Distribution):
             data_global_shape = self._data_global_shape + (1,) * (ndim - self._ndim)
             lower, upper = _calculate_local_box(data_global_shape, self._partition_dim, rank, nranks)
             return Box(lower, upper)._bind(data_global_shape)
+        elif cls is FullyReplicated:
+            raise ConvertDistributionError("Slab distribution isn't compatible with FullyReplicated.")
+        raise NotImplementedError
 
     def _global_shape_reduction_prologue(self, rank: int, local_shape: Sequence[int]) -> None:
         if self.ndim is not None and self.ndim != len(local_shape):
@@ -547,7 +834,7 @@ class Box(Distribution):
 
     @property
     def upper(self) -> tuple[int, ...]:
-        """Box upper coordinates"""
+        """Box upper coordinates (exclusive)"""
         return self._upper
 
     @property
@@ -565,6 +852,14 @@ class Box(Distribution):
         nranks = process_group.nranks
         self._local_shape_checks(rank, nranks, global_shape)
         return tuple(self._upper[i] - self._lower[i] for i in range(self.ndim))
+
+    @property
+    def replication_factor(self) -> int:
+        """Always ``1`` because replication isn't supported for Box.
+
+        .. versionadded:: 1.1
+        """
+        return 1
 
     def __str__(self):
         return f"Box(lower={self._lower}, upper={self._upper})" + self._binding_str()
@@ -665,24 +960,56 @@ def _numroc(n: int, nb: int, iproc: int, isrcproc: int, nprocs: int) -> int:
 
 
 class BlockCyclic(Distribution):
-    """Block-cyclic distribution"""
+    """Block-cyclic distribution
+
+    Args:
+        process_grid: The block-cyclic distribution process grid.
+
+        block_sizes: Block size of each dimension. If block_sizes is None,
+            the distribution will infer block sizes on providing a global
+            shape, assigning a single contiguous block of the global data to
+            each process (this requires that the global data can be evenly
+            divided across processes on the partition axes).
+
+            .. versionchanged:: 1.1
+                ``block_sizes=None`` is now supported.
+
+        first_process: Index in the process grid of the process who owns the
+            first block of the distributed tensor. By default this is
+            coordinate 0.
+    """
 
     def __init__(
         self,
         process_grid: ProcessGrid,
-        block_sizes: Sequence[int],
+        block_sizes: Sequence[int] | None,
         *,
         first_process: Sequence[int] | None = None,
     ):
         super().__init__()
-        if block_sizes is None or not all(isinstance(x, int) for x in block_sizes):
-            raise ValueError(f"Must provide a sequence of integer block sizes, got {block_sizes}")
-        if len(block_sizes) != len(process_grid.shape):
-            raise ValueError(
-                f"Number of block sizes ({len(block_sizes)}) doesn't match dimensionality ({len(process_grid.shape)})"
-            )
+
+        if not isinstance(process_grid, ProcessGrid):
+            raise TypeError("process_grid must be a ProcessGrid instance")
         self._process_grid = process_grid
-        self._block_sizes = tuple(block_sizes)
+
+        if block_sizes is None:
+            self._block_sizes_inferred = True
+            self._block_sizes = None
+        else:
+            if not all(isinstance(x, int) for x in block_sizes):
+                raise ValueError(f"Must provide a sequence of integer block sizes, got {block_sizes}")
+
+            if any(x <= 0 for x in block_sizes):
+                raise ValueError(f"Block sizes must be positive integers, got {block_sizes}")
+
+            if len(block_sizes) != len(process_grid.shape):
+                raise ValueError(
+                    f"Number of block sizes ({len(block_sizes)}) doesn't match dimensionality ({len(process_grid.shape)})"
+                )
+
+            self._block_sizes_inferred = False
+            self._block_sizes = tuple(block_sizes)
+
         if first_process is None:
             self._first_process = (0,) * self.ndim
         else:
@@ -706,15 +1033,46 @@ class BlockCyclic(Distribution):
         return len(self._process_grid.shape)
 
     @property
-    def block_sizes(self) -> tuple[int, ...]:
-        """The block sizes of this BlockCyclic distribution"""
+    def block_sizes(self) -> tuple[int, ...] | None:
+        """
+        The block sizes of this BlockCyclic distribution. If None, the block sizes
+        will be inferred when a global shape is provided (e.g. when binding the
+        distribution), assigning a single contiguous block of the global data to
+        each process.
+
+        .. versionchanged:: 1.1
+            It can now return ``None``, meaning the block sizes will be inferred.
+        """
         return self._block_sizes
+
+    @property
+    def block_sizes_inferred(self) -> bool:
+        """
+        True if the distribution infers block sizes. Block sizes are inferred when
+        a global shape is provided (e.g. when binding the distribution), assigning
+        a single contiguous block of the global data to each process.
+
+        .. versionadded:: 1.1
+        """
+        return self._block_sizes_inferred
 
     @property
     def first_process(self) -> tuple[int, ...]:
         """Index in the process grid of the process who owns the first block of the
         distributed tensor."""
         return self._first_process
+
+    @property
+    def replication_factor(self) -> int:
+        """The replication factor of the process grid, i.e. the number of processes
+        holding the same blocks of the global tensor.
+
+        See :ref:`distribution-process-grid-replication` for how replicas map to
+        processes.
+
+        .. versionadded:: 1.1
+        """
+        return self._process_grid.replication_factor
 
     def __str__(self):
         return (
@@ -725,11 +1083,15 @@ class BlockCyclic(Distribution):
     def __eq__(self, other):
         if not isinstance(other, BlockCyclic):
             return False
+
         return (
             self._process_grid == other._process_grid
             and self._block_sizes == other._block_sizes
             and self._first_process == other._first_process
         )
+
+    def __hash__(self):
+        return hash(self._process_grid)
 
     def _is_1d_distribution(self) -> bool:
         """True if process grid partitions on a single dimension."""
@@ -747,27 +1109,42 @@ class BlockCyclic(Distribution):
         self._local_shape_checks(rank, self._process_grid._nranks, global_shape)
         if global_shape is None:
             global_shape = self._data_global_shape
-        return self._calc_local_shape(rank, self._block_sizes, global_shape)
+        if self._block_sizes is None:
+            block_sizes = self._infer_block_sizes(global_shape)
+        else:
+            block_sizes = self._block_sizes
+        return self._calc_local_shape(rank, block_sizes, global_shape)
+
+    def _infer_block_sizes(self, global_shape):
+        assert self._block_sizes is None and self._block_sizes_inferred, "Internal error."
+        if all(x % self._process_grid._shape[i] == 0 for i, x in enumerate(global_shape)):
+            block_sizes = tuple(x // self._process_grid._shape[i] for i, x in enumerate(global_shape))
+        else:
+            # The logic to bind this global shape to this distribution isn't implemented yet
+            # (which doesn't necessarily mean that it isn't possible to fit the data to this
+            # distribution).
+            raise ValueError(
+                f"Inferring block sizes is currently only implemented for uniform partition sizes. "
+                f"If you want to fit the distribution to the global shape {global_shape}, use "
+                f"BlockCyclic with explicit block sizes instead."
+            )
+        return block_sizes
 
     def _calc_local_shape(self, rank, block_sizes, global_shape):
-        nprow, npcol = self._process_grid._shape
-        layout = self._process_grid._layout
-        if layout is not None:
-            myprow = rank % nprow if layout == ProcessGrid.Layout.COL_MAJOR else rank // npcol
-            mypcol = rank // nprow if layout == ProcessGrid.Layout.COL_MAJOR else rank % npcol
-            index = (myprow, mypcol)
-        else:
-            raise NotImplementedError
-        nrows = _numroc(global_shape[0], block_sizes[0], index[0], self._first_process[0], nprow)
-        ncols = _numroc(global_shape[1], block_sizes[1], index[1], self._first_process[1], npcol)
-        return (nrows, ncols)
+        if self._process_grid._is_fully_replicated():
+            return tuple(global_shape)
+
+        index = self._process_grid._get_process_index(rank)
+        index = index[1:]  # ignore first dimension (replica ID)
+        shape = tuple(
+            _numroc(global_shape[i], block_sizes[i], index[i], self._first_process[i], self._process_grid.shape[i])
+            for i in range(self.ndim)
+        )
+        return shape
 
     def _bind(self, global_shape, *, shape=None) -> Distribution:
         if self._bound:
             raise BindDistributionError(f"{self} is already bound")
-
-        if self.ndim != 2:
-            raise NotImplementedError
 
         if len(global_shape) != self.ndim:
             raise ValueError(
@@ -775,17 +1152,31 @@ class BlockCyclic(Distribution):
                 f"of this distribution ({self.ndim})"
             )
 
+        if self._block_sizes is None:
+            # Now we assign block sizes to this distribution based on the shape of the data.
+            # NOTE: For dimensions that aren't partitioned, there are multiple blocks sizes
+            # that are valid and still fit the BlockCyclic model. This is because, in
+            # addition to block size being the full length L of the dimension, any L//N is
+            # also a valid block size (so a single block in that dimension is equivalent to
+            # N contiguous blocks in that dimension). The importance of this is that
+            # cuBLASMp actually requires configurations with these block sizes, since block
+            # sizes have to match across matrices A, B and C but they might be distributed
+            # differently. In other words, for distributed matmul with inferred block sizes,
+            # block sizes have to be inferred jointly with matrices A, B and C, but that is
+            # outside the scope of this method.
+            self._block_sizes = self._infer_block_sizes(global_shape)
+
         rank = _get_process_group().rank
-        nrows, ncols = self._calc_local_shape(rank, self._block_sizes, global_shape)
-        if shape is not None and tuple(shape) != (nrows, ncols):
+        expected_shape = self._calc_local_shape(rank, self._block_sizes, global_shape)
+        if shape is not None and tuple(shape) != expected_shape:
             raise BindDistributionError(
                 f"The local shape {shape} on process {rank} is not the expected one based "
                 f"on the global shape {global_shape}, process grid {self._process_grid} and "
-                f"block sizes {self._block_sizes}: expected shape is {(nrows, ncols)}"
+                f"block sizes {self._block_sizes}: expected shape is {expected_shape}"
             )
 
-        self._data_global_shape = global_shape
-        self._data_shape = (nrows, ncols)
+        self._data_global_shape = tuple(global_shape)
+        self._data_shape = expected_shape
         self._bound = True
         return self
 
@@ -795,9 +1186,6 @@ class BlockCyclic(Distribution):
         if ndim is None:
             ndim = self.ndim
         if issubclass(cls, BlockCyclic):
-            if type(self) is BlockCyclic and cls is BlockNonCyclic:
-                # TODO: BlockCyclic to BlockNonCyclic
-                raise NotImplementedError
             if ndim > self.ndim:
                 if self._process_grid.process_array is not None:
                     raise NotImplementedError
@@ -805,50 +1193,78 @@ class BlockCyclic(Distribution):
                 d._process_grid = ProcessGrid(
                     shape=self._process_grid.shape + (1,) * (ndim - self.ndim),
                     layout=self._process_grid.layout,
+                    replication_factor=self._process_grid.replication_factor,
                 )
                 d._first_process += (0,) * (ndim - self.ndim)
-                d._block_sizes += (1,) * (ndim - self.ndim)
+                if self._block_sizes is not None:
+                    d._block_sizes += (1,) * (ndim - self.ndim)
                 if self._bound:
                     d._bound = False
                     d._bind(self._data_global_shape + (1,) * (ndim - self.ndim))
                 return d
             return self.copy() if copy else self
+        elif cls is FullyReplicated:
+            if self._process_grid._extended_shape == (nranks,) + (1,) * self.ndim:
+                d = FullyReplicated()
+                if self._bound:
+                    data_global_shape = tuple(self._data_global_shape) + (1,) * (ndim - self.ndim)
+                    return d._bind(data_global_shape)
+                return d
+            raise ConvertDistributionError(
+                f"This distribution is not compatible with FullyReplicated: "
+                f"replication_factor ({self.replication_factor}) != nranks"
+            )
         elif cls is Slab:
-            if not self._bound:
-                # Without binding, it's a stretch to assume that this is compatible with
-                # Slab (the "cyclic" nature means that it's much more likely that it isn't).
-                raise ConvertDistributionError(
-                    "Unbound BlockCyclic distribution can't be converted to Slab. "
-                    "Consider using BlockNonCyclic if there is no cyclic distribution of blocks."
-                )
-
             if not self._is_1d_distribution():
                 raise ConvertDistributionError(
                     "Can't convert this block distribution to Slab: partitioning must be on a single dimension"
+                )
+
+            if self._process_grid._replication_factor > 1:
+                raise ConvertDistributionError(
+                    "Can't convert this distribution to Slab: Slab with replicas is not currently supported"
+                )
+
+            if self._first_process != (0,) * self.ndim:
+                raise ConvertDistributionError(
+                    f"Can't convert this block distribution to Slab: first_process must be the origin "
+                    f"(got {self._first_process}) (a Slab always assigns the first slab to process 0)."
                 )
 
             # Data must be divisible on partition_dim and the block size must correspond
             # to the slab size.
             partition_dim = self._process_grid.shape.index(nranks)
 
-            if self._data_global_shape[partition_dim] % nranks != 0:
+            if self._bound:
+                if self._data_global_shape[partition_dim] % nranks != 0:
+                    raise ConvertDistributionError(
+                        "Can't convert this distribution to Slab: data doesn't divide evenly on partition dimension."
+                        f" Global shape is {self._data_global_shape}, partition dimension is "
+                        f"{partition_dim} and number of processes is {nranks}."
+                    )
+
+                if self._block_sizes[partition_dim] != self._data_global_shape[partition_dim] // nranks:
+                    raise ConvertDistributionError(
+                        "This distribution can't be converted to Slab, because the block size in the "
+                        f"partition dimension {partition_dim} is not a factor of the global extent in "
+                        f"that dimension {self._data_global_shape[partition_dim]}"
+                    )
+
+                data_global_shape = self._data_global_shape + (1,) * (ndim - self.ndim)
+                data_shape = self._data_shape + (1,) * (ndim - self.ndim)
+                d = Slab(partition_dim, ndim=ndim)
+                return d._bind(data_global_shape, shape=data_shape)
+            elif self._block_sizes is None:
+                # For unbound with inferred block sizes, we'll allow the conversion and
+                # let Slab._bind() catch any potential errors later.
+                return Slab(partition_dim, ndim=ndim)
+            else:
+                # Without binding, it's a stretch to assume that this is compatible with
+                # Slab (the "cyclic" nature means that it's much more likely that it isn't).
                 raise ConvertDistributionError(
-                    "Can't convert this distribution to Slab: data doesn't divide evenly on partition dimension."
-                    f" Global shape is {self._data_global_shape}, partition dimension is "
-                    f"{partition_dim} and number of processes is {nranks}."
+                    "Unbound BlockCyclic distribution with explicit block sizes can't be converted to Slab."
                 )
 
-            if self._block_sizes[partition_dim] != self._data_global_shape[partition_dim] // nranks:
-                raise ConvertDistributionError(
-                    "This distribution can't be converted to Slab, because the block size in the "
-                    f"partition dimension {partition_dim} is not a factor of the global extent in "
-                    f"that dimension {self._data_global_shape[partition_dim]}"
-                )
-
-            data_global_shape = self._data_global_shape + (1,) * (ndim - self.ndim)
-            data_shape = self._data_shape + (1,) * (ndim - self.ndim)
-            d = Slab(partition_dim, ndim=ndim)
-            return d._bind(data_global_shape, shape=data_shape)
         elif cls is Box:
             # TODO: conversion to Box for non-1D distribution, and non-uniform partition
             # sizes.
@@ -860,157 +1276,71 @@ class BlockCyclic(Distribution):
                     raise NotImplementedError from None
                 return slab.to(Box)
             raise NotImplementedError
+        raise NotImplementedError
 
     def _global_shape_reduction_prologue(self, rank: int, local_shape: Sequence[int]) -> None:
-        if self.ndim != 2:
-            raise NotImplementedError("Global shape reduction for BlockCyclic with number of dimensions != 2 not implemented")
-
-        # To calculate the global shape when using 2D block distribution, we
-        # ignore the rows of processes that aren't in column 0 of the process
-        # grid, and the columns of processes that aren't in row 0 of the process
-        # grid (by setting the rows/columns to 0). We could do the same for 1D,
-        # but by preserving the shape info for 1D we can do some extra checks
-        # in _global_shape_reduction.
+        ndim = self.ndim
         self._global_shape = list(local_shape)
-        if not self._process_grid._is_1d_distribution():
-            nprow, npcol = self._process_grid.shape
-            myprow = rank % nprow if self._process_grid.layout == ProcessGrid.Layout.COL_MAJOR else rank // npcol
-            mypcol = rank // nprow if self._process_grid.layout == ProcessGrid.Layout.COL_MAJOR else rank % npcol
-            if myprow != 0:
-                # Ignore my ncols in global shape calculation (because of overlap with
-                # ncols of process row 0).
-                self._global_shape[1] = 0
-            if mypcol != 0:
-                # Ignore my nrows in global shape calculation (because of overlap with
-                # nrows of process col 0).
-                self._global_shape[0] = 0
+        my_index = self._process_grid._get_process_index(rank)
+        replica_id, my_index = my_index[0], my_index[1:]
+        if replica_id > 0:
+            for i in range(ndim):
+                if self._process_grid.shape[i] == 1:
+                    # This dimension is not partitioned (size is already global).
+                    # See handling of non-partitioned dimensions in
+                    # _global_shape_reduction().
+                    continue
+                else:
+                    # This is a replica, ignore for global shape calculation.
+                    self._global_shape[i] = 0
+        else:
+            # To calculate the global shape (via a reduction that aggregates the
+            # local extents), we only consider a process' local extent for a given
+            # dimension if the index of the process (in the process grid) for the
+            # other dimensions is 0.
+            for i in range(ndim):
+                if self._process_grid.shape[i] == 1:
+                    # This dimension is not partitioned (size is already global).
+                    # See handling of non-partitioned dimensions in
+                    # _global_shape_reduction().
+                    continue
+
+                # if j != i is 0 I can contribute to i
+                for j in range(ndim):
+                    if j != i and my_index[j] != 0:
+                        self._global_shape[i] = 0
+                        break
 
     def _global_shape_reduction(self, other: Distribution) -> None:
         if self is other:
             return
 
+        # This only compares the BlockCyclic spec, which must be the same on all processes.
         if self != other:
             raise ValueError(f"The distribution is inconsistent across processes: {self} != {other}")
 
-        partitioned_dims = (0,) if self._process_grid._is_row_wise() else (1,) if self._process_grid._is_col_wise() else (0, 1)
-
-        if len(partitioned_dims) == 1 and any(
-            self._global_shape[i] != other._global_shape[i]  # type: ignore[attr-defined]
-            for i in (0, 1)
-            if i != partitioned_dims[0]
-        ):
-            raise ValueError(
-                "The problem size is inconsistent across processes:"
-                + str(self._global_shape)
-                + " vs "
-                + str(other._global_shape)  # type: ignore[attr-defined]
-            )
-
-        # Reduce the partitioned dimensions to get the global size.
-        for dim in partitioned_dims:
-            self._global_shape[dim] += other._global_shape[dim]  # type: ignore[attr-defined]
+        for i in range(self.ndim):
+            if self._process_grid.shape[i] == 1:
+                # This dimension is not partitioned.
+                if self._global_shape[i] != other._global_shape[i]:  # type: ignore[attr-defined]
+                    raise ValueError(
+                        "The problem size is inconsistent across processes:"
+                        + str(self._global_shape)
+                        + " vs "
+                        + str(other._global_shape)  # type: ignore[attr-defined]
+                    )
+            else:
+                # Reduce the partitioned dimension to get the global size.
+                self._global_shape[i] += other._global_shape[i]  # type: ignore[attr-defined]
 
     def _global_shape_reduction_epilogue(self) -> tuple[int, ...]:
         return tuple(self._global_shape)
 
 
 class BlockNonCyclic(BlockCyclic):
-    """Block distribution without cycles"""
-
-    def __init__(
-        self,
-        process_grid: ProcessGrid,
-        *,
-        first_process: Sequence[int] | None = None,
-    ):
-        super().__init__(process_grid, (-1,) * len(process_grid.shape), first_process=first_process)
-
-    def __eq__(self, other):
-        if isinstance(other, BlockNonCyclic) and (not other._bound or not self._bound):
-            # Don't compare block sizes since one of them is not bound.
-            return self._process_grid == other._process_grid and self._first_process == other._first_process
-        return super().__eq__(other)
-
-    def shape(self, rank: int, global_shape: Sequence[int] | None = None) -> tuple[int, ...]:
-        self._local_shape_checks(rank, self._process_grid._nranks, global_shape)
-        if global_shape is None:
-            global_shape = self._data_global_shape
-        if self._bound:
-            block_sizes = self._block_sizes
-        else:
-            block_sizes = self._infer_block_sizes(global_shape)
-        return self._calc_local_shape(rank, block_sizes, global_shape)
-
-    def _infer_block_sizes(self, global_shape):
-        if all(x % self._process_grid._shape[i] == 0 for i, x in enumerate(global_shape)):
-            block_sizes = tuple(x // self._process_grid._shape[i] for i, x in enumerate(global_shape))
-        else:
-            # The logic to bind this global shape to this distribution isn't implemented yet
-            # (which doesn't necessarily mean that it isn't possible to fit the data to this
-            # distribution).
-            raise NotImplementedError(
-                "BlockNonCyclic is currently only implemented for uniform partition sizes. "
-                "Use BlockCyclic with explicit block sizes instead."
-            )
-        return block_sizes
-
-    def _bind(self, global_shape, *, shape=None) -> Distribution:
-        if self._bound:
-            raise BindDistributionError(f"{self} is already bound")
-
-        if len(global_shape) != self.ndim:
-            raise ValueError(
-                f"Dimensionality of shapes ({len(global_shape)}) doesn't match dimensionality "
-                f"of this distribution ({self.ndim})"
-            )
-
-        # Now we assign block sizes to this distribution based on the shape of the data.
-        # NOTE: For dimensions that aren't partitioned, there are multiple blocks sizes that
-        # are valid and still fit the Block[Non]Cyclic model. This is because, in addition
-        # to block size being the full length L of the dimension, any L//N is also a valid
-        # block size (so a single block in that dimension is equivalent to N contiguous
-        # blocks in that dimension). The importance of this is that cuBLASMp actually
-        # requires configurations with these block sizes, since block sizes have to match
-        # across matrices A, B and C but they might be distributed differently.
-        # In other words, for distributed matmul with BlockNonCyclic, block sizes have to be
-        # inferred jointly with matrices A, B and C, but that is outside the scope of this
-        # method.
-
-        block_sizes = self._infer_block_sizes(global_shape)
-        if shape is not None and block_sizes != tuple(shape):
-            raise BindDistributionError("Data doesn't fit BlockNonCyclic distribution")
-
-        self._block_sizes = block_sizes
-        return super()._bind(global_shape, shape=shape)
-
-    def to(self, cls, /, *, ndim=None, copy=False):
-        super()._to_checks(cls, ndim)
-        nranks = _get_process_group().nranks
-        if ndim is None:
-            ndim = self.ndim
-        if issubclass(cls, BlockCyclic):
-            return super().to(cls, ndim=ndim, copy=copy)
-        elif cls is Slab:
-            if not self._is_1d_distribution():
-                raise ConvertDistributionError(
-                    "Can't convert this block distribution to Slab: partitioning must be on a single dimension"
-                )
-
-            partition_dim = self._process_grid.shape.index(nranks)
-            d = Slab(partition_dim, ndim=ndim)
-            # For bound=False, we can allow the conversion and let Slab._bind() catch
-            # any potential errors later.
-            if self._bound:
-                data_global_shape = self._data_global_shape + (1,) * (ndim - self.ndim)
-                data_shape = self._data_shape + (1,) * (ndim - self.ndim)
-                if data_global_shape[partition_dim] % nranks != 0:
-                    raise ConvertDistributionError(
-                        "Can't convert this distribution to Slab: data doesn't divide evenly on partition dimension"
-                    )
-                d._bind(data_global_shape, shape=data_shape)
-            return d
-        elif cls is Box:
-            return super().to(Box, ndim=ndim, copy=copy)
+    def __init__(self, process_grid, *, first_process=None):
+        warnings.warn("BlockNonCyclic is deprecated; use BlockCyclic with block_sizes=None", DeprecationWarning, stacklevel=2)
+        super().__init__(process_grid, None, first_process=first_process)
 
 
 def _get_process_group():

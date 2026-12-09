@@ -1,0 +1,8 @@
+---
+issues:
+  - |
+    Some cuBLASLt versions can return an incorrect ``result_amax`` of zero for
+    tensor-wide FP8 matrix multiplication with split-K. nvmath-python emits a
+    ``RuntimeWarning`` when ``result_amax=True`` and the plan includes split-K
+    algorithms, and the suggested workaround is to disable split-K, see
+    :class:`~nvmath.linalg.advanced.MatmulPlanPreferences`.

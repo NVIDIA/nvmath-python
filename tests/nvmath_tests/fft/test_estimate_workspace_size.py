@@ -38,18 +38,20 @@ assert_exec_backend_specified = init_assert_exec_backend_specified()
         for technique in ["default", "refined"]
     ],
 )
+@pytest.mark.parametrize("inplace", [False, True])
 def test_estimate_workspace_size_cpu(
     seeder,
     framework,
     exec_backend,
     mem_backend,
     technique,
+    inplace,
 ):
     """For CPU keys, workspace should always be 0."""
     shape = (128,)
     dtype = DType.complex64
     a = get_random_input_data(framework, shape, dtype, mem_backend)
-    key = nvmath.fft.FFT.create_key(a, axes=(0,), execution=exec_backend.nvname)
+    key = nvmath.fft.FFT.create_key(a, axes=(0,), options={"inplace": inplace}, execution=exec_backend.nvname)
     estimated = nvmath.fft.estimate_workspace_size(key, technique=technique)
     assert estimated == 0, f"Expected 0 for CPU execution, got {estimated}"
 
@@ -123,11 +125,12 @@ def test_estimate_workspace_size_cuda(
     ("exec_backend", "technique"),
     [(exec_backend, technique) for exec_backend in supported_backends.exec for technique in ["default", "refined"]],
 )
-def test_estimate_workspace_size_consistent_across_calls(exec_backend, technique):
+@pytest.mark.parametrize("inplace", [False, True])
+def test_estimate_workspace_size_consistent_across_calls(exec_backend, technique, inplace):
     """Calling the function twice with the same key and technique returns the same value."""
     shape = (128, 64)
     a = np.random.randn(*shape).astype(np.complex64)
-    key = nvmath.fft.FFT.create_key(a, axes=(0, 1), execution=exec_backend.nvname)
+    key = nvmath.fft.FFT.create_key(a, axes=(0, 1), options={"inplace": inplace}, execution=exec_backend.nvname)
 
     if technique == "refined" and exec_backend == ExecBackend.cufft:
         handle = cufft_bindings.create()
@@ -148,11 +151,12 @@ def test_estimate_workspace_size_consistent_across_calls(exec_backend, technique
     [
         pytest.param("not a tuple", id="not_a_tuple"),
         pytest.param((1, 2), id="2_tuple"),
-        pytest.param((1, 2, 3, 4), id="4_tuple"),
-        pytest.param(("not a tuple", None, ("cuda",)), id="plan_args_not_tuple"),
-        pytest.param(((1,) * 11, None, ("cuda",)), id="plan_args_len_11"),
-        pytest.param(((1,) * 12, None, ()), id="execution_tuple_empty"),
-        pytest.param(((1,) * 12, None, "cuda"), id="execution_tuple_not_tuple"),
+        pytest.param((1, 2, 3), id="3_tuple"),
+        pytest.param((1, 2, 3, 4, 5), id="5_tuple"),
+        pytest.param(("not a tuple", None, ("cuda",), False), id="plan_args_not_tuple"),
+        pytest.param(((1,) * 11, None, ("cuda",), False), id="plan_args_len_11"),
+        pytest.param(((1,) * 12, None, (), False), id="execution_tuple_empty"),
+        pytest.param(((1,) * 12, None, "cuda", False), id="execution_tuple_not_tuple"),
     ],
 )
 def test_estimate_workspace_size_invalid_key(key):
@@ -187,7 +191,7 @@ def test_estimate_workspace_size_metadata_matches_operand(exec_backend, techniqu
     k_array = nvmath.fft.FFT.create_key(a, axes=axes, execution=exec_backend.nvname)
     # 'a' is a host (numpy) array, so its memory space is "cpu".
     k_meta = nvmath.fft.FFT.create_key_from_metadata(
-        shape, "complex64", axes=axes, memory_space="cpu", execution=exec_backend.nvname
+        "numpy", shape, "complex64", axes=axes, memory_space="cpu", execution=exec_backend.nvname
     )
     assert k_array == k_meta
 

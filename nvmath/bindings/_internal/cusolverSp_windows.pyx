@@ -2,70 +2,74 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-from .cublas cimport load_library as load_cublas
-from .cusparse cimport load_library as load_cusparse
+# <<<< PREAMBLE CONTENT >>>>
 
-import os
-import site
-import threading
+from cpython cimport (
+    PyMem_Free as _cyb_PyMem_Free,
+    PyUnicode_AsWideCharString as _cyb_PyUnicode_AsWideCharString,
+)
+from libc.stddef cimport wchar_t as _cyb_wchar_t
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uintptr_t,
+)
 
-from .utils import FunctionNotFoundError, NotSupportedError
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-from cuda.pathfinder import load_nvidia_dynamic_lib
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
+cdef extern from "<windows.h>":
+    void* _cyb_LoadLibraryExW "LoadLibraryExW"(const _cyb_wchar_t*, void*, unsigned long) nogil
     ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+    unsigned long _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32 "LOAD_LIBRARY_SEARCH_SYSTEM32"
 
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
+import threading as _cyb_threading
 
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
+cdef int _cyb_get_cuda_version():
     cdef int err, driver_ver = 0
+    cdef _cyb_wchar_t* wpath = _cyb_PyUnicode_AsWideCharString("nvcuda.dll", NULL)
+    cdef uintptr_t handle
 
     # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    with nogil:
+        handle = <uintptr_t>_cyb_LoadLibraryExW(wpath, NULL, _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    _cyb_PyMem_Free(wpath)
     if handle == 0:
         raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
+    cuDriverGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cuDriverGetVersion')
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -74,14 +78,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cusolverSp_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusolverSp_init = False
 
 cdef void* __cusolverSpCreate = NULL
 cdef void* __cusolverSpDestroy = NULL
@@ -146,232 +158,220 @@ cdef void* __cusolverSpDcsrqrsvBatched = NULL
 cdef void* __cusolverSpCcsrqrsvBatched = NULL
 cdef void* __cusolverSpZcsrqrsvBatched = NULL
 
+cdef int _init_cusolverSp() except -1 nogil:
+    global _cyb___py_cusolverSp_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusolverSp_init: return 0
 
-
-cdef load_library(const int driver_ver):
-    return load_nvidia_dynamic_lib("cusolver")._handle_uint
-
-
-cdef int _check_or_init_cusolverSp() except -1 nogil:
-    global __py_cusolverSp_init
-    if __py_cusolverSp_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusolverSp_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load library
+        driver_ver = _cyb_get_cuda_version()
         handle = load_library(driver_ver)
-
-        # Load function
         global __cusolverSpCreate
-        __cusolverSpCreate = GetProcAddress(handle, 'cusolverSpCreate')
+        __cusolverSpCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCreate')
 
         global __cusolverSpDestroy
-        __cusolverSpDestroy = GetProcAddress(handle, 'cusolverSpDestroy')
+        __cusolverSpDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDestroy')
 
         global __cusolverSpSetStream
-        __cusolverSpSetStream = GetProcAddress(handle, 'cusolverSpSetStream')
+        __cusolverSpSetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpSetStream')
 
         global __cusolverSpGetStream
-        __cusolverSpGetStream = GetProcAddress(handle, 'cusolverSpGetStream')
+        __cusolverSpGetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpGetStream')
 
         global __cusolverSpXcsrissymHost
-        __cusolverSpXcsrissymHost = GetProcAddress(handle, 'cusolverSpXcsrissymHost')
+        __cusolverSpXcsrissymHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrissymHost')
 
         global __cusolverSpScsrlsvluHost
-        __cusolverSpScsrlsvluHost = GetProcAddress(handle, 'cusolverSpScsrlsvluHost')
+        __cusolverSpScsrlsvluHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrlsvluHost')
 
         global __cusolverSpDcsrlsvluHost
-        __cusolverSpDcsrlsvluHost = GetProcAddress(handle, 'cusolverSpDcsrlsvluHost')
+        __cusolverSpDcsrlsvluHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrlsvluHost')
 
         global __cusolverSpCcsrlsvluHost
-        __cusolverSpCcsrlsvluHost = GetProcAddress(handle, 'cusolverSpCcsrlsvluHost')
+        __cusolverSpCcsrlsvluHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrlsvluHost')
 
         global __cusolverSpZcsrlsvluHost
-        __cusolverSpZcsrlsvluHost = GetProcAddress(handle, 'cusolverSpZcsrlsvluHost')
+        __cusolverSpZcsrlsvluHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrlsvluHost')
 
         global __cusolverSpScsrlsvqr
-        __cusolverSpScsrlsvqr = GetProcAddress(handle, 'cusolverSpScsrlsvqr')
+        __cusolverSpScsrlsvqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrlsvqr')
 
         global __cusolverSpDcsrlsvqr
-        __cusolverSpDcsrlsvqr = GetProcAddress(handle, 'cusolverSpDcsrlsvqr')
+        __cusolverSpDcsrlsvqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrlsvqr')
 
         global __cusolverSpCcsrlsvqr
-        __cusolverSpCcsrlsvqr = GetProcAddress(handle, 'cusolverSpCcsrlsvqr')
+        __cusolverSpCcsrlsvqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrlsvqr')
 
         global __cusolverSpZcsrlsvqr
-        __cusolverSpZcsrlsvqr = GetProcAddress(handle, 'cusolverSpZcsrlsvqr')
+        __cusolverSpZcsrlsvqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrlsvqr')
 
         global __cusolverSpScsrlsvqrHost
-        __cusolverSpScsrlsvqrHost = GetProcAddress(handle, 'cusolverSpScsrlsvqrHost')
+        __cusolverSpScsrlsvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrlsvqrHost')
 
         global __cusolverSpDcsrlsvqrHost
-        __cusolverSpDcsrlsvqrHost = GetProcAddress(handle, 'cusolverSpDcsrlsvqrHost')
+        __cusolverSpDcsrlsvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrlsvqrHost')
 
         global __cusolverSpCcsrlsvqrHost
-        __cusolverSpCcsrlsvqrHost = GetProcAddress(handle, 'cusolverSpCcsrlsvqrHost')
+        __cusolverSpCcsrlsvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrlsvqrHost')
 
         global __cusolverSpZcsrlsvqrHost
-        __cusolverSpZcsrlsvqrHost = GetProcAddress(handle, 'cusolverSpZcsrlsvqrHost')
+        __cusolverSpZcsrlsvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrlsvqrHost')
 
         global __cusolverSpScsrlsvcholHost
-        __cusolverSpScsrlsvcholHost = GetProcAddress(handle, 'cusolverSpScsrlsvcholHost')
+        __cusolverSpScsrlsvcholHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrlsvcholHost')
 
         global __cusolverSpDcsrlsvcholHost
-        __cusolverSpDcsrlsvcholHost = GetProcAddress(handle, 'cusolverSpDcsrlsvcholHost')
+        __cusolverSpDcsrlsvcholHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrlsvcholHost')
 
         global __cusolverSpCcsrlsvcholHost
-        __cusolverSpCcsrlsvcholHost = GetProcAddress(handle, 'cusolverSpCcsrlsvcholHost')
+        __cusolverSpCcsrlsvcholHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrlsvcholHost')
 
         global __cusolverSpZcsrlsvcholHost
-        __cusolverSpZcsrlsvcholHost = GetProcAddress(handle, 'cusolverSpZcsrlsvcholHost')
+        __cusolverSpZcsrlsvcholHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrlsvcholHost')
 
         global __cusolverSpScsrlsvchol
-        __cusolverSpScsrlsvchol = GetProcAddress(handle, 'cusolverSpScsrlsvchol')
+        __cusolverSpScsrlsvchol = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrlsvchol')
 
         global __cusolverSpDcsrlsvchol
-        __cusolverSpDcsrlsvchol = GetProcAddress(handle, 'cusolverSpDcsrlsvchol')
+        __cusolverSpDcsrlsvchol = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrlsvchol')
 
         global __cusolverSpCcsrlsvchol
-        __cusolverSpCcsrlsvchol = GetProcAddress(handle, 'cusolverSpCcsrlsvchol')
+        __cusolverSpCcsrlsvchol = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrlsvchol')
 
         global __cusolverSpZcsrlsvchol
-        __cusolverSpZcsrlsvchol = GetProcAddress(handle, 'cusolverSpZcsrlsvchol')
+        __cusolverSpZcsrlsvchol = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrlsvchol')
 
         global __cusolverSpScsrlsqvqrHost
-        __cusolverSpScsrlsqvqrHost = GetProcAddress(handle, 'cusolverSpScsrlsqvqrHost')
+        __cusolverSpScsrlsqvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrlsqvqrHost')
 
         global __cusolverSpDcsrlsqvqrHost
-        __cusolverSpDcsrlsqvqrHost = GetProcAddress(handle, 'cusolverSpDcsrlsqvqrHost')
+        __cusolverSpDcsrlsqvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrlsqvqrHost')
 
         global __cusolverSpCcsrlsqvqrHost
-        __cusolverSpCcsrlsqvqrHost = GetProcAddress(handle, 'cusolverSpCcsrlsqvqrHost')
+        __cusolverSpCcsrlsqvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrlsqvqrHost')
 
         global __cusolverSpZcsrlsqvqrHost
-        __cusolverSpZcsrlsqvqrHost = GetProcAddress(handle, 'cusolverSpZcsrlsqvqrHost')
+        __cusolverSpZcsrlsqvqrHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrlsqvqrHost')
 
         global __cusolverSpScsreigvsiHost
-        __cusolverSpScsreigvsiHost = GetProcAddress(handle, 'cusolverSpScsreigvsiHost')
+        __cusolverSpScsreigvsiHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsreigvsiHost')
 
         global __cusolverSpDcsreigvsiHost
-        __cusolverSpDcsreigvsiHost = GetProcAddress(handle, 'cusolverSpDcsreigvsiHost')
+        __cusolverSpDcsreigvsiHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsreigvsiHost')
 
         global __cusolverSpCcsreigvsiHost
-        __cusolverSpCcsreigvsiHost = GetProcAddress(handle, 'cusolverSpCcsreigvsiHost')
+        __cusolverSpCcsreigvsiHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsreigvsiHost')
 
         global __cusolverSpZcsreigvsiHost
-        __cusolverSpZcsreigvsiHost = GetProcAddress(handle, 'cusolverSpZcsreigvsiHost')
+        __cusolverSpZcsreigvsiHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsreigvsiHost')
 
         global __cusolverSpScsreigvsi
-        __cusolverSpScsreigvsi = GetProcAddress(handle, 'cusolverSpScsreigvsi')
+        __cusolverSpScsreigvsi = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsreigvsi')
 
         global __cusolverSpDcsreigvsi
-        __cusolverSpDcsreigvsi = GetProcAddress(handle, 'cusolverSpDcsreigvsi')
+        __cusolverSpDcsreigvsi = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsreigvsi')
 
         global __cusolverSpCcsreigvsi
-        __cusolverSpCcsreigvsi = GetProcAddress(handle, 'cusolverSpCcsreigvsi')
+        __cusolverSpCcsreigvsi = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsreigvsi')
 
         global __cusolverSpZcsreigvsi
-        __cusolverSpZcsreigvsi = GetProcAddress(handle, 'cusolverSpZcsreigvsi')
+        __cusolverSpZcsreigvsi = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsreigvsi')
 
         global __cusolverSpScsreigsHost
-        __cusolverSpScsreigsHost = GetProcAddress(handle, 'cusolverSpScsreigsHost')
+        __cusolverSpScsreigsHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsreigsHost')
 
         global __cusolverSpDcsreigsHost
-        __cusolverSpDcsreigsHost = GetProcAddress(handle, 'cusolverSpDcsreigsHost')
+        __cusolverSpDcsreigsHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsreigsHost')
 
         global __cusolverSpCcsreigsHost
-        __cusolverSpCcsreigsHost = GetProcAddress(handle, 'cusolverSpCcsreigsHost')
+        __cusolverSpCcsreigsHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsreigsHost')
 
         global __cusolverSpZcsreigsHost
-        __cusolverSpZcsreigsHost = GetProcAddress(handle, 'cusolverSpZcsreigsHost')
+        __cusolverSpZcsreigsHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsreigsHost')
 
         global __cusolverSpXcsrsymrcmHost
-        __cusolverSpXcsrsymrcmHost = GetProcAddress(handle, 'cusolverSpXcsrsymrcmHost')
+        __cusolverSpXcsrsymrcmHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrsymrcmHost')
 
         global __cusolverSpXcsrsymmdqHost
-        __cusolverSpXcsrsymmdqHost = GetProcAddress(handle, 'cusolverSpXcsrsymmdqHost')
+        __cusolverSpXcsrsymmdqHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrsymmdqHost')
 
         global __cusolverSpXcsrsymamdHost
-        __cusolverSpXcsrsymamdHost = GetProcAddress(handle, 'cusolverSpXcsrsymamdHost')
+        __cusolverSpXcsrsymamdHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrsymamdHost')
 
         global __cusolverSpXcsrmetisndHost
-        __cusolverSpXcsrmetisndHost = GetProcAddress(handle, 'cusolverSpXcsrmetisndHost')
+        __cusolverSpXcsrmetisndHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrmetisndHost')
 
         global __cusolverSpScsrzfdHost
-        __cusolverSpScsrzfdHost = GetProcAddress(handle, 'cusolverSpScsrzfdHost')
+        __cusolverSpScsrzfdHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrzfdHost')
 
         global __cusolverSpDcsrzfdHost
-        __cusolverSpDcsrzfdHost = GetProcAddress(handle, 'cusolverSpDcsrzfdHost')
+        __cusolverSpDcsrzfdHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrzfdHost')
 
         global __cusolverSpCcsrzfdHost
-        __cusolverSpCcsrzfdHost = GetProcAddress(handle, 'cusolverSpCcsrzfdHost')
+        __cusolverSpCcsrzfdHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrzfdHost')
 
         global __cusolverSpZcsrzfdHost
-        __cusolverSpZcsrzfdHost = GetProcAddress(handle, 'cusolverSpZcsrzfdHost')
+        __cusolverSpZcsrzfdHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrzfdHost')
 
         global __cusolverSpXcsrperm_bufferSizeHost
-        __cusolverSpXcsrperm_bufferSizeHost = GetProcAddress(handle, 'cusolverSpXcsrperm_bufferSizeHost')
+        __cusolverSpXcsrperm_bufferSizeHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrperm_bufferSizeHost')
 
         global __cusolverSpXcsrpermHost
-        __cusolverSpXcsrpermHost = GetProcAddress(handle, 'cusolverSpXcsrpermHost')
+        __cusolverSpXcsrpermHost = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrpermHost')
 
         global __cusolverSpCreateCsrqrInfo
-        __cusolverSpCreateCsrqrInfo = GetProcAddress(handle, 'cusolverSpCreateCsrqrInfo')
+        __cusolverSpCreateCsrqrInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCreateCsrqrInfo')
 
         global __cusolverSpDestroyCsrqrInfo
-        __cusolverSpDestroyCsrqrInfo = GetProcAddress(handle, 'cusolverSpDestroyCsrqrInfo')
+        __cusolverSpDestroyCsrqrInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDestroyCsrqrInfo')
 
         global __cusolverSpXcsrqrAnalysisBatched
-        __cusolverSpXcsrqrAnalysisBatched = GetProcAddress(handle, 'cusolverSpXcsrqrAnalysisBatched')
+        __cusolverSpXcsrqrAnalysisBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpXcsrqrAnalysisBatched')
 
         global __cusolverSpScsrqrBufferInfoBatched
-        __cusolverSpScsrqrBufferInfoBatched = GetProcAddress(handle, 'cusolverSpScsrqrBufferInfoBatched')
+        __cusolverSpScsrqrBufferInfoBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrqrBufferInfoBatched')
 
         global __cusolverSpDcsrqrBufferInfoBatched
-        __cusolverSpDcsrqrBufferInfoBatched = GetProcAddress(handle, 'cusolverSpDcsrqrBufferInfoBatched')
+        __cusolverSpDcsrqrBufferInfoBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrqrBufferInfoBatched')
 
         global __cusolverSpCcsrqrBufferInfoBatched
-        __cusolverSpCcsrqrBufferInfoBatched = GetProcAddress(handle, 'cusolverSpCcsrqrBufferInfoBatched')
+        __cusolverSpCcsrqrBufferInfoBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrqrBufferInfoBatched')
 
         global __cusolverSpZcsrqrBufferInfoBatched
-        __cusolverSpZcsrqrBufferInfoBatched = GetProcAddress(handle, 'cusolverSpZcsrqrBufferInfoBatched')
+        __cusolverSpZcsrqrBufferInfoBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrqrBufferInfoBatched')
 
         global __cusolverSpScsrqrsvBatched
-        __cusolverSpScsrqrsvBatched = GetProcAddress(handle, 'cusolverSpScsrqrsvBatched')
+        __cusolverSpScsrqrsvBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpScsrqrsvBatched')
 
         global __cusolverSpDcsrqrsvBatched
-        __cusolverSpDcsrqrsvBatched = GetProcAddress(handle, 'cusolverSpDcsrqrsvBatched')
+        __cusolverSpDcsrqrsvBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpDcsrqrsvBatched')
 
         global __cusolverSpCcsrqrsvBatched
-        __cusolverSpCcsrqrsvBatched = GetProcAddress(handle, 'cusolverSpCcsrqrsvBatched')
+        __cusolverSpCcsrqrsvBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpCcsrqrsvBatched')
 
         global __cusolverSpZcsrqrsvBatched
-        __cusolverSpZcsrqrsvBatched = GetProcAddress(handle, 'cusolverSpZcsrqrsvBatched')
+        __cusolverSpZcsrqrsvBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverSpZcsrqrsvBatched')
 
-        __py_cusolverSp_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusolverSp_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusolverSp() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusolverSp_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusolverSp()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusolverSp()
     cdef dict data = {}
-
     global __cusolverSpCreate
     data["__cusolverSpCreate"] = <intptr_t>__cusolverSpCreate
 
@@ -557,16 +557,21 @@ cpdef dict _inspect_function_pointers():
 
     global __cusolverSpZcsrqrsvBatched
     data["__cusolverSpZcsrqrsvBatched"] = <intptr_t>__cusolverSpZcsrqrsvBatched
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library(const int driver_ver) except* with gil:
+    return load_nvidia_dynamic_lib("cusolver")._handle_uint
 
 
 ###############################################################################

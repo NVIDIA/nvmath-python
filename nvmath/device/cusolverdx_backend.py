@@ -7,12 +7,11 @@ from collections.abc import Sequence
 from functools import lru_cache, partial
 
 import numpy as np
-from numba import cuda
 
 from nvmath.bindings import mathdx
 from nvmath.device.common_cuda import ComputeCapability
 
-from .common import check_in, check_not_in, check_positive_integer_sequence, check_sm
+from .common import check_in, check_non_negative_integer_sequence, check_not_in, check_positive_integer_sequence, check_sm
 from .common_backend import (
     EXECUTION_STR_TO_MATHDX,
     NP_TYPES_TO_MATHDX_PRECISION,
@@ -22,7 +21,8 @@ from .common_backend import (
     build_get_str_trait,
 )
 
-_ENABLE_CUSOLVERDX_0_3 = mathdx.get_version_ex() >= (0, 3, 2)
+_ENABLE_CUSOLVERDX_0_4 = mathdx.get_version_ex() >= (0, 4, 2)
+_CUSOLVERDX_0_4_LIBMATHDX_VERSION = "0.4.2"
 
 # =======================================================
 # Python to mathdx translation
@@ -78,20 +78,42 @@ ALLOWED_CUSOLVERDX_FUNCTIONS = {
     "heev": "Eigenvalue solver for Hermitian dense matrices",
     # Tridiagonal matrices
     "gtsv_no_pivot": "General tridiagonal matrix solve without pivoting",
+    # ======= libmathdx 0.4.2 functions =======
+    # Modified LU
+    "modified_lu": "Modified LU factorization without pivoting for an orthonormal matrix",
+    # Bidiagonal Singular Values
+    "bdsvd": "Singular Value Decomposition of a Bidiagonal Matrix",
+    # General Matrix Singular Values
+    "gesvd": "Singular Value Decomposition of a General Matrix",
+    # Generalized eigenvalues
+    "hegst": "Reduction of a Hermitian-definite generalized eigenproblem to standard form",
+    "hegv": "Generalized eigenvalue solver for Hermitian dense matrices",
 }
 
-CUSOLVERDX_0_3_ALLOWED_FUNCTIONS = ("ungqr", "unglq", "htev", "heev", "gtsv_no_pivot")
+CUSOLVERDX_0_4_ALLOWED_FUNCTIONS = (
+    "ungqr",
+    "unglq",
+    "htev",
+    "heev",
+    "gtsv_no_pivot",
+    "modified_lu",
+    "bdsvd",
+    "gesvd",
+    "hegst",
+    "hegv",
+)
 
 ALLOWED_REAL_NP_TYPES = [np.float32, np.float64]
 ALLOWED_ARRANGEMENT = [a.name.lower() for a in mathdx.CusolverdxArrangement]
 ALLOWED_DATA_TYPE = [d.name.lower() for d in mathdx.CusolverdxType]
-ALLOWED_EXECUTION = ["Block"]
+ALLOWED_EXECUTION = ["Block", "Thread"]
 ALLOWED_TRANSPOSE_MODE = [t.name.lower() for t in mathdx.CusolverdxTransposeMode]
 ALLOWED_SIDE = [s.name.lower() for s in mathdx.CusolverdxSide]
 ALLOWED_DIAG = [d.name.lower() for d in mathdx.CusolverdxDiag]
 ALLOWED_FILL_MODE = [f.name.lower() for f in mathdx.CusolverdxFillMode]
 ALLOWED_EXECUTION_API = ["compiled_leading_dim", "runtime_leading_dim"]
 ALLOWED_JOB = [j.name.lower() for j in mathdx.CusolverdxJob]
+ALLOWED_EIG_TYPE = [1, 2, 3]
 
 # =======================================================
 # Supported/Unsupported functions for arguments
@@ -112,12 +134,18 @@ TRANSPOSE_SUPPORTED_FUNCTIONS = [
     "trsm",
 ]
 SIDE_SUPPORTED_FUNCTIONS = ["unmqr", "unmlq", "trsm"]
-FILL_MODE_SUPPORTED_FUNCTIONS = ["potrf", "potrs", "posv", "trsm", "heev"]
+FILL_MODE_SUPPORTED_FUNCTIONS = ["potrf", "potrs", "posv", "trsm", "heev", "hegst", "hegv"]
 DIAG_SUPPORTED_FUNCTIONS = ["trsm"]
-JOB_SUPPORTED_FUNCTIONS = ["htev", "heev"]
+JOB_SUPPORTED_FUNCTIONS = ["htev", "heev", "hegv", "bdsvd", "gesvd"]
+EIG_TYPE_SUPPORTED_FUNCTIONS = ["hegst", "hegv"]
+SVD_FUNCTIONS = ["bdsvd", "gesvd"]
 JOB_SUPPORT_MAP = {
     "htev": ["no_vectors", "all_vectors", "multiply_vectors"],
     "heev": ["no_vectors", "overwrite_vectors"],
+    "hegv": ["no_vectors", "overwrite_vectors"],
+    # SVD functions take one job per output matrix: (jobu, jobvt)
+    "bdsvd": ["no_vectors", "all_vectors", "some_vectors", "multiply_vectors"],
+    "gesvd": ["no_vectors", "all_vectors", "some_vectors", "overwrite_vectors"],
 }
 
 # =======================================================
@@ -161,6 +189,7 @@ def _validate_types_and_values(
     leading_dimensions,
     block_dim,
     job,
+    eig_type,
 ):
     check_in("function", function, ALLOWED_CUSOLVERDX_FUNCTIONS.keys())
     check_positive_integer_sequence(size, "size", 1, 3)
@@ -169,14 +198,18 @@ def _validate_types_and_values(
     check_sm(sm, "cuSOLVERDx")
 
     if arrangement is not None:
+        if isinstance(arrangement, str):
+            raise ValueError(
+                'Parameter "arrangement" must be a sequence of strings, not a single string. '
+                f'Got: "{arrangement}". Use ("{arrangement}",) instead.'
+            )
         if not isinstance(arrangement, Sequence):
             raise ValueError(f'Parameter "arrangement" must be a sequence. Got: {type(arrangement).__name__}.')
-        if len(arrangement) != 2 and len(arrangement) != 1:
-            raise ValueError(f'Parameter "arrangement" must be a sequence of length 1 or 2. Got length: {len(arrangement)}.')
-        check_in("arrangement[0]", arrangement[0], ALLOWED_ARRANGEMENT)
+        if len(arrangement) > 3 or len(arrangement) == 0:
+            raise ValueError(f'Parameter "arrangement" must be a sequence of length 1-3. Got length: {len(arrangement)}.')
 
-        if len(arrangement) == 2:
-            check_in("arrangement[1]", arrangement[1], ALLOWED_ARRANGEMENT)
+        for idx, value in enumerate(arrangement):
+            check_in(f"arrangement[{idx}]", value, ALLOWED_ARRANGEMENT)
 
     if transpose_mode is not None:
         check_in("transpose_mode", transpose_mode, ALLOWED_TRANSPOSE_MODE)
@@ -203,25 +236,55 @@ def _validate_types_and_values(
             raise ValueError(f'Parameter "batches_per_block" must be a positive integer. Got: {batches_per_block}.')
 
     if leading_dimensions is not None:
-        check_positive_integer_sequence(leading_dimensions, "leading_dimensions", 1, 2)
+        check_non_negative_integer_sequence(leading_dimensions, "leading_dimensions", 1, 3)
 
     if block_dim is not None and block_dim != "suggested":
         check_positive_integer_sequence(block_dim, "block_dim", 1, 3)
 
     if job is not None:
-        check_in("job", job, ALLOWED_JOB)
+        if not isinstance(job, Sequence):
+            raise ValueError(f'Parameter "job" must be a string or a sequence of strings. Got: {type(job).__name__}.')
+
+        normalized_job = (job,) if isinstance(job, str) else tuple(job)
+
+        if len(normalized_job) > 2 or len(normalized_job) == 0:
+            raise ValueError(f'Parameter "job" must be a sequence of length 1-2. Got length: {len(normalized_job)}.')
+
+        for idx, value in enumerate(normalized_job):
+            check_in(f"job[{idx}]", value, ALLOWED_JOB)
+
+    if eig_type is not None:
+        if not isinstance(eig_type, int) or isinstance(eig_type, bool):
+            raise ValueError(f'Parameter "eig_type" must be an integer. Got: {type(eig_type).__name__}.')
+
+        check_in("eig_type", eig_type, ALLOWED_EIG_TYPE)
 
 
 def _validate_logic(
     function,
+    execution,
     transpose_mode,
     side,
     diag,
     fill_mode,
+    batches_per_block,
+    block_dim,
     job,
+    eig_type,
 ):
-    if not _ENABLE_CUSOLVERDX_0_3 and job is not None:
-        raise RuntimeError("job operator requires libmathdx 0.3.2 or later")
+    if not _ENABLE_CUSOLVERDX_0_4 and job is not None:
+        raise RuntimeError(f"job operator requires libmathdx {_CUSOLVERDX_0_4_LIBMATHDX_VERSION} or later")
+
+    if not _ENABLE_CUSOLVERDX_0_4 and eig_type is not None:
+        raise RuntimeError(f"eig_type operator requires libmathdx {_CUSOLVERDX_0_4_LIBMATHDX_VERSION} or later")
+
+    if not _ENABLE_CUSOLVERDX_0_4 and execution == "Thread":
+        raise RuntimeError(f'"Thread" execution requires libmathdx {_CUSOLVERDX_0_4_LIBMATHDX_VERSION} or later')
+
+    if execution == "Thread":
+        for name, value in (("batches_per_block", batches_per_block), ("block_dim", block_dim)):
+            if value is not None:
+                raise ValueError(f'Parameter "{name}" is not supported for "Thread" execution. Got: {value}.')
 
     if transpose_mode is not None:
         check_arg_supported("transpose_mode", function, TRANSPOSE_SUPPORTED_FUNCTIONS)
@@ -244,13 +307,30 @@ def _validate_logic(
 
     if job is not None:
         check_arg_supported("job", function, JOB_SUPPORTED_FUNCTIONS)
+        normalized_job = (job,) if isinstance(job, str) else tuple(job)
 
-        check_in(
-            name="job",
-            value=job,
-            coll=JOB_SUPPORT_MAP[function],
-            format=f'For function "{function}", parameter "job" only supports: {{coll_str}}. Got: "{{value}}".',
-        )
+        for idx, value in enumerate(normalized_job):
+            check_in(
+                name=f"job[{idx}]",
+                value=value,
+                coll=JOB_SUPPORT_MAP[function],
+                format=f'For function "{function}", parameter "job" only supports: {{coll_str}}. Got: "{{value}}".',
+            )
+
+        job_u, job_vt = normalized_job * 2 if len(normalized_job) == 1 else normalized_job
+
+        if function not in SVD_FUNCTIONS and job_u != job_vt:
+            raise ValueError(
+                f'For function "{function}", parameter "job" must select the same option for both sides. Got: {job}.'
+            )
+
+        if function == "gesvd" and job_u == "overwrite_vectors" and job_vt == "overwrite_vectors":
+            raise ValueError(
+                f'For function "{function}", parameter "job" cannot be "overwrite_vectors" for both sides. Got: {job}.'
+            )
+
+    if eig_type is not None:
+        check_arg_supported("eig_type", function, EIG_TYPE_SUPPORTED_FUNCTIONS)
 
     check_required_optional_provided(function, SIDE_SUPPORTED_FUNCTIONS, side, "side")
     check_required_optional_provided(function, FILL_MODE_SUPPORTED_FUNCTIONS, fill_mode, "fill_mode")
@@ -274,9 +354,10 @@ def validate(
     leading_dimensions,
     block_dim,
     job,
+    eig_type,
 ):
-    if function in CUSOLVERDX_0_3_ALLOWED_FUNCTIONS and not _ENABLE_CUSOLVERDX_0_3:
-        raise RuntimeError(f'Function "{function}" requires libmathdx 0.3.2 or later.')
+    if function in CUSOLVERDX_0_4_ALLOWED_FUNCTIONS and not _ENABLE_CUSOLVERDX_0_4:
+        raise RuntimeError(f'Function "{function}" requires libmathdx {_CUSOLVERDX_0_4_LIBMATHDX_VERSION} or later.')
 
     if (
         function == "gesv_no_pivot"
@@ -308,15 +389,20 @@ def validate(
         leading_dimensions=leading_dimensions,
         block_dim=block_dim,
         job=job,
+        eig_type=eig_type,
     )
 
     _validate_logic(
         function=function,
+        execution=execution,
         transpose_mode=transpose_mode,
         side=side,
         diag=diag,
         fill_mode=fill_mode,
+        batches_per_block=batches_per_block,
+        block_dim=block_dim,
         job=job,
+        eig_type=eig_type,
     )
 
 
@@ -343,6 +429,7 @@ def generate_SOLVER(
     block_dim,
     execution_api,
     job,
+    eig_type,
 ):
     check_not_in("leading_dimensions", leading_dimensions, ["suggested"])
     check_not_in("batches_per_block", batches_per_block, ["suggested"])
@@ -351,7 +438,7 @@ def generate_SOLVER(
 
     h = mathdx.cusolverdx_create_descriptor()
 
-    assert _ENABLE_CUSOLVERDX_0_3 or function not in CUSOLVERDX_0_3_ALLOWED_FUNCTIONS
+    assert _ENABLE_CUSOLVERDX_0_4 or function not in CUSOLVERDX_0_4_ALLOWED_FUNCTIONS
     mathdx.cusolverdx_set_operator_int64(h, mathdx.CusolverdxOperatorType.FUNCTION, _SOLVER_FUNCTION_TO_MATHDX[function])
     mathdx.cusolverdx_set_operator_int64s(h, mathdx.CusolverdxOperatorType.SIZE, 3, list(size))
     mathdx.cusolverdx_set_operator_int64(h, mathdx.CusolverdxOperatorType.PRECISION, NP_TYPES_TO_MATHDX_PRECISION[precision])
@@ -360,8 +447,12 @@ def generate_SOLVER(
 
     if arrangement is not None:
         converted_arrangement = [_SOLVER_ARRANGEMENT_TO_MATHDX[a] for a in list(arrangement)]
+
+        if not _ENABLE_CUSOLVERDX_0_4:
+            converted_arrangement = converted_arrangement[:2]
+
         mathdx.cusolverdx_set_operator_int64s(
-            h, mathdx.CusolverdxOperatorType.ARRANGEMENT, len(arrangement), converted_arrangement
+            h, mathdx.CusolverdxOperatorType.ARRANGEMENT, len(converted_arrangement), converted_arrangement
         )
 
     if side is not None:
@@ -385,6 +476,9 @@ def generate_SOLVER(
         )
 
     if leading_dimensions is not None:
+        if not _ENABLE_CUSOLVERDX_0_4:
+            leading_dimensions = leading_dimensions[:2]
+
         mathdx.cusolverdx_set_operator_int64s(
             h, mathdx.CusolverdxOperatorType.LEADING_DIMENSION, len(leading_dimensions), list(leading_dimensions)
         )
@@ -393,8 +487,13 @@ def generate_SOLVER(
         mathdx.cusolverdx_set_operator_int64(h, mathdx.CusolverdxOperatorType.BATCHES_PER_BLOCK, batches_per_block)
 
     if job is not None:
-        assert _ENABLE_CUSOLVERDX_0_3
-        mathdx.cusolverdx_set_operator_int64(h, mathdx.CusolverdxOperatorType.JOB, _SOLVER_JOB_TO_MATHDX[job])
+        assert _ENABLE_CUSOLVERDX_0_4
+
+        converted_job = [_SOLVER_JOB_TO_MATHDX[j] for j in list(job)]
+        mathdx.cusolverdx_set_operator_int64s(h, mathdx.CusolverdxOperatorType.JOB, len(converted_job), converted_job)
+
+    if eig_type is not None:
+        mathdx.cusolverdx_set_operator_int64(h, mathdx.CusolverdxOperatorType.EIG_TYPE, eig_type)
 
     mathdx.cusolverdx_set_operator_int64(h, mathdx.CusolverdxOperatorType.API, _SOLVER_EXECUTION_API_TO_MATHDX[execution_api])
 
@@ -430,11 +529,19 @@ def generate_code(handle, version: ComputeCapability):
 
 
 @lru_cache
-def get_universal_fatbin():
+def _get_universal_fatbin_data() -> bytes:
     h = mathdx.cusolverdx_create_descriptor()
-    fatbin_size = mathdx.cusolverdx_get_universal_fatbin_size(h)
-    fatbin = bytearray(fatbin_size)
-    mathdx.cusolverdx_get_universal_fatbin(h, fatbin_size, fatbin)
-    mathdx.cusolverdx_destroy_descriptor(h)
 
-    return cuda.Fatbin(bytes(fatbin))
+    try:
+        fatbin_size = mathdx.cusolverdx_get_universal_fatbin_size(h)
+        fatbin = bytearray(fatbin_size)
+        mathdx.cusolverdx_get_universal_fatbin(h, fatbin_size, fatbin)
+    finally:
+        mathdx.cusolverdx_destroy_descriptor(h)
+
+    return bytes(fatbin)
+
+
+@lru_cache
+def get_universal_fatbin(fatbin_cls: type) -> object:
+    return fatbin_cls(_get_universal_fatbin_data())

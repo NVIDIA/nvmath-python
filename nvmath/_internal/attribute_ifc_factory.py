@@ -284,7 +284,8 @@ def make_cublas_attribute_interface(
         enum_value, ctype, sizeof = attr_info[name]
 
         def getter(self):
-            logger.debug("Getting attribute %s.", name)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Getting attribute %s.", name)
             buf = ctype()
             sw = ctypes.c_uint64()
             get_attribute_fn(self._handle, enum_value, ctypes.addressof(buf), sizeof, ctypes.addressof(sw))
@@ -296,7 +297,8 @@ def make_cublas_attribute_interface(
         enum_value, ctype, sizeof = attr_info[name]
 
         def setter(self, value):
-            logger.debug("Setting attribute %s to %s.", name, value)
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Setting attribute %s to %s.", name, value)
             v = ctype(value)
             set_attribute_fn(self._handle, enum_value, ctypes.addressof(v), sizeof)
 

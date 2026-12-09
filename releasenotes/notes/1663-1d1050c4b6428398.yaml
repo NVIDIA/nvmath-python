@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Fixed a race in :class:`nvmath.linalg.DirectSolver` where
+    :meth:`~nvmath.linalg.DirectSolver.release_operands` or
+    :meth:`~nvmath.linalg.DirectSolver.free` could release an internal buffer while a
+    :meth:`~nvmath.linalg.DirectSolver.reset_operands` copy issued on a different stream
+    was still pending, potentially corrupting newly allocated memory. Calling
+    :meth:`~nvmath.linalg.DirectSolver.release_operands` before any computation no longer
+    fails.

@@ -7,6 +7,7 @@ from typing import Literal
 
 import numpy as np
 
+from nvmath.internal.python_jit import PythonJit
 from nvmath.sparse.ust import TensorFormat
 
 try:
@@ -32,17 +33,7 @@ try:
 except ImportError:
     sp = None
 
-try:
-    import numba
-except ImportError:
-    numba = None
-
-try:
-    import numba.cuda as nc
-except ImportError:
-    nc = None
-
-JIT_AVAILABLE = numba is not None and nc is not None
+JIT_AVAILABLE = PythonJit.numba_cuda_mlir.is_available
 
 
 class Framework(Enum):
@@ -229,6 +220,7 @@ else:
         DType.int32: cp.int32,
         DType.uint64: cp.uint64,
         DType.int64: cp.int64,
+        DType.float16: cp.float16,
         DType.float32: cp.float32,
         DType.float64: cp.float64,
         DType.complex64: cp.complex64,

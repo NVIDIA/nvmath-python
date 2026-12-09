@@ -19,7 +19,7 @@ sys.path.append(str(Path(__file__).resolve().parents[4]))
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import random_real  # type: ignore[misc, import-not-found]
-from common_numba import load_to_shared_batched, store_from_shared_batched  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import load_to_shared_batched, store_from_shared_batched  # type: ignore[misc, import-not-found]
 
 
 def main():

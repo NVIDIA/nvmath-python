@@ -48,9 +48,8 @@ class Complex:
     of the complex type, so the array defined on host and device side will have
     different type and alignment. :py:const:`np_float16x2`,
     ``numpy.dtype(numpy.complex64)`` and
-    ``numpy.dtype(numpy.complex128)`` are the host side dtypes and
-    :py:const:`float16x2_type`, :py:const:`float32x2_type` and
-    :py:const:`float64x2_type` are the device side types.
+    ``numpy.dtype(numpy.complex128)`` are the host side dtypes. The device side type
+    depends on the compiler, see :ref:`device-api-util-overview`.
     """
 
     def __init__(self, real_dtype):
@@ -58,10 +57,15 @@ class Complex:
 
     @property
     def real_dtype(self):
+        """The NumPy type of the real and imaginary parts."""
         return self._real_dtype
 
     @property
     def dtype(self):
+        """
+        The host NumPy dtype, for allocating host arrays. Accessing it emits a
+        :class:`UserWarning`: the host dtype may be less aligned than the device type.
+        """
         warnings.warn(_alignment_warning_msg, UserWarning, stacklevel=2)
         if self._real_dtype == np.float16:
             return np_float16x2
@@ -96,8 +100,8 @@ class Vector:
     functions expect alignment of the vector types to be the same as the size of
     the vector, which is not the case for numpy structured dtypes.
     :py:const:`np_float16x2` and :py:const:`np_float16x4` are the host side
-    dtypes and :py:const:`float16x2_type` and :py:const:`float16x4_type` are the
-    device side types.
+    dtypes. The device side type depends on the compiler, see
+    :ref:`device-api-util-overview`.
     """
 
     def __init__(self, real_dtype, size):
@@ -110,14 +114,20 @@ class Vector:
 
     @property
     def real_dtype(self):
+        """The NumPy type of the vector components."""
         return self._real_dtype
 
     @property
     def size(self):
+        """The number of components, 2 or 4."""
         return self._size
 
     @property
     def dtype(self):
+        """
+        The host NumPy dtype, for allocating host arrays. Accessing it emits a
+        :class:`UserWarning`: the host dtype may be less aligned than the device type.
+        """
         warnings.warn(_alignment_warning_msg, UserWarning, stacklevel=2)
         if self._size == 2:
             return np_float16x2

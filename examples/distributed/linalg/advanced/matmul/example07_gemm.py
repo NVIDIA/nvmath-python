@@ -66,6 +66,7 @@ assert result is c, "This example expects an in-place operation."
 
 # Synchronize the default stream, since by default the execution is non-blocking for GPU
 # operands.
-cp.cuda.get_current_stream().synchronize()
+with cp.cuda.Device(device_id):
+    cp.cuda.get_current_stream().synchronize()
 
 assert result.shape == Slab.Y.shape(rank, (m, n))  # result is distributed column-wise

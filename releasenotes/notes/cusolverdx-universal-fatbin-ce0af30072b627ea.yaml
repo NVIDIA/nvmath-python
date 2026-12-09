@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    Added :func:`nvmath.device.get_solver_universal_fatbin`, which returns the universal
+    cuSOLVERDx fatbin that third-party compilers must link together with the LTO-IR from
+    :func:`nvmath.device.compile_solver_execute`. The fatbin is the same for every
+    :class:`nvmath.device.Solver`, so it needs to be linked only once per program.

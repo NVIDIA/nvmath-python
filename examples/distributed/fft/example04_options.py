@@ -58,4 +58,4 @@ if rank == 0:
 c = nvmath.distributed.fft.ifft(b, distribution=Slab.Y, options={"redistribute": False})
 if rank == 0:
     print(f"Does the inverse FFT result share the same distribution as the forward input ? {c.shape == a.shape}")
-    print(f"Input type = {type(a)}, FFT output type = {type(b)}")
+    print(f"Input type = {type(b)}, IFFT output type = {type(c)}")

@@ -8,9 +8,10 @@ import pytest
 from nvmath.device import FFT, complex64, complex128, half2, half4
 
 from .helpers import _TOLERANCE, complex64_to_fp16x2, fp16x2_to_complex64, random_complex, random_real, show_FFT_traits
-from .utils.common_axes import Compiler, all_compiler_params, xfail_mlir_fp16
+from .utils.common_axes import Compiler, all_compiler_params
+from .utils.seeding import seeder  # noqa: F401
 
-np.random.seed(314 + 271)
+pytestmark = pytest.mark.usefixtures("seeder")
 
 
 def make_numba_input_outputs(cuda, fft_type, precision, direction, batch, fft_size, real_fft_options):
@@ -210,8 +211,7 @@ TEST_CASES.append(("r2c", 1024, np.float16, "forward", "thread", None, {"complex
 # Supports: Block APIs, C2R/R2C/C2C, all precision, all real_fft_options
 @pytest.mark.parametrize("compiler", all_compiler_params())
 @pytest.mark.parametrize("fft_type,size,precision,direction,api_kind,ept,real_fft_options", TEST_CASES)
-def test_block(request, compiler, fft_type, size, precision, direction, api_kind, ept, real_fft_options):
-    xfail_mlir_fp16(request, compiler, precision)
+def test_block(compiler, fft_type, size, precision, direction, api_kind, ept, real_fft_options):
     ffts_per_block = 4 if precision == np.float16 else 2
     num_batches = 3 * ffts_per_block
 
@@ -434,8 +434,7 @@ def test_block(request, compiler, fft_type, size, precision, direction, api_kind
         ("c2r", 32, np.float16, "inverse", {"complex_layout": "natural", "real_mode": "folded"}),
     ],
 )
-def test_thread(request, compiler, fft_type, size, precision, direction, real_fft_options):
-    xfail_mlir_fp16(request, compiler, precision)
+def test_thread(compiler, fft_type, size, precision, direction, real_fft_options):
     fft = FFT(
         fft_type=fft_type,
         size=size,

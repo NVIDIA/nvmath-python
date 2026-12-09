@@ -53,6 +53,7 @@ def decide_lib_name(ext_name):
     for lib in (
         "cublasMp",
         "cublas",
+        "cusolverMp",
         "cusolver",
         "cufftMp",
         "cufft",
@@ -62,6 +63,7 @@ def decide_lib_name(ext_name):
         "nvshmem",
         "mathdx",
         "cudss",
+        "cutensorMp",
         "cutensor",
     ):
         if lib in ext_name:
@@ -126,7 +128,12 @@ class build_ext(_build_ext):
 
     def build_extension(self, ext):
         lib_name = decide_lib_name(ext.name)
-        ext.include_dirs, ext.extra_link_args = self._prep_includes_libs_rpaths(lib_name)
+        cuda_include_dirs, ext.extra_link_args = self._prep_includes_libs_rpaths(lib_name)
+
+        # Some modules already declare their own include_dirs (e.g. via a
+        # `# distutils: include_dirs =` comment), so the final include_dirs should be
+        # the union of whatever the extension already declares and the CUDA ones.
+        ext.include_dirs += cuda_include_dirs
         if ext.name.endswith("cusparse"):
             # too noisy
             ext.define_macros = [
@@ -138,5 +145,5 @@ class build_ext(_build_ext):
         super().build_extension(ext)
 
     def build_extensions(self):
-        self.parallel = os.cpu_count()
+        self.parallel = int(os.environ.get("BUILD_NPROC") or os.cpu_count() or 1)
         super().build_extensions()

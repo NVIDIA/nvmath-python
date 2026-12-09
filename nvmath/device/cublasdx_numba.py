@@ -4,7 +4,6 @@
 
 import numbers
 import operator
-from collections.abc import Callable
 from functools import cached_property
 
 import llvmlite.ir as llvmir
@@ -24,7 +23,16 @@ from numba.np import numpy_support
 from nvmath.device.common_cuda import get_default_code_type
 from nvmath.device.cublasdx_backend import generate_copy_wait_lto
 
-from .common import OpaqueTensor, axpby, clear, copy, copy_fragment, copy_wait, make_fragment_like, make_tensor
+from .common import (
+    OpaqueTensor,
+    axpby,
+    clear,
+    copy,
+    copy_fragment,
+    copy_wait,
+    make_fragment_like,
+    make_tensor,
+)
 from .common_numba import (
     NUMBA_FE_TYPES_TO_NUMBA_IR,
     EmptyStructModel,
@@ -36,7 +44,7 @@ from .common_numba import (
     get_value_ptr,
     overload_type_attribute,
 )
-from .common_opaque_tensor import (
+from .common_opaque_tensor_numba import (
     LayoutModel,
     LayoutType,
     OpaqueTensorModel,
@@ -69,11 +77,66 @@ from .cublasdx import (
 from .cublasdx_backend import (
     _BLAS_COMPILED_ARGS,
     _BLAS_DEFINITION_ARGS,
+    _BLAS_LAYOUT_METHODS,
     _DEVICE_PIPELINE_COMPILED_ARGS,
     _DEVICE_PIPELINE_DEFINITION_ARGS,
+    _PARTITIONER_TAKES_ACCUMULATOR,
     _TILE_PIPELINE_COMPILED_ARGS,
     _TILE_PIPELINE_DEFINITION_ARGS,
 )
+from .types import complex32, complex64, complex128
+
+_VALUE_TYPE_BY_NUMBA_IR = {NUMBA_FE_TYPES_TO_NUMBA_IR[vt]: vt for vt in (complex32, complex64, complex128)}
+
+
+def _value_dtype(numba_dtype):
+    # Inverse of NUMBA_FE_TYPES_TO_NUMBA_IR.
+    # Complex types lower to vector types (float16x2 etc.)
+    # that numpy_support.as_dtype cannot map back, and complex32 has no numpy dtype.
+    value_type = _VALUE_TYPE_BY_NUMBA_IR.get(numba_dtype)
+    if value_type is not None:
+        return value_type
+
+    return numpy.dtype(numpy_support.as_dtype(numba_dtype)).type
+
+
+def assert_suggested_tensors(tensor_types: tuple[types.Type, ...]):
+    """
+    Verify that all tensors are suggested or not suggested at the same time.
+    """
+    suggested_flags = []
+    for t in tensor_types:
+        assert isinstance(t, (OpaqueTensorType, BlasAccumulatorType))
+        layout_type = t.layout
+        assert isinstance(layout_type, BlasLayoutType)
+        suggested_flags.append(layout_type.layout.suggested)
+
+    if not all(suggested_flags) and any(suggested_flags):
+        raise TypingError("All tensors must be either suggested or not suggested at the same time.")
+
+
+def assert_tensors_match_matmul(MM: Matmul, layouts: tuple[_BlasMatmulLayout, ...]):
+    if any(BlasType(layout.MM) != BlasType(MM) for layout in layouts):
+        raise TypingError(
+            "All tensors passed to execute must be created from the same Matmul. "
+            "To reuse a buffer, wrap it again with make_tensor(buffer, MM.get_layout_*())."
+        )
+
+
+def assert_tensors_in_order(layouts: tuple[_BlasMatmulLayout, ...]):
+    if tuple(layout.tensor_index for layout in layouts) != (0, 1, 2):
+        raise TypingError("Tensors passed to execute must be given in A, B, C order.")
+
+
+def _declare_accumulator_partitioner_function(accumulator: "BlasAccumulatorType", compile_fn, *extra_args):
+    """Declares a partitioner device function that follows the accumulator's own layout.
+    With libmathdx >= 0.4.2 it takes the accumulator instance as its first argument."""
+    layout = accumulator.layout.layout
+    code, symbol = compile_fn(accumulator.MM, code_type=get_default_code_type(), accumulator=layout)
+    if _PARTITIONER_TAKES_ACCUMULATOR:
+        extra_args = (MathdxOpaqueTensorType(layout.dynamic_strides_size, layout.dynamic_shape_size), *extra_args)
+    sig = typing.signature(types.void, *extra_args)
+    return declare_cabi_device(symbol, sig, link=cuda.LTOIR(code.data))
 
 
 class BlasType(types.Type):
@@ -84,7 +147,9 @@ class BlasType(types.Type):
     def __init__(self, blas: Matmul):
         assert isinstance(blas, Matmul)
         self._blas = blas
-        attributes = [f"{attr}={getattr(blas, attr)}" for attr in _BLAS_DEFINITION_ARGS if getattr(blas, attr)]
+        # Use `_transpose_mode` since the public `transpose_mode` property is deprecated.
+        values = {a: getattr(blas, "_transpose_mode" if a == "transpose_mode" else a) for a in _BLAS_DEFINITION_ARGS}
+        attributes = [f"{a}={v}" for a, v in values.items() if v]
         attributes.sort()
 
         self.name = "BlasNumba(" + ",".join(attributes) + ")"
@@ -294,21 +359,6 @@ def ol_blas_numba_execute(
     return ol_blas_type_execute_ldabc(blas_numba, _arg1, _arg2, _arg3, _arg4, _arg5, _arg6, _arg7, _arg8)
 
 
-def assert_suggested_tensors(tensor_types: tuple[types.Type, ...]):
-    """
-    Verify that all tensors are suggested or not suggested at the same time.
-    """
-    suggested_flags = []
-    for t in tensor_types:
-        assert isinstance(t, (OpaqueTensorType, BlasAccumulatorType))
-        layout_type = t.layout
-        assert isinstance(layout_type, BlasLayoutType)
-        suggested_flags.append(layout_type.layout.suggested)
-
-    if not all(suggested_flags) and any(suggested_flags):
-        raise TypingError("All tensors must be either suggested or not suggested at the same time.")
-
-
 def ol_blas_type_execute_tensors_rmem(
     blas_numba: BlasType,
     a: OpaqueTensorType,
@@ -332,6 +382,8 @@ def ol_blas_type_execute_tensors_rmem(
         return
 
     assert_suggested_tensors((a, b, c))
+    assert_tensors_match_matmul(MM, (a_layout, b_layout, c_layout))
+    assert_tensors_in_order((a_layout, b_layout, c_layout))
 
     return_type = types.void
     mathdx_a = MathdxOpaqueTensorType(a_layout.dynamic_strides_size, a_layout.dynamic_shape_size)
@@ -376,6 +428,9 @@ def ol_blas_type_execute_tensors_smem(
     assert isinstance(c_layout, _BlasMatmulLayout)
     if c_layout.memory_space != "s":
         return
+
+    assert_tensors_match_matmul(MM, (a_layout, b_layout, c_layout))
+    assert_tensors_in_order((a_layout, b_layout, c_layout))
 
     return_type = types.void
     mathdx_a = MathdxOpaqueTensorType(a_layout.dynamic_strides_size, a_layout.dynamic_shape_size)
@@ -543,9 +598,9 @@ def ol_blas_copy_generic(src: OpaqueTensorType, dst: OpaqueTensorType, alignment
             raise TypingError("copy is not supported for rmem tensors. Please use copy_fragment instead.")
 
     if alignment is not None:
-        dtype = numpy_support.as_dtype(src.layout.dtype)
-        if alignment < dtype.itemsize:
-            raise TypingError(f"Alignment must be at least the size of the data type {dtype.itemsize}, got {alignment}")
+        itemsize = numpy.dtype(src.layout.layout.dtype).itemsize
+        if alignment < itemsize:
+            raise TypingError(f"Alignment must be at least the size of the data type {itemsize}, got {alignment}")
 
     code, symbol = compile_blas_copy(
         src_tensor=src_layout_ty.layout,
@@ -702,21 +757,7 @@ def overload_blas_layout_method(method: str):
     )(lambda blas_numba, leading_dimension=None: ol_blas_layout(blas_numba, method, leading_dimension))
 
 
-for method in [
-    "get_layout_smem_a",
-    "get_layout_smem_b",
-    "get_layout_smem_c",
-    "get_layout_gmem_a",
-    "get_layout_gmem_b",
-    "get_layout_gmem_c",
-    "suggest_layout_smem_a",
-    "suggest_layout_smem_b",
-    "suggest_layout_smem_c",
-    "suggest_layout_rmem_c",
-    "get_layout_rmem_c",
-    "_get_accumulator_c",
-    "_suggest_accumulator_c",
-]:
+for method in _BLAS_LAYOUT_METHODS:
     overload_blas_layout_method(method)
 
 
@@ -741,7 +782,7 @@ def ol_make_tensor(array, layout):
 
             return typing.signature(array_type, array_type, layout_type), codegen
 
-        np_dtype = numpy.dtype(numpy_support.as_dtype(array.dtype)).type
+        np_dtype = _value_dtype(array.dtype)
         dst_layout_ty = layout.make_layout_like(np_dtype)
         dst_layout = dst_layout_ty.layout
 
@@ -760,13 +801,14 @@ def ol_make_fragment_like(tensor, dtype):
     assert layout.layout.memory_space == "r"
 
     assert isinstance(dtype, types.NumberClass)
-    np_dtype = numpy.dtype(numpy_support.as_dtype(dtype)).type
+    np_dtype = _value_dtype(dtype.dtype)
 
     dst_layout_ty = layout.make_layout_like(np_dtype)
     dst_layout = dst_layout_ty.layout
+    alignment = max(dst_layout.alignment, 8)
 
     def impl(tensor, dtype):
-        buff = cuda.local.array(dst_layout.cosize, dtype=dtype, alignment=dst_layout.alignment)
+        buff = cuda.local.array(dst_layout.cosize, dtype=dtype, alignment=alignment)
         return OpaqueTensor(buff, dst_layout)
 
     return impl
@@ -958,19 +1000,6 @@ def _get_accumulator_tile_pipeline(typingctx, accumulator: PipelinedAccumulatorT
     return typing.signature(return_type, accumulator), codegen
 
 
-def _declare_accumulator_partitioner_function(accumulator: PipelinedAccumulatorType, compile_fn, *extra_args):
-    """Declares a partitioner device function that takes the accumulator instance as its
-    first argument; pipelined Matmul cannot build the partitioner from the BLAS."""
-    layout = accumulator.layout.layout
-    code, symbol = compile_fn(accumulator.MM, code_type=get_default_code_type(), accumulator=layout)
-    sig = typing.signature(
-        types.void,
-        MathdxOpaqueTensorType(layout.dynamic_strides_size, layout.dynamic_shape_size),
-        *extra_args,
-    )
-    return declare_cabi_device(symbol, sig, link=cuda.LTOIR(code.data))
-
-
 def ol_blas_get_accumulator_generic(blas_numba: BlasType, suggested: bool):
     assert isinstance(blas_numba, BlasType)
 
@@ -1028,32 +1057,6 @@ def ol_blas_partition_like_C(partitioner: BlasPartitionerType, tensor: OpaqueTen
     raise NotImplementedError("Blas partition_like_C is not yet implemented, please use map_fragment_index instead")
 
 
-def get_map_idx2crd_partitioner(symbol: str, lto: cuda.LTOIR):
-    assert isinstance(symbol, str)
-    return_type = types.Tuple((types.int32, types.int32))
-
-    @intrinsic
-    def map_idx2crd_partitioner(typingctx, index):
-        def codegen(context: BaseContext, builder: llvmir.IRBuilder, signature, args):
-            context.active_code_library.add_linking_file(lto)
-            idx: llvmir.AllocaInstr = args[0]
-            i_ptr = cgutils.alloca_once(builder, cgutils.int32_t)
-            j_ptr = cgutils.alloca_once(builder, cgutils.int32_t)
-            idx_ptr = cgutils.alloca_once_value(builder, idx)
-
-            int32_ptr = cgutils.int32_t.as_pointer()
-
-            fnTy = llvmir.FunctionType(cgutils.voidptr_t, [int32_ptr, int32_ptr, int32_ptr])
-            fn = cgutils.get_or_insert_function(builder.module, fnTy, symbol)
-            builder.call(fn, [idx_ptr, i_ptr, j_ptr])
-
-            return context.make_tuple(builder, return_type, (builder.load(i_ptr), builder.load(j_ptr)))
-
-        return typing.signature(return_type, types.int32), codegen
-
-    return map_idx2crd_partitioner
-
-
 @overload_method(
     BlasPartitionerType,
     "map_fragment_index",
@@ -1064,65 +1067,42 @@ def ol_blas_partitioner_map_fragment_index(
     partitioner: BlasPartitionerType,
     index: types.Integer,
 ):
-    if not isinstance(partitioner, BlasPartitionerType):
+    if not isinstance(partitioner, BlasAccumulatorType):
         return
     if not isinstance(index, types.Integer):
         return
-    if isinstance(partitioner, PipelinedAccumulatorType):
-        map_idx2crd = _declare_accumulator_partitioner_function(
-            partitioner, compile_blas_map_idx2crd_partitioner, *([types.CPointer(types.int32)] * 3)
-        )
 
-        def pipelined_impl(obj, idx):
-            out = cuda.local.array(3, dtype=numpy.int32)
-            out[0] = idx
-            map_idx2crd(get_mathdx_tensor(obj), get_array_ptr(out[0:1]), get_array_ptr(out[1:2]), get_array_ptr(out[2:3]))
-            return (out[1], out[2])
+    map_idx2crd = _declare_accumulator_partitioner_function(
+        partitioner, compile_blas_map_idx2crd_partitioner, *([types.CPointer(types.int32)] * 3)
+    )
 
-        return pipelined_impl
+    if not _PARTITIONER_TAKES_ACCUMULATOR:
 
-    code, symbol = compile_blas_map_idx2crd_partitioner(partitioner.MM, code_type=get_default_code_type())
+        def impl(partitioner, idx):
+            i = cuda.local.array(shape=(1,), dtype=numpy.int32)
+            j = cuda.local.array(shape=(1,), dtype=numpy.int32)
 
-    lto = cuda.LTOIR(code.data)
+            index_ptr = get_value_ptr(numpy.int32(idx))
+            i_ptr = get_array_ptr(i)
+            j_ptr = get_array_ptr(j)
 
-    map_idx2crd_partitioner = get_map_idx2crd_partitioner(symbol, lto=lto)
+            map_idx2crd(index_ptr, i_ptr, j_ptr)
+            return (i[0], j[0])
 
-    def map_fragment_index_impl(obj, idx):
-        i, j = map_idx2crd_partitioner(idx)
-        return (i, j)
+    else:
 
-    return map_fragment_index_impl
+        def impl(partitioner, idx):
+            i = cuda.local.array(shape=(1,), dtype=numpy.int32)
+            j = cuda.local.array(shape=(1,), dtype=numpy.int32)
 
+            index_ptr = get_value_ptr(numpy.int32(idx))
+            i_ptr = get_array_ptr(i)
+            j_ptr = get_array_ptr(j)
 
-def get_bool_return_intrinsic(symbol: str, index: bool = False, lto=None):
-    return_type = types.bool
+            map_idx2crd(get_mathdx_tensor(partitioner), index_ptr, i_ptr, j_ptr)
+            return (i[0], j[0])
 
-    def codegen(context: BaseContext, builder: llvmir.IRBuilder, signature, args: list):
-        if lto is not None:
-            context.active_code_library.add_linking_file(lto)
-        active = cgutils.alloca_once(builder, cgutils.int32_t)
-        int32_ptr = cgutils.int32_t.as_pointer()
-
-        fn_args, fn_args_ty = [], []
-        if index:
-            idx_ptr = cgutils.alloca_once_value(builder, args[0])
-            fn_args += [idx_ptr]
-            fn_args_ty += [int32_ptr]
-        fn_args += [active]
-        fn_args_ty += [int32_ptr]
-
-        fnTy = llvmir.FunctionType(cgutils.voidptr_t, fn_args_ty)
-        fn = cgutils.get_or_insert_function(builder.module, fnTy, symbol)
-        builder.call(fn, fn_args)
-
-        res = builder.icmp_signed("!=", builder.load(active), llvmir.Constant(cgutils.int32_t, 0))
-        return res
-
-    _intrinsic: Callable = lambda typingctx: (typing.signature(return_type), codegen)
-    if index:
-        _intrinsic = lambda typingctx, index: (typing.signature(return_type, types.int32), codegen)
-
-    return intrinsic(_intrinsic)
+    return impl
 
 
 @overload_method(
@@ -1134,25 +1114,30 @@ def get_bool_return_intrinsic(symbol: str, index: bool = False, lto=None):
 def ol_blas_partitioner_is_thread_active(
     partitioner: BlasPartitionerType,
 ):
-    if not isinstance(partitioner, BlasPartitionerType):
+    if not isinstance(partitioner, BlasAccumulatorType):
         return
-    if isinstance(partitioner, PipelinedAccumulatorType):
-        is_thread_active = _declare_accumulator_partitioner_function(
-            partitioner, compile_blas_is_thread_active, types.CPointer(types.int32)
-        )
 
-        def pipelined_impl(partitioner):
-            out = cuda.local.array(1, dtype=numpy.int32)
-            is_thread_active(get_mathdx_tensor(partitioner), get_array_ptr(out))
-            return out[0] != 0
+    is_thread_active = _declare_accumulator_partitioner_function(
+        partitioner, compile_blas_is_thread_active, types.CPointer(types.int32)
+    )
 
-        return pipelined_impl
+    if not _PARTITIONER_TAKES_ACCUMULATOR:
 
-    code, symbol = compile_blas_is_thread_active(partitioner.MM, code_type=get_default_code_type())
-    lto = cuda.LTOIR(code.data)
-    is_thread_active = get_bool_return_intrinsic(symbol, lto=lto)
+        def impl(partitioner):
+            active = cuda.local.array(shape=(1,), dtype=numpy.int32)
 
-    return lambda partitioner: is_thread_active()
+            is_thread_active(get_array_ptr(active))
+            return active[0] != 0
+
+    else:
+
+        def impl(partitioner):
+            active = cuda.local.array(shape=(1,), dtype=numpy.int32)
+
+            is_thread_active(get_mathdx_tensor(partitioner), get_array_ptr(active))
+            return active[0] != 0
+
+    return impl
 
 
 @overload_method(
@@ -1164,25 +1149,30 @@ def ol_blas_partitioner_is_thread_active(
 def ol_blas_partitioner_is_predicated(
     partitioner: BlasPartitionerType,
 ):
-    if not isinstance(partitioner, BlasPartitionerType):
+    if not isinstance(partitioner, BlasAccumulatorType):
         return
-    if isinstance(partitioner, PipelinedAccumulatorType):
-        is_predicated = _declare_accumulator_partitioner_function(
-            partitioner, compile_blas_is_predicated, types.CPointer(types.int32)
-        )
 
-        def pipelined_impl(partitioner):
-            out = cuda.local.array(1, dtype=numpy.int32)
-            is_predicated(get_mathdx_tensor(partitioner), get_array_ptr(out))
-            return out[0] != 0
+    is_predicated = _declare_accumulator_partitioner_function(
+        partitioner, compile_blas_is_predicated, types.CPointer(types.int32)
+    )
 
-        return pipelined_impl
+    if not _PARTITIONER_TAKES_ACCUMULATOR:
 
-    code, symbol = compile_blas_is_predicated(partitioner.MM, code_type=get_default_code_type())
-    lto = cuda.LTOIR(code.data)
-    is_predicated = get_bool_return_intrinsic(symbol, lto=lto)
+        def impl(partitioner):
+            active = cuda.local.array(shape=(1,), dtype=numpy.int32)
 
-    return lambda partitioner: is_predicated()
+            is_predicated(get_array_ptr(active))
+            return active[0] != 0
+
+    else:
+
+        def impl(partitioner):
+            active = cuda.local.array(shape=(1,), dtype=numpy.int32)
+
+            is_predicated(get_mathdx_tensor(partitioner), get_array_ptr(active))
+            return active[0] != 0
+
+    return impl
 
 
 @overload_method(
@@ -1195,28 +1185,38 @@ def ol_blas_partition_is_index_in_bounds(
     partitioner: BlasPartitionerType,
     index: types.Integer,
 ):
-    if not isinstance(partitioner, BlasPartitionerType):
+    if not isinstance(partitioner, BlasAccumulatorType):
         return
     if not isinstance(index, types.Integer):
         return
-    if isinstance(partitioner, PipelinedAccumulatorType):
-        is_index_in_bounds = _declare_accumulator_partitioner_function(
-            partitioner, compile_blas_is_index_in_bounds, *([types.CPointer(types.int32)] * 2)
-        )
 
-        def pipelined_impl(partitioner, idx):
-            out = cuda.local.array(2, dtype=numpy.int32)
-            out[0] = idx
-            is_index_in_bounds(get_mathdx_tensor(partitioner), get_array_ptr(out[0:1]), get_array_ptr(out[1:2]))
-            return out[1] != 0
+    is_index_in_bounds = _declare_accumulator_partitioner_function(
+        partitioner, compile_blas_is_index_in_bounds, *([types.CPointer(types.int32)] * 2)
+    )
 
-        return pipelined_impl
+    if not _PARTITIONER_TAKES_ACCUMULATOR:
 
-    code, symbol = compile_blas_is_index_in_bounds(partitioner.MM, code_type=get_default_code_type())
-    lto = cuda.LTOIR(code.data)
-    is_index_in_bounds = get_bool_return_intrinsic(symbol, index=True, lto=lto)
+        def impl(partitioner, idx):
+            active = cuda.local.array(shape=(1,), dtype=numpy.int32)
 
-    return lambda partitioner, idx: is_index_in_bounds(idx)
+            index_ptr = get_value_ptr(numpy.int32(idx))
+            active_ptr = get_array_ptr(active)
+
+            is_index_in_bounds(index_ptr, active_ptr)
+            return active[0] != 0
+
+    else:
+
+        def impl(partitioner, idx):
+            active = cuda.local.array(shape=(1,), dtype=numpy.int32)
+
+            index_ptr = get_value_ptr(numpy.int32(idx))
+            active_ptr = get_array_ptr(active)
+
+            is_index_in_bounds(get_mathdx_tensor(partitioner), index_ptr, active_ptr)
+            return active[0] != 0
+
+    return impl
 
 
 @overload_method(
@@ -1738,4 +1738,8 @@ class _PipelineExtension:
 
 # TODO: make implicit, once numba-cuda supports it
 #  https://github.com/NVIDIA/numba-cuda/pull/504
+#: The ``numba-cuda`` extensions for kernels that take a
+#: :class:`~nvmath.device.DevicePipeline` argument.
+#:
+#: :meta hide-value:
 pipeline_extensions = [_PipelineExtension()]

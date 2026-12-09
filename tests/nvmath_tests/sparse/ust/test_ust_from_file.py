@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import builtins
 import re
 import tempfile
 
@@ -63,3 +64,31 @@ def test_from_frostt_empty():
         _ = Tensor.from_file(file.name)
     message = str(e.value)
     assert re.match("cannot parse .* with FROSTT structure", message)
+
+
+def test_from_file_rejects_unrecognized_extensions():
+    with pytest.raises(TypeError, match="supported extensions"):
+        Tensor.from_file("matrix")
+
+    with pytest.raises(TypeError, match="supported extensions"):
+        Tensor.from_file("matrix.coo")
+
+
+@pytest.mark.parametrize(
+    ("filename", "package", "message"),
+    [
+        ("matrix.mtx", "scipy", "SciPy is required for this functionality."),
+        ("tensor.tns", "torch", "PyTorch is required for this functionality."),
+    ],
+)
+def test_from_file_reports_missing_optional_package(monkeypatch, filename, package, message):
+    original_import = builtins.__import__
+
+    def import_without_package(name, *args, **kwargs):
+        if name == package:
+            raise ImportError("simulated missing optional package")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_package)
+    with pytest.raises(ImportError, match=message):
+        Tensor.from_file(filename)

@@ -4,6 +4,7 @@
 
 import importlib.util
 import os
+import random
 import sys
 
 import numpy as np
@@ -53,6 +54,30 @@ def process_group():
     if "TORCHELASTIC_RUN_ID" in os.environ:
         dist.barrier()
         dist.destroy_process_group()
+
+
+@pytest.fixture(scope="session")
+def dist_test_seed(process_group):
+    """Session-wide RNG seed, the same on every rank.
+
+    ``DIST_TEST_SEED`` pins the seed, either to reproduce a failure or to make a
+    periodic run random across runs while staying reproducible from its log.
+    """
+    raw = os.environ.get("DIST_TEST_SEED", "").strip()
+    pinned = None
+    if raw:
+        try:
+            pinned = int(raw)
+        except ValueError:
+            # Raised on every rank, so a bad value fails the run instead of leaving the
+            # other ranks waiting in the broadcast below.
+            raise ValueError(f"DIST_TEST_SEED must be an integer, got {raw!r}") from None
+
+    seed = np.zeros(1, dtype=np.int64)
+    if process_group.rank == 0:
+        seed[0] = pinned if pinned is not None else random.randrange(1, 2**62)
+    process_group.broadcast_buffer(seed, root=0)
+    return int(seed[0])
 
 
 @pytest.fixture(scope="module", autouse=True)

@@ -19,8 +19,7 @@ Distributed Host API Utilities
 NVSHMEM symmetric memory management
 ===================================
 
-Some distributed host APIs like :class:`nvmath.distributed.fft.FFT` and
-:class:`nvmath.distributed.distribution.Redistribute` use a
+Some distributed host APIs like :class:`nvmath.distributed.fft.FFT` use a
 Partitioned Global Address Space (PGAS) model for parallelism and require GPU operands
 to be allocated on the
 `NVSHMEM symmetric memory heap <https://docs.nvidia.com/nvshmem/api/using.html>`_.

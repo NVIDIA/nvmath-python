@@ -10,6 +10,8 @@ __all__ = ["TorchUST", "prune_model", "reformat_model"]
 
 
 import numbers
+import warnings
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -18,28 +20,64 @@ import torch
 import torch.nn.utils.prune as prune
 
 from nvmath.sparse.generic import Matmul
-from nvmath.sparse.ust._utils import Cache
+from nvmath.sparse.generic.matmulmod import Api
+from nvmath.sparse.ust._utils import ThreadLocalCache
 from nvmath.sparse.ust.tensor import Tensor
 
-_MATMUL_CACHE = Cache()
+_MATMUL_CACHE = ThreadLocalCache()
 
 
 def _matmul(A, B, C_shape, transpose_a=False):
     a = A.ust
+
+    # The binary 2:4 format dispatches to cuSPARSELt, with constraints on all extents.
+    n = n_padded = None
+    vector = B.ndim == 1
+    if a._is_binary_24:
+        if B.ndim > 2:
+            raise NotImplementedError("Batched dense operands are not supported for structured 2:4")
+        n = 1 if vector else C_shape[-1]
+        multiple = 16 // B.element_size()
+        n_padded = -(-n // multiple) * multiple  # negative div rounds to -inf
+    if n_padded != n:
+        if vector:
+            padded = torch.zeros((B.shape[0], n_padded), dtype=B.dtype, device=B.device)
+            C_shape = (*C_shape, n_padded)
+        else:
+            if B.stride(0) == 1:  # column-major
+                padded = torch.zeros((n_padded, B.shape[0]), dtype=B.dtype, device=B.device).t()
+            else:  # row-major
+                padded = torch.zeros((B.shape[0], n_padded), dtype=B.dtype, device=B.device)
+            C_shape = (*C_shape[:-1], n_padded)
+        padded[:, :n] = B.unsqueeze(-1) if vector else B
+        B = padded
+
     b = Tensor.from_package(B)
 
     vtp = a.dtype
     itp = a.index_type
+    btp = b.dtype
     format_a = a.tensor_format.name
+    binary = a._binary_metadata is not None
     format_b = b.tensor_format.name
     sizes = (tuple(a.extents), tuple(b.extents), C_shape)
 
-    # Lookup matmul. Also recycles the result tensor allocation.
-    key = (vtp, itp, format_a, format_b, transpose_a, sizes, A.stream, A.device)
-    mm = _MATMUL_CACHE.get(key)
-    if mm is None:
-        t = torch.zeros(C_shape, dtype=A.dtype, device=A.device)
-        c = Tensor.from_package(t)
+    # Lookup matmul in cache.
+    key = (vtp, itp, btp, format_a, binary, format_b, transpose_a, sizes, A.stream, A.device)
+    cache = _MATMUL_CACHE.cache
+    variants = cache.get(key)  # a matmul, or by nse for a library (plan depends on nse)
+    entry = variants.get(a.nse) if isinstance(variants, dict) else variants
+
+    # Now proceed with cache insertion or usage.
+    if entry is None:
+        # Other nse variants of this key are never in use together: share the result.
+        if isinstance(variants, dict):
+            _, t, c = next(iter(variants.values()))
+            t.zero_()  # holds a previous result
+        else:
+            # TODO: empty + beta=0 + no zero_() is ~4% faster, but needs codegen beta=0.
+            t = torch.zeros(C_shape, dtype=A.dtype, device=A.device)
+            c = Tensor.from_package(t)
         # Or: options = {"codegen": True}
         options = None
         if transpose_a:
@@ -50,15 +88,26 @@ def _matmul(A, B, C_shape, transpose_a=False):
             qualifiers = None
         mm = Matmul(a, b, c, beta=1.0, qualifiers=qualifiers, options=options)
         mm.plan()
-        _MATMUL_CACHE[key] = (mm, t, c)
+        entry = (mm, t, c)
+        # Cache directly, or via dictionary for library.
+        if mm.api == Api.CODEGEN:
+            cache[key] = entry
+        else:
+            if variants is None:
+                variants = cache[key] = {}
+            variants[a.nse] = entry
     else:
-        mm, t, c = mm
+        mm, t, c = entry
         t.zero_()
         mm.reset_operands_unchecked(a=a, b=b, c=c)
     mm.execute()
     mm.release_operands()
 
-    return t  # fast c.to_package()
+    # Note that we directly reference t as a quick way to do c.to_package().
+    if n_padded != n:
+        result = t[:, :n].contiguous()  # always copies the slice
+        return result.squeeze(-1) if vector else result
+    return t.clone()
 
 
 def _ust_detach(func, types, args, kwargs) -> torch.Tensor:
@@ -101,7 +150,19 @@ def _ust_to_copy(func, types, args, kwargs) -> torch.Tensor:
     assert len(args) == 1
     self = args[0]
     assert isinstance(self, TorchUST)
-    return self
+    dtype = kwargs.get("dtype") or self.dtype
+    device = kwargs.get("device") or self.device
+    if dtype != self.dtype or device.type != self.device.type or device.index not in (None, self.device.index):
+        raise NotImplementedError("`TorchUST` to: dtype and device conversion are not supported")
+    return self.__class__(
+        shape=self.shape,
+        device=self.device,
+        dtype=self.dtype,
+        layout=self.layout,
+        requires_grad=self.requires_grad,
+        ust=self.ust.clone(),
+        transposed=self.transposed,
+    )
 
 
 def _ust_t(func, types, args, kwargs) -> torch.Tensor:
@@ -195,28 +256,43 @@ def _ust_dot(func, types, args=(), kwargs=None) -> torch.Tensor:
     return C
 
 
+def _ust_scale_and_add(product, bias, kwargs):
+    alpha = kwargs.get("alpha", 1)
+    beta = kwargs.get("beta", 1)
+    if alpha != 1:
+        product.mul_(alpha)
+    # A zero beta must ignore bias, including any NaNs or infinities.
+    if bias.shape != product.shape:
+        bias = bias.expand(product.shape)
+    return product if beta == 0 else torch.add(product, bias, alpha=beta)
+
+
 def _ust_mv(func, types, args=(), kwargs=None) -> torch.Tensor:
-    assert len(args) in [2, 3]
+    # len(args) == 2: mv(A, b)
+    # len(args) == 3: addmv(bias, A, b, beta=, alpha=).
+    assert len(args) in (2, 3)
     A, B = args[-2:]
     C = _ust_mv_impl(A, B)
     # print("ust_mv(", A.shape, ",", B.shape, ") ->", C.shape)
-    return C if len(args) == 2 else C + args[0]
+    return C if len(args) == 2 else _ust_scale_and_add(C, args[0], kwargs or {})
 
 
 def _ust_mm(func, types, args=(), kwargs=None) -> torch.Tensor:
-    assert len(args) in [2, 3]
+    # len(args) == 2: mm/bmm/matmul(A, B);
+    # len(args) == 3: addmm/baddbmm(bias, A, B, beta=, alpha=).
+    assert len(args) in (2, 3)
     A, B = args[-2:]
-    # if A.shape[0] == 1:
-    #    C = _ust_mv_impl(B.t(), A.squeeze(dim=0)).unsqueeze(dim=0)
-    #    # print("ust_mm(", A.shape, ",", B.shape, ") ->", C.shape, "as vec")
-    # else:
-    C = _ust_mm_impl(A, B)
-    # print("ust_mm(", A.shape, ",", B.shape, ") ->", C.shape)
-    return C if len(args) == 2 else C + args[0]
+    if A.shape[0] == 1:
+        C = _ust_mv_impl(B.t(), A.squeeze(dim=0)).unsqueeze(dim=0)
+        # print("ust_mm(", A.shape, ",", B.shape, ") ->", C.shape, "as vec")
+    else:
+        C = _ust_mm_impl(A, B)
+        # print("ust_mm(", A.shape, ",", B.shape, ") ->", C.shape)
+    return C if len(args) == 2 else _ust_scale_and_add(C, args[0], kwargs or {})
 
 
 def _ust_linear(func, types, args=(), kwargs=None) -> torch.Tensor:
-    assert len(args) in [2, 3]
+    assert len(args) in (2, 3)
     A, B = args[:2]  # bias at end
     if A.ndim == 1:
         # Recognized matvec (e.g. single token inference).
@@ -252,9 +328,14 @@ def _ust_addcdiv_inplace(func, types, args=(), kwargs=None) -> torch.Tensor:
     assert not isinstance(B, TorchUST)
     assert not isinstance(C, TorchUST)
     # print("ust_addcdiv_inplace(", A.shape, ",", B.shape, ",", C.shape, ")", kwargs)
-    val = kwargs["value"]
-    if val is not None:
+    # PyTorch does not add defaults to `kwargs`: an absent `value` means 1.
+    val = (kwargs or {}).get("value", 1)
+    if val != 0:
         raise NotImplementedError("`TorchUST` no inplace addcdiv")
+    # Note that we implement the **inplace** update A += 0 * B / C  where A is UST
+    # by leaving A unchanged. This is done on purpose to preserve the sparsity of A
+    # in operations where the multiplier is constant-folded into a zero. This ignores
+    # any NaN and Inf elements in the division on purpose.
     return A
 
 
@@ -290,7 +371,7 @@ class TorchUST(torch.Tensor):
 
         >>> x = TorchUST.from_torch(x)
 
-        Now perform the same dot production operation. It transparently
+        Now perform the same dot product operation. It transparently
         uses the UST implementation!
 
         >>> z = torch.dot(x, y)
@@ -332,9 +413,28 @@ class TorchUST(torch.Tensor):
         return tensor
 
     @classmethod
-    def from_torch(cls, original_tensor: torch.Tensor) -> "TorchUST":
-        """Constructs a ``TorchUST`` from the given ``torch.Tensor``."""
+    def from_torch(cls, original_tensor: torch.Tensor, tensor_format=None, binary=False) -> "TorchUST":
+        """Constructs a ``TorchUST`` from the given ``torch.Tensor``.
+
+        Args:
+            original_tensor: The PyTorch tensor to wrap as a ``TorchUST``. The shape,
+                device, dtype, layout, and ``requires_grad`` attribute of the tensor are
+                preserved in the returned ``TorchUST`` object.
+            tensor_format: If not ``None``, the tensor is converted into the specified
+                sparse tensor format after wrapping. If ``None`` (default), the tensor
+                is wrapped as-is without any format conversion.
+            binary: extra argument to a potential conversion
+
+        The direct conversion defined an optional ``tensor_format`` allows for wrapping
+        sparse tensor formats that are not directly supported by PyTorch.
+
+        Returns:
+            A :class:`TorchUST` that wraps the given tensor and transparently routes
+            supported PyTorch operations through the UST sparse implementation.
+        """
         ust = Tensor.from_package(original_tensor)
+        if tensor_format is not None:
+            ust = ust.convert(tensor_format=tensor_format, binary=binary)
         return cls(
             original_tensor.shape,
             device=original_tensor.device,
@@ -417,11 +517,29 @@ def prune_model(model, *, local=True, amount=0.5):
 
 def reformat_model(model, *, func=None):
     """
-    This function potentially converts the linear weights in a model into UST format.
-    If ``func`` is None, all weights are unconditionally converted into the UST COO format
-    (stress testing the system with exactly the same weights but using sparse operations).
-    If a user-defined function ``func=reformat`` is given, this method is applied to every
-    weight and replaces the parameter only if the function returns not None.
+    Convert the linear weights in a model into UST format, where applicable.
+
+    If ``func`` is None, all weights are unconditionally converted into the UST COO format.
+    If a user-defined function ``func`` is given, it is applied to every weight, and the
+    parameter is replaced only if the function returns a value other than None. This allows
+    sparsification of weights without any code changes *inside* the model.
+
+    Details:
+
+    * Any masked pruning enforced by :mod:`torch.nn.utils.prune` is first made permanent
+      (a warning is issued for each affected module).
+    * Converted weights are replaced by a *new* ``torch.nn.Parameter`` with
+      ``requires_grad`` copied from the original weight (frozen weights stay frozen).
+      Gradient hooks and custom attributes of the original parameter are **not** carried
+      over.
+    * Weight sharing is not preserved: if a replaced weight is shared with another module,
+      a warning is issued and the sharing is broken.
+
+    .. note::
+        If used during training, construct the optimizer (e.g.
+        ``torch.optim.Adam(model.parameters(), lr=0.001)``) *after* calling this function,
+        so that the new parameters are involved in the optimizer steps. An optimizer created
+        earlier keeps referring to the replaced dense parameters.
 
     Args:
         model: the model to be reformatted
@@ -431,46 +549,50 @@ def reformat_model(model, *, func=None):
         >>> import torch
         >>> from nvmath.sparse.ust.interfaces.torch_interface import TorchUST
 
-        Inside the ``reformat`` method, inspect the weight sparsity (note that we
-        could even prune here, but it is more common to rely on other pruning
-        frameworks like ``torch.nn.utils.prune`` in combination with fine-tuning
-        for accuracy).
-
-        If the condition is met, pick a suitable format for ``weight`` and then
-        return ``TorchUST.from_torch(weight)``. Otherwise, just return ``None``.
+        Inside the ``reformat`` function, inspect the weight sparsity (we could even prune
+        here, but it is more common to rely on other pruning frameworks like
+        ``torch.nn.utils.prune`` in combination with fine-tuning for accuracy). If the
+        condition is met, pick a suitable format for ``weight`` and return
+        ``TorchUST.from_torch(weight)``. Otherwise, return ``None``.  This enables
+        experimenting with novel formats to speed up sparsified models during
+        inference by simply calling ``ust.reformat_model(model, func=reformat)``.
 
         >>> def reformat(weight):
         ...     nel = weight.numel()
         ...     nnz = torch.count_nonzero(weight)
         ...     sparsity = (1.0 - float(nnz) / float(nel)) * 100.0
-        ...     if sparsity >= sparse_threshold:
+        ...     if sparsity >= 85.0:  # percent of zeros
         ...         # TODO: Pick suitable format for weight
         ...         return TorchUST.from_torch(weight)
         ...     return None
 
-        This approach enables experimenting with novel formats to speedup
-        sparsified models during inference by simply calling the method
-        ``ust.reformat_model(model, func=reformat)``.
-        No source code changes inside the model are required! If used during
-        training, always make sure to construct the optimizer (by calling e.g.
-        ``torch.optim.Adam(model.parameters(), lr=0.001)``)
-        after the reformatting method call, so that the new parameters will
-        be involved in the optimizer steps.
     """
+    # Prepare counter to detect shared weights.
+    holders = Counter(id(p) for m in model.modules() for p in m.parameters(recurse=False))
+
     for name, module in model.named_modules():
         if isinstance(module, torch.nn.Linear):
             # Make any pruning permanent prior to reformatting
             # (this is required to get a proper weight matrix).
             if prune.is_pruned(module):
-                print(f"Making pruning in {name} permanent prior to reformatting")
+                warnings.warn(
+                    f"Making pruning in '{name}' permanent prior to reformatting",
+                    stacklevel=2,
+                )
                 prune.remove(module, name="weight")
 
             # Apply unconditional reformatting into COO if func is None.
             # Otherwise, apply the user-defined function.
+            old = module.weight
             if func is None:
-                U = TorchUST.from_torch(module.weight.data.to_sparse())
-                module.weight = torch.nn.Parameter(U)
+                U = TorchUST.from_torch(old.data.to_sparse())
             else:
-                U = func(module.weight.data)
-                if U is not None:
-                    module.weight = torch.nn.Parameter(U)
+                U = func(old.data)
+            if U is not None:
+                if holders[id(old)] > 1:
+                    warnings.warn(
+                        f"The weight of '{name}' is shared with another module; reformatting replaces it by a "
+                        "separate parameter, which breaks the sharing (the other module keeps its own weight).",
+                        stacklevel=2,
+                    )
+                module.weight = torch.nn.Parameter(U, requires_grad=old.requires_grad)

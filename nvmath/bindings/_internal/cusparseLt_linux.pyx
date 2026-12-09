@@ -2,47 +2,70 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 0.7.1 to 0.8.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
-
-from libc.stdint cimport intptr_t, uintptr_t
-
-import threading
-
-from .utils import FunctionNotFoundError, NotSupportedError
-
-from cuda.pathfinder import load_nvidia_dynamic_lib
+# This code was automatically generated across versions from 0.7.1 to 0.8.1. Do not modify it directly.
 
 
-###############################################################################
-# Extern
-###############################################################################
+# <<<< PREAMBLE CONTENT >>>>
 
-# You must 'from .utils import NotSupportedError' before using this template
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
 
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlopen "dlopen"(const char*, int) nogil
+    const char* _cyb_dlerror "dlerror"() nogil
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    enum: _cyb_RTLD_NOW "RTLD_NOW"
+    enum: _cyb_RTLD_GLOBAL "RTLD_GLOBAL"
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
 
-cdef int get_cuda_version():
+import threading as _cyb_threading
+
+cdef int _cyb_get_cuda_version():
     cdef void* handle = NULL
     cdef int err, driver_ver = 0
 
     # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
+    handle = _cyb_dlopen('libcuda.so.1', _cyb_RTLD_NOW | _cyb_RTLD_GLOBAL)
     if handle == NULL:
-        err_msg = dlerror()
+        err_msg = _cyb_dlerror()
         raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
+    cuDriverGetVersion = _cyb_dlsym(handle, "cuDriverGetVersion")
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -51,14 +74,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cusparseLt_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusparseLt_init = False
 
 cdef void* __cusparseLtGetErrorName = NULL
 cdef void* __cusparseLtGetErrorString = NULL
@@ -92,259 +123,248 @@ cdef void* __cusparseLtSpMMACompressedSize2 = NULL
 cdef void* __cusparseLtSpMMACompress2 = NULL
 cdef void* __cusparseLtMatmulAlgSelectionDestroy = NULL
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusparseLt")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cusparseLt() except -1 nogil:
-    global __py_cusparseLt_init
-    if __py_cusparseLt_init:
-        return 0
-
+cdef int _init_cusparseLt() except -1 nogil:
+    global _cyb___py_cusparseLt_init
     cdef void* handle = NULL
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusparseLt_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusparseLt_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load function
+        driver_ver = _cyb_get_cuda_version()
         global __cusparseLtGetErrorName
-        __cusparseLtGetErrorName = dlsym(RTLD_DEFAULT, 'cusparseLtGetErrorName')
+        __cusparseLtGetErrorName = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtGetErrorName')
         if __cusparseLtGetErrorName == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtGetErrorName = dlsym(handle, 'cusparseLtGetErrorName')
+            __cusparseLtGetErrorName = _cyb_dlsym(handle, 'cusparseLtGetErrorName')
 
         global __cusparseLtGetErrorString
-        __cusparseLtGetErrorString = dlsym(RTLD_DEFAULT, 'cusparseLtGetErrorString')
+        __cusparseLtGetErrorString = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtGetErrorString')
         if __cusparseLtGetErrorString == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtGetErrorString = dlsym(handle, 'cusparseLtGetErrorString')
+            __cusparseLtGetErrorString = _cyb_dlsym(handle, 'cusparseLtGetErrorString')
 
         global __cusparseLtInit
-        __cusparseLtInit = dlsym(RTLD_DEFAULT, 'cusparseLtInit')
+        __cusparseLtInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtInit')
         if __cusparseLtInit == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtInit = dlsym(handle, 'cusparseLtInit')
+            __cusparseLtInit = _cyb_dlsym(handle, 'cusparseLtInit')
 
         global __cusparseLtDestroy
-        __cusparseLtDestroy = dlsym(RTLD_DEFAULT, 'cusparseLtDestroy')
+        __cusparseLtDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtDestroy')
         if __cusparseLtDestroy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtDestroy = dlsym(handle, 'cusparseLtDestroy')
+            __cusparseLtDestroy = _cyb_dlsym(handle, 'cusparseLtDestroy')
 
         global __cusparseLtGetVersion
-        __cusparseLtGetVersion = dlsym(RTLD_DEFAULT, 'cusparseLtGetVersion')
+        __cusparseLtGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtGetVersion')
         if __cusparseLtGetVersion == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtGetVersion = dlsym(handle, 'cusparseLtGetVersion')
+            __cusparseLtGetVersion = _cyb_dlsym(handle, 'cusparseLtGetVersion')
 
         global __cusparseLtGetProperty
-        __cusparseLtGetProperty = dlsym(RTLD_DEFAULT, 'cusparseLtGetProperty')
+        __cusparseLtGetProperty = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtGetProperty')
         if __cusparseLtGetProperty == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtGetProperty = dlsym(handle, 'cusparseLtGetProperty')
+            __cusparseLtGetProperty = _cyb_dlsym(handle, 'cusparseLtGetProperty')
 
         global __cusparseLtDenseDescriptorInit
-        __cusparseLtDenseDescriptorInit = dlsym(RTLD_DEFAULT, 'cusparseLtDenseDescriptorInit')
+        __cusparseLtDenseDescriptorInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtDenseDescriptorInit')
         if __cusparseLtDenseDescriptorInit == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtDenseDescriptorInit = dlsym(handle, 'cusparseLtDenseDescriptorInit')
+            __cusparseLtDenseDescriptorInit = _cyb_dlsym(handle, 'cusparseLtDenseDescriptorInit')
 
         global __cusparseLtStructuredDescriptorInit
-        __cusparseLtStructuredDescriptorInit = dlsym(RTLD_DEFAULT, 'cusparseLtStructuredDescriptorInit')
+        __cusparseLtStructuredDescriptorInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtStructuredDescriptorInit')
         if __cusparseLtStructuredDescriptorInit == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtStructuredDescriptorInit = dlsym(handle, 'cusparseLtStructuredDescriptorInit')
+            __cusparseLtStructuredDescriptorInit = _cyb_dlsym(handle, 'cusparseLtStructuredDescriptorInit')
 
         global __cusparseLtMatDescriptorDestroy
-        __cusparseLtMatDescriptorDestroy = dlsym(RTLD_DEFAULT, 'cusparseLtMatDescriptorDestroy')
+        __cusparseLtMatDescriptorDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatDescriptorDestroy')
         if __cusparseLtMatDescriptorDestroy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatDescriptorDestroy = dlsym(handle, 'cusparseLtMatDescriptorDestroy')
+            __cusparseLtMatDescriptorDestroy = _cyb_dlsym(handle, 'cusparseLtMatDescriptorDestroy')
 
         global __cusparseLtMatDescSetAttribute
-        __cusparseLtMatDescSetAttribute = dlsym(RTLD_DEFAULT, 'cusparseLtMatDescSetAttribute')
+        __cusparseLtMatDescSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatDescSetAttribute')
         if __cusparseLtMatDescSetAttribute == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatDescSetAttribute = dlsym(handle, 'cusparseLtMatDescSetAttribute')
+            __cusparseLtMatDescSetAttribute = _cyb_dlsym(handle, 'cusparseLtMatDescSetAttribute')
 
         global __cusparseLtMatDescGetAttribute
-        __cusparseLtMatDescGetAttribute = dlsym(RTLD_DEFAULT, 'cusparseLtMatDescGetAttribute')
+        __cusparseLtMatDescGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatDescGetAttribute')
         if __cusparseLtMatDescGetAttribute == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatDescGetAttribute = dlsym(handle, 'cusparseLtMatDescGetAttribute')
+            __cusparseLtMatDescGetAttribute = _cyb_dlsym(handle, 'cusparseLtMatDescGetAttribute')
 
         global __cusparseLtMatmulDescriptorInit
-        __cusparseLtMatmulDescriptorInit = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulDescriptorInit')
+        __cusparseLtMatmulDescriptorInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulDescriptorInit')
         if __cusparseLtMatmulDescriptorInit == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulDescriptorInit = dlsym(handle, 'cusparseLtMatmulDescriptorInit')
+            __cusparseLtMatmulDescriptorInit = _cyb_dlsym(handle, 'cusparseLtMatmulDescriptorInit')
 
         global __cusparseLtMatmulDescSetAttribute
-        __cusparseLtMatmulDescSetAttribute = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulDescSetAttribute')
+        __cusparseLtMatmulDescSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulDescSetAttribute')
         if __cusparseLtMatmulDescSetAttribute == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulDescSetAttribute = dlsym(handle, 'cusparseLtMatmulDescSetAttribute')
+            __cusparseLtMatmulDescSetAttribute = _cyb_dlsym(handle, 'cusparseLtMatmulDescSetAttribute')
 
         global __cusparseLtMatmulDescGetAttribute
-        __cusparseLtMatmulDescGetAttribute = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulDescGetAttribute')
+        __cusparseLtMatmulDescGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulDescGetAttribute')
         if __cusparseLtMatmulDescGetAttribute == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulDescGetAttribute = dlsym(handle, 'cusparseLtMatmulDescGetAttribute')
+            __cusparseLtMatmulDescGetAttribute = _cyb_dlsym(handle, 'cusparseLtMatmulDescGetAttribute')
 
         global __cusparseLtMatmulAlgSelectionInit
-        __cusparseLtMatmulAlgSelectionInit = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulAlgSelectionInit')
+        __cusparseLtMatmulAlgSelectionInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulAlgSelectionInit')
         if __cusparseLtMatmulAlgSelectionInit == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulAlgSelectionInit = dlsym(handle, 'cusparseLtMatmulAlgSelectionInit')
+            __cusparseLtMatmulAlgSelectionInit = _cyb_dlsym(handle, 'cusparseLtMatmulAlgSelectionInit')
 
         global __cusparseLtMatmulAlgSetAttribute
-        __cusparseLtMatmulAlgSetAttribute = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulAlgSetAttribute')
+        __cusparseLtMatmulAlgSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulAlgSetAttribute')
         if __cusparseLtMatmulAlgSetAttribute == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulAlgSetAttribute = dlsym(handle, 'cusparseLtMatmulAlgSetAttribute')
+            __cusparseLtMatmulAlgSetAttribute = _cyb_dlsym(handle, 'cusparseLtMatmulAlgSetAttribute')
 
         global __cusparseLtMatmulAlgGetAttribute
-        __cusparseLtMatmulAlgGetAttribute = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulAlgGetAttribute')
+        __cusparseLtMatmulAlgGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulAlgGetAttribute')
         if __cusparseLtMatmulAlgGetAttribute == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulAlgGetAttribute = dlsym(handle, 'cusparseLtMatmulAlgGetAttribute')
+            __cusparseLtMatmulAlgGetAttribute = _cyb_dlsym(handle, 'cusparseLtMatmulAlgGetAttribute')
 
         global __cusparseLtMatmulGetWorkspace
-        __cusparseLtMatmulGetWorkspace = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulGetWorkspace')
+        __cusparseLtMatmulGetWorkspace = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulGetWorkspace')
         if __cusparseLtMatmulGetWorkspace == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulGetWorkspace = dlsym(handle, 'cusparseLtMatmulGetWorkspace')
+            __cusparseLtMatmulGetWorkspace = _cyb_dlsym(handle, 'cusparseLtMatmulGetWorkspace')
 
         global __cusparseLtMatmulPlanInit
-        __cusparseLtMatmulPlanInit = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulPlanInit')
+        __cusparseLtMatmulPlanInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulPlanInit')
         if __cusparseLtMatmulPlanInit == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulPlanInit = dlsym(handle, 'cusparseLtMatmulPlanInit')
+            __cusparseLtMatmulPlanInit = _cyb_dlsym(handle, 'cusparseLtMatmulPlanInit')
 
         global __cusparseLtMatmulPlanDestroy
-        __cusparseLtMatmulPlanDestroy = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulPlanDestroy')
+        __cusparseLtMatmulPlanDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulPlanDestroy')
         if __cusparseLtMatmulPlanDestroy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulPlanDestroy = dlsym(handle, 'cusparseLtMatmulPlanDestroy')
+            __cusparseLtMatmulPlanDestroy = _cyb_dlsym(handle, 'cusparseLtMatmulPlanDestroy')
 
         global __cusparseLtMatmul
-        __cusparseLtMatmul = dlsym(RTLD_DEFAULT, 'cusparseLtMatmul')
+        __cusparseLtMatmul = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmul')
         if __cusparseLtMatmul == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmul = dlsym(handle, 'cusparseLtMatmul')
+            __cusparseLtMatmul = _cyb_dlsym(handle, 'cusparseLtMatmul')
 
         global __cusparseLtMatmulSearch
-        __cusparseLtMatmulSearch = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulSearch')
+        __cusparseLtMatmulSearch = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulSearch')
         if __cusparseLtMatmulSearch == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulSearch = dlsym(handle, 'cusparseLtMatmulSearch')
+            __cusparseLtMatmulSearch = _cyb_dlsym(handle, 'cusparseLtMatmulSearch')
 
         global __cusparseLtSpMMAPrune
-        __cusparseLtSpMMAPrune = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMAPrune')
+        __cusparseLtSpMMAPrune = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMAPrune')
         if __cusparseLtSpMMAPrune == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMAPrune = dlsym(handle, 'cusparseLtSpMMAPrune')
+            __cusparseLtSpMMAPrune = _cyb_dlsym(handle, 'cusparseLtSpMMAPrune')
 
         global __cusparseLtSpMMAPruneCheck
-        __cusparseLtSpMMAPruneCheck = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMAPruneCheck')
+        __cusparseLtSpMMAPruneCheck = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMAPruneCheck')
         if __cusparseLtSpMMAPruneCheck == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMAPruneCheck = dlsym(handle, 'cusparseLtSpMMAPruneCheck')
+            __cusparseLtSpMMAPruneCheck = _cyb_dlsym(handle, 'cusparseLtSpMMAPruneCheck')
 
         global __cusparseLtSpMMAPrune2
-        __cusparseLtSpMMAPrune2 = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMAPrune2')
+        __cusparseLtSpMMAPrune2 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMAPrune2')
         if __cusparseLtSpMMAPrune2 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMAPrune2 = dlsym(handle, 'cusparseLtSpMMAPrune2')
+            __cusparseLtSpMMAPrune2 = _cyb_dlsym(handle, 'cusparseLtSpMMAPrune2')
 
         global __cusparseLtSpMMAPruneCheck2
-        __cusparseLtSpMMAPruneCheck2 = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMAPruneCheck2')
+        __cusparseLtSpMMAPruneCheck2 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMAPruneCheck2')
         if __cusparseLtSpMMAPruneCheck2 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMAPruneCheck2 = dlsym(handle, 'cusparseLtSpMMAPruneCheck2')
+            __cusparseLtSpMMAPruneCheck2 = _cyb_dlsym(handle, 'cusparseLtSpMMAPruneCheck2')
 
         global __cusparseLtSpMMACompressedSize
-        __cusparseLtSpMMACompressedSize = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMACompressedSize')
+        __cusparseLtSpMMACompressedSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMACompressedSize')
         if __cusparseLtSpMMACompressedSize == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMACompressedSize = dlsym(handle, 'cusparseLtSpMMACompressedSize')
+            __cusparseLtSpMMACompressedSize = _cyb_dlsym(handle, 'cusparseLtSpMMACompressedSize')
 
         global __cusparseLtSpMMACompress
-        __cusparseLtSpMMACompress = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMACompress')
+        __cusparseLtSpMMACompress = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMACompress')
         if __cusparseLtSpMMACompress == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMACompress = dlsym(handle, 'cusparseLtSpMMACompress')
+            __cusparseLtSpMMACompress = _cyb_dlsym(handle, 'cusparseLtSpMMACompress')
 
         global __cusparseLtSpMMACompressedSize2
-        __cusparseLtSpMMACompressedSize2 = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMACompressedSize2')
+        __cusparseLtSpMMACompressedSize2 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMACompressedSize2')
         if __cusparseLtSpMMACompressedSize2 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMACompressedSize2 = dlsym(handle, 'cusparseLtSpMMACompressedSize2')
+            __cusparseLtSpMMACompressedSize2 = _cyb_dlsym(handle, 'cusparseLtSpMMACompressedSize2')
 
         global __cusparseLtSpMMACompress2
-        __cusparseLtSpMMACompress2 = dlsym(RTLD_DEFAULT, 'cusparseLtSpMMACompress2')
+        __cusparseLtSpMMACompress2 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtSpMMACompress2')
         if __cusparseLtSpMMACompress2 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtSpMMACompress2 = dlsym(handle, 'cusparseLtSpMMACompress2')
+            __cusparseLtSpMMACompress2 = _cyb_dlsym(handle, 'cusparseLtSpMMACompress2')
 
         global __cusparseLtMatmulAlgSelectionDestroy
-        __cusparseLtMatmulAlgSelectionDestroy = dlsym(RTLD_DEFAULT, 'cusparseLtMatmulAlgSelectionDestroy')
+        __cusparseLtMatmulAlgSelectionDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusparseLtMatmulAlgSelectionDestroy')
         if __cusparseLtMatmulAlgSelectionDestroy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusparseLtMatmulAlgSelectionDestroy = dlsym(handle, 'cusparseLtMatmulAlgSelectionDestroy')
+            __cusparseLtMatmulAlgSelectionDestroy = _cyb_dlsym(handle, 'cusparseLtMatmulAlgSelectionDestroy')
 
-        __py_cusparseLt_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusparseLt_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusparseLt() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusparseLt_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusparseLt()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusparseLt()
     cdef dict data = {}
-
     global __cusparseLtGetErrorName
     data["__cusparseLtGetErrorName"] = <intptr_t>__cusparseLtGetErrorName
 
@@ -437,16 +457,22 @@ cpdef dict _inspect_function_pointers():
 
     global __cusparseLtMatmulAlgSelectionDestroy
     data["__cusparseLtMatmulAlgSelectionDestroy"] = <intptr_t>__cusparseLtMatmulAlgSelectionDestroy
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library(const int driver_ver) except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusparseLt")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

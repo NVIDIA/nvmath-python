@@ -2,30 +2,77 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1507+g11b8deb46. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+cimport cpython as _cyb_cpython
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
+from libcpp.vector cimport vector as _cyb_vector
+from nvmath.bindings._internal.utils cimport (
+    get_resource_ptr as _cyb_get_resource_ptr,
+    get_resource_ptrs as _cyb_get_resource_ptrs,
+    nullable_unique_ptr as _cyb_nullable_unique_ptr,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+cdef intptr_t _cyb_get_buffer_pointer(buf, Py_ssize_t size, readonly=True) except?-1:
+    cdef intptr_t ptr
+    cdef int flags = _cyb_cpython.PyBUF_ANY_CONTIGUOUS
+    if not readonly:
+        flags |= _cyb_cpython.PyBUF_WRITABLE
+    cdef int status = -1
+    cdef _cyb_cpython.Py_buffer view
+    if buf is None:
+        ptr = 0
+    elif isinstance(buf, int):
+        ptr = <intptr_t>buf
+    else:
+        try:
+            status = _cyb_cpython.PyObject_GetBuffer(buf, &view, flags)
+            if size != -1:
+                assert view.len == size
+        except Exception as e:
+            adj = "writable " if not readonly else ""
+            raise ValueError(
+                "buf must be None, a Python int representing the pointer "
+                f"address to a valid buffer, or a contiguous {adj}"
+                f"buffer (a ctypes object, NumPy array, bytes, ...), of size {size}"
+            ) from e
+        else:
+            ptr = <intptr_t>view.buf
+        finally:
+            if status == 0:
+                _cyb_cpython.PyBuffer_Release(&view)
+    return ptr
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
 from libc.stdint cimport int64_t
 from libcpp.vector cimport vector
 
-from ._internal.utils cimport (get_resource_ptr, get_resource_ptrs, nullable_unique_ptr,
-                               get_buffer_pointer,)
-
-from enum import IntEnum as _IntEnum
+from ._internal.utils cimport (get_resource_ptr, get_resource_ptrs, nullable_unique_ptr)
 
 
 ###############################################################################
 # Enum
 ###############################################################################
 
-class LibFormat(_IntEnum):
+class LibFormat(_cyb_IntEnum):
     """
     See `libFormat_t`.
     """
     CUFFT = LIB_FORMAT_CUFFT
     UNDEFINED = LIB_FORMAT_UNDEFINED
 
-class Result(_IntEnum):
+class Result(_cyb_IntEnum):
     """
     See `cufftResult`.
     """
@@ -51,7 +98,7 @@ class Result(_IntEnum):
     PARSE_ERROR = CUFFT_PARSE_ERROR
     LICENSE_ERROR = CUFFT_LICENSE_ERROR
 
-class Type(_IntEnum):
+class Type(_cyb_IntEnum):
     """
     See `cufftType`.
     """
@@ -62,13 +109,13 @@ class Type(_IntEnum):
     Z2D = CUFFT_Z2D
     Z2Z = CUFFT_Z2Z
 
-class Compatibility(_IntEnum):
+class Compatibility(_cyb_IntEnum):
     """
     See `cufftCompatibility`.
     """
     FFTW_PADDING = CUFFT_COMPATIBILITY_FFTW_PADDING
 
-class XtSubFormat(_IntEnum):
+class XtSubFormat(_cyb_IntEnum):
     """
     See `cufftXtSubFormat`.
     """
@@ -81,7 +128,7 @@ class XtSubFormat(_IntEnum):
     FORMAT_DISTRIBUTED_OUTPUT = CUFFT_XT_FORMAT_DISTRIBUTED_OUTPUT
     FORMAT_UNDEFINED = CUFFT_FORMAT_UNDEFINED
 
-class XtCopyType(_IntEnum):
+class XtCopyType(_cyb_IntEnum):
     """
     See `cufftXtCopyType`.
     """
@@ -90,14 +137,14 @@ class XtCopyType(_IntEnum):
     DEVICE_TO_DEVICE = CUFFT_COPY_DEVICE_TO_DEVICE
     UNDEFINED = CUFFT_COPY_UNDEFINED
 
-class XtQueryType(_IntEnum):
+class XtQueryType(_cyb_IntEnum):
     """
     See `cufftXtQueryType`.
     """
     QUERY_1D_FACTORS = CUFFT_QUERY_1D_FACTORS
     QUERY_UNDEFINED = CUFFT_QUERY_UNDEFINED
 
-class XtWorkAreaPolicy(_IntEnum):
+class XtWorkAreaPolicy(_cyb_IntEnum):
     """
     See `cufftXtWorkAreaPolicy`.
     """
@@ -105,7 +152,7 @@ class XtWorkAreaPolicy(_IntEnum):
     USER = CUFFT_WORKAREA_USER
     PERFORMANCE = CUFFT_WORKAREA_PERFORMANCE
 
-class XtCallbackType(_IntEnum):
+class XtCallbackType(_cyb_IntEnum):
     """
     See `cufftXtCallbackType`.
     """
@@ -119,12 +166,14 @@ class XtCallbackType(_IntEnum):
     ST_REAL_DOUBLE = CUFFT_CB_ST_REAL_DOUBLE
     UNDEFINED = CUFFT_CB_UNDEFINED
 
-class Property(_IntEnum):
+class Property(_cyb_IntEnum):
     """
     See `cufftProperty`.
     """
     PATIENT_JIT = NVFFT_PLAN_PROPERTY_INT64_PATIENT_JIT
     MAX_NUM_HOST_THREADS = NVFFT_PLAN_PROPERTY_INT64_MAX_NUM_HOST_THREADS
+    BLUESTEIN_ONLY = NVFFT_PLAN_PROPERTY_INT64_BLUESTEIN_ONLY
+    DISABLE_FMA = NVFFT_PLAN_PROPERTY_INT64_DISABLE_FMA
 
 
 ###############################################################################
@@ -202,12 +251,12 @@ cpdef plan3d(intptr_t plan, int nx, int ny, int nz, int type):
 
 cpdef plan_many(intptr_t plan, int rank, n, inembed, int istride, int idist, onembed, int ostride, int odist, int type, int batch):
     """See `cufftPlanMany`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     with nogil:
         __status__ = cufftPlanMany(<cufftHandle*>plan, rank, <int*>(_n_.data()), <int*>(_inembed_.data()), istride, idist, <int*>(_onembed_.data()), ostride, odist, <_Type>type, batch)
     check_status(__status__)
@@ -242,12 +291,12 @@ cpdef size_t make_plan3d(int plan, int nx, int ny, int nz, int type) except? -1:
 
 cpdef size_t make_plan_many(int plan, int rank, n, inembed, int istride, int idist, onembed, int ostride, int odist, int type, int batch) except? -1:
     """See `cufftMakePlanMany`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef size_t work_size
     with nogil:
         __status__ = cufftMakePlanMany(<cufftHandle>plan, rank, <int*>(_n_.data()), <int*>(_inembed_.data()), istride, idist, <int*>(_onembed_.data()), ostride, odist, <_Type>type, batch, &work_size)
@@ -257,12 +306,12 @@ cpdef size_t make_plan_many(int plan, int rank, n, inembed, int istride, int idi
 
 cpdef size_t make_plan_many64(int plan, int rank, n, inembed, long long int istride, long long int idist, onembed, long long int ostride, long long int odist, int type, long long int batch) except? -1:
     """See `cufftMakePlanMany64`."""
-    cdef nullable_unique_ptr[ vector[int64_t] ] _n_
-    get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _inembed_
-    get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _onembed_
-    get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _n_
+    _cyb_get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _inembed_
+    _cyb_get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _onembed_
+    _cyb_get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
     cdef size_t work_size
     with nogil:
         __status__ = cufftMakePlanMany64(<cufftHandle>plan, rank, <long long int*>(_n_.data()), <long long int*>(_inembed_.data()), istride, idist, <long long int*>(_onembed_.data()), ostride, odist, <_Type>type, batch, &work_size)
@@ -272,12 +321,12 @@ cpdef size_t make_plan_many64(int plan, int rank, n, inembed, long long int istr
 
 cpdef size_t get_size_many64(int plan, int rank, n, inembed, long long int istride, long long int idist, onembed, long long int ostride, long long int odist, int type, long long int batch) except? -1:
     """See `cufftGetSizeMany64`."""
-    cdef nullable_unique_ptr[ vector[int64_t] ] _n_
-    get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _inembed_
-    get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _onembed_
-    get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _n_
+    _cyb_get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _inembed_
+    _cyb_get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _onembed_
+    _cyb_get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
     cdef size_t work_size
     with nogil:
         __status__ = cufftGetSizeMany64(<cufftHandle>plan, rank, <long long int*>(_n_.data()), <long long int*>(_inembed_.data()), istride, idist, <long long int*>(_onembed_.data()), ostride, odist, <_Type>type, batch, &work_size)
@@ -314,12 +363,12 @@ cpdef size_t estimate3d(int nx, int ny, int nz, int type) except? -1:
 
 cpdef size_t estimate_many(int rank, n, inembed, int istride, int idist, onembed, int ostride, int odist, int type, int batch) except? -1:
     """See `cufftEstimateMany`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef size_t work_size
     with nogil:
         __status__ = cufftEstimateMany(rank, <int*>(_n_.data()), <int*>(_inembed_.data()), istride, idist, <int*>(_onembed_.data()), ostride, odist, <_Type>type, batch, &work_size)
@@ -471,8 +520,8 @@ cpdef int get_property(int type) except? -1:
 
 cpdef xt_set_gpus(int handle, int n_gpus, which_gpus):
     """See `cufftXtSetGPUs`."""
-    cdef nullable_unique_ptr[ vector[int] ] _which_gpus_
-    get_resource_ptr[int](_which_gpus_, which_gpus, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _which_gpus_
+    _cyb_get_resource_ptr[int](_which_gpus_, which_gpus, <int*>NULL)
     with nogil:
         __status__ = cufftXtSetGPUs(<cufftHandle>handle, n_gpus, <int*>(_which_gpus_.data()))
     check_status(__status__)
@@ -573,12 +622,12 @@ cpdef xt_set_callback_shared_size(int plan, int cb_type, size_t shared_size):
 
 cpdef size_t xt_make_plan_many(int plan, int rank, n, inembed, long long int istride, long long int idist, int inputtype, onembed, long long int ostride, long long int odist, int outputtype, long long int batch, int executiontype) except? 0:
     """See `cufftXtMakePlanMany`."""
-    cdef nullable_unique_ptr[ vector[int64_t] ] _n_
-    get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _inembed_
-    get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _onembed_
-    get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _n_
+    _cyb_get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _inembed_
+    _cyb_get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _onembed_
+    _cyb_get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
     cdef size_t work_size
     with nogil:
         __status__ = cufftXtMakePlanMany(<cufftHandle>plan, rank, <long long int*>(_n_.data()), <long long int*>(_inembed_.data()), istride, idist, <DataType>inputtype, <long long int*>(_onembed_.data()), ostride, odist, <DataType>outputtype, batch, &work_size, <DataType>executiontype)
@@ -588,12 +637,12 @@ cpdef size_t xt_make_plan_many(int plan, int rank, n, inembed, long long int ist
 
 cpdef size_t xt_get_size_many(int plan, int rank, n, inembed, long long int istride, long long int idist, int inputtype, onembed, long long int ostride, long long int odist, int outputtype, long long int batch, int executiontype) except? 0:
     """See `cufftXtGetSizeMany`."""
-    cdef nullable_unique_ptr[ vector[int64_t] ] _n_
-    get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _inembed_
-    get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
-    cdef nullable_unique_ptr[ vector[int64_t] ] _onembed_
-    get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _n_
+    _cyb_get_resource_ptr[int64_t](_n_, n, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _inembed_
+    _cyb_get_resource_ptr[int64_t](_inembed_, inembed, <int64_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int64_t] ] _onembed_
+    _cyb_get_resource_ptr[int64_t](_onembed_, onembed, <int64_t*>NULL)
     cdef size_t work_size
     with nogil:
         __status__ = cufftXtGetSizeMany(<cufftHandle>plan, rank, <long long int*>(_n_.data()), <long long int*>(_inembed_.data()), istride, idist, <DataType>inputtype, <long long int*>(_onembed_.data()), ostride, odist, <DataType>outputtype, batch, &work_size, <DataType>executiontype)
@@ -624,9 +673,9 @@ cpdef xt_set_work_area_policy(int plan, int policy, intptr_t work_size):
 
 cpdef _xt_set_jit_callback(int plan, intptr_t lto_callback_symbol_name, lto_callback_fatbin, size_t lto_callback_fatbin_size, int type, caller_info):
     """See `cufftXtSetJITCallback`."""
-    cdef void* _lto_callback_fatbin_ = get_buffer_pointer(lto_callback_fatbin, lto_callback_fatbin_size, readonly=True)
-    cdef nullable_unique_ptr[ vector[void*] ] _caller_info_
-    get_resource_ptrs[void](_caller_info_, caller_info, <void*>NULL)
+    cdef void* _lto_callback_fatbin_ = <void *>_cyb_get_buffer_pointer(lto_callback_fatbin, lto_callback_fatbin_size, readonly=True)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _caller_info_
+    _cyb_get_resource_ptrs[void](_caller_info_, caller_info, <void*>NULL)
     with nogil:
         __status__ = cufftXtSetJITCallback(<cufftHandle>plan, <const char*>lto_callback_symbol_name, <const void*>_lto_callback_fatbin_, lto_callback_fatbin_size, <_XtCallbackType>type, <void**>(_caller_info_.data()))
     check_status(__status__)
@@ -664,9 +713,9 @@ cpdef reset_plan_property(int plan, int property):
 
 cpdef _xt_set_jit_callback_12_7(int plan, intptr_t lto_callback_symbol_name, lto_callback_fatbin, size_t lto_callback_fatbin_size, int type, caller_info):
     """See `__cufftXtSetJITCallback_12_7`."""
-    cdef void* _lto_callback_fatbin_ = get_buffer_pointer(lto_callback_fatbin, lto_callback_fatbin_size, readonly=True)
-    cdef nullable_unique_ptr[ vector[void*] ] _caller_info_
-    get_resource_ptrs[void](_caller_info_, caller_info, <void*>NULL)
+    cdef void* _lto_callback_fatbin_ = <void *>_cyb_get_buffer_pointer(lto_callback_fatbin, lto_callback_fatbin_size, readonly=True)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[void*] ] _caller_info_
+    _cyb_get_resource_ptrs[void](_caller_info_, caller_info, <void*>NULL)
     with nogil:
         __status__ = __cufftXtSetJITCallback_12_7(<cufftHandle>plan, <const char*>lto_callback_symbol_name, <const void*>_lto_callback_fatbin_, lto_callback_fatbin_size, <_XtCallbackType>type, <void**>(_caller_info_.data()))
     check_status(__status__)
@@ -683,3 +732,4 @@ cpdef xt_set_jit_callback(int plan, intptr_t lto_callback_symbol_name, lto_callb
         _xt_set_jit_callback_12_7(plan, lto_callback_symbol_name, lto_callback_fatbin, lto_callback_fatbin_size, type, caller_info)
     else:
         _xt_set_jit_callback(plan, lto_callback_symbol_name, lto_callback_fatbin, lto_callback_fatbin_size, type, caller_info)
+del _cyb_IntEnum

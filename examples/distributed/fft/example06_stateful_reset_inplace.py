@@ -57,7 +57,7 @@ with nvmath.distributed.fft.FFT(a, distribution=nvmath.distributed.distribution.
     if rank == 0:
         print(f"Input type = {type(a)}, device = {a.device}")
         print(f"FFT output type = {type(b)}, device = {b.device}")
-        print(f"IFFT output type = {type(c)}, device = {c.device}")
+        print(f"FFT output type = {type(c)}, device = {c.device}")
 
 # GPU operands on the symmetric heap are not garbage-collected and the user is responsible
 # for freeing any that they own (this deallocation is a collective operation that

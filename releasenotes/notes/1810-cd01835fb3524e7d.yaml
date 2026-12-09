@@ -1,0 +1,12 @@
+---
+issues:
+  - |
+    The ``sysctk*`` pip extras (``sysctk12``, ``sysctk12-simt-core``, ``sysctk12-dx``,
+    ``sysctk12-distributed``, and their CUDA 13 counterparts) unintentionally install the
+    ``cutensor-cu12`` or ``cutensor-cu13`` wheel. These extras assume that the system CTK
+    is installed and that the user provides any CUDA libraries outside the CTK, such as
+    cuTENSOR. This will be fixed in nvmath-python 1.2.0, after which these extras will no
+    longer install cuTENSOR. To use cuTENSOR-backed APIs (such as :mod:`nvmath.tensor` and
+    :mod:`nvmath.distributed.tensor`) with these extras, install cuTENSOR explicitly (for
+    example, ``pip install "nvmath-python[sysctk12]" "cutensor-cu12>=2.9.0,<3"``). The
+    ``cu*`` extras are not affected.

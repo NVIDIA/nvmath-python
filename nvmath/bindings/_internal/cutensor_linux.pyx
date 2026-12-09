@@ -2,63 +2,72 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 2.5.0, generator version 0.3.1.dev1393+g0a20dc9d7. Do not modify it directly.
+# This code was automatically generated across versions from 2.5.0 to 2.9.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import threading
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+    uint64_t,
+)
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_cutensor_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
 
 from .utils import FunctionNotFoundError, NotSupportedError
-
 from cuda.pathfinder import load_nvidia_dynamic_lib
-
-
-###############################################################################
-# Extern
-###############################################################################
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
-
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
-
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
-
-cdef int get_cuda_version():
-    cdef void* handle = NULL
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
-    if handle == NULL:
-        err_msg = dlerror()
-        raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cutensor_init = False
 
 cdef void* __cutensorCreate = NULL
 cdef void* __cutensorDestroy = NULL
@@ -106,498 +115,105 @@ cdef void* __cutensorLoggerSetLevel = NULL
 cdef void* __cutensorLoggerSetMask = NULL
 cdef void* __cutensorLoggerForceDisable = NULL
 
+cdef enum: _cyb_cutensor_n_functions = 45
+cdef void** _cyb_cutensor_slots[_cyb_cutensor_n_functions]
+cdef const char* _cyb_cutensor_names[_cyb_cutensor_n_functions]
+_cyb_cutensor_slots[0] = &__cutensorCreate; _cyb_cutensor_names[0] = b'cutensorCreate'
+_cyb_cutensor_slots[1] = &__cutensorDestroy; _cyb_cutensor_names[1] = b'cutensorDestroy'
+_cyb_cutensor_slots[2] = &__cutensorHandleResizePlanCache; _cyb_cutensor_names[2] = b'cutensorHandleResizePlanCache'
+_cyb_cutensor_slots[3] = &__cutensorHandleWritePlanCacheToFile; _cyb_cutensor_names[3] = b'cutensorHandleWritePlanCacheToFile'
+_cyb_cutensor_slots[4] = &__cutensorHandleReadPlanCacheFromFile; _cyb_cutensor_names[4] = b'cutensorHandleReadPlanCacheFromFile'
+_cyb_cutensor_slots[5] = &__cutensorWriteKernelCacheToFile; _cyb_cutensor_names[5] = b'cutensorWriteKernelCacheToFile'
+_cyb_cutensor_slots[6] = &__cutensorReadKernelCacheFromFile; _cyb_cutensor_names[6] = b'cutensorReadKernelCacheFromFile'
+_cyb_cutensor_slots[7] = &__cutensorCreateTensorDescriptor; _cyb_cutensor_names[7] = b'cutensorCreateTensorDescriptor'
+_cyb_cutensor_slots[8] = &__cutensorDestroyTensorDescriptor; _cyb_cutensor_names[8] = b'cutensorDestroyTensorDescriptor'
+_cyb_cutensor_slots[9] = &__cutensorCreateElementwiseTrinary; _cyb_cutensor_names[9] = b'cutensorCreateElementwiseTrinary'
+_cyb_cutensor_slots[10] = &__cutensorElementwiseTrinaryExecute; _cyb_cutensor_names[10] = b'cutensorElementwiseTrinaryExecute'
+_cyb_cutensor_slots[11] = &__cutensorCreateElementwiseBinary; _cyb_cutensor_names[11] = b'cutensorCreateElementwiseBinary'
+_cyb_cutensor_slots[12] = &__cutensorElementwiseBinaryExecute; _cyb_cutensor_names[12] = b'cutensorElementwiseBinaryExecute'
+_cyb_cutensor_slots[13] = &__cutensorCreatePermutation; _cyb_cutensor_names[13] = b'cutensorCreatePermutation'
+_cyb_cutensor_slots[14] = &__cutensorPermute; _cyb_cutensor_names[14] = b'cutensorPermute'
+_cyb_cutensor_slots[15] = &__cutensorCreateContraction; _cyb_cutensor_names[15] = b'cutensorCreateContraction'
+_cyb_cutensor_slots[16] = &__cutensorDestroyOperationDescriptor; _cyb_cutensor_names[16] = b'cutensorDestroyOperationDescriptor'
+_cyb_cutensor_slots[17] = &__cutensorOperationDescriptorSetAttribute; _cyb_cutensor_names[17] = b'cutensorOperationDescriptorSetAttribute'
+_cyb_cutensor_slots[18] = &__cutensorOperationDescriptorGetAttribute; _cyb_cutensor_names[18] = b'cutensorOperationDescriptorGetAttribute'
+_cyb_cutensor_slots[19] = &__cutensorCreatePlanPreference; _cyb_cutensor_names[19] = b'cutensorCreatePlanPreference'
+_cyb_cutensor_slots[20] = &__cutensorDestroyPlanPreference; _cyb_cutensor_names[20] = b'cutensorDestroyPlanPreference'
+_cyb_cutensor_slots[21] = &__cutensorPlanPreferenceGetAttribute; _cyb_cutensor_names[21] = b'cutensorPlanPreferenceGetAttribute'
+_cyb_cutensor_slots[22] = &__cutensorPlanPreferenceSetAttribute; _cyb_cutensor_names[22] = b'cutensorPlanPreferenceSetAttribute'
+_cyb_cutensor_slots[23] = &__cutensorPlanGetAttribute; _cyb_cutensor_names[23] = b'cutensorPlanGetAttribute'
+_cyb_cutensor_slots[24] = &__cutensorEstimateWorkspaceSize; _cyb_cutensor_names[24] = b'cutensorEstimateWorkspaceSize'
+_cyb_cutensor_slots[25] = &__cutensorCreatePlan; _cyb_cutensor_names[25] = b'cutensorCreatePlan'
+_cyb_cutensor_slots[26] = &__cutensorDestroyPlan; _cyb_cutensor_names[26] = b'cutensorDestroyPlan'
+_cyb_cutensor_slots[27] = &__cutensorContract; _cyb_cutensor_names[27] = b'cutensorContract'
+_cyb_cutensor_slots[28] = &__cutensorCreateReduction; _cyb_cutensor_names[28] = b'cutensorCreateReduction'
+_cyb_cutensor_slots[29] = &__cutensorReduce; _cyb_cutensor_names[29] = b'cutensorReduce'
+_cyb_cutensor_slots[30] = &__cutensorCreateContractionTrinary; _cyb_cutensor_names[30] = b'cutensorCreateContractionTrinary'
+_cyb_cutensor_slots[31] = &__cutensorContractTrinary; _cyb_cutensor_names[31] = b'cutensorContractTrinary'
+_cyb_cutensor_slots[32] = &__cutensorCreateBlockSparseTensorDescriptor; _cyb_cutensor_names[32] = b'cutensorCreateBlockSparseTensorDescriptor'
+_cyb_cutensor_slots[33] = &__cutensorDestroyBlockSparseTensorDescriptor; _cyb_cutensor_names[33] = b'cutensorDestroyBlockSparseTensorDescriptor'
+_cyb_cutensor_slots[34] = &__cutensorCreateBlockSparseContraction; _cyb_cutensor_names[34] = b'cutensorCreateBlockSparseContraction'
+_cyb_cutensor_slots[35] = &__cutensorBlockSparseContract; _cyb_cutensor_names[35] = b'cutensorBlockSparseContract'
+_cyb_cutensor_slots[36] = &__cutensorGetErrorString; _cyb_cutensor_names[36] = b'cutensorGetErrorString'
+_cyb_cutensor_slots[37] = &__cutensorGetVersion; _cyb_cutensor_names[37] = b'cutensorGetVersion'
+_cyb_cutensor_slots[38] = &__cutensorGetCudartVersion; _cyb_cutensor_names[38] = b'cutensorGetCudartVersion'
+_cyb_cutensor_slots[39] = &__cutensorLoggerSetCallback; _cyb_cutensor_names[39] = b'cutensorLoggerSetCallback'
+_cyb_cutensor_slots[40] = &__cutensorLoggerSetFile; _cyb_cutensor_names[40] = b'cutensorLoggerSetFile'
+_cyb_cutensor_slots[41] = &__cutensorLoggerOpenFile; _cyb_cutensor_names[41] = b'cutensorLoggerOpenFile'
+_cyb_cutensor_slots[42] = &__cutensorLoggerSetLevel; _cyb_cutensor_names[42] = b'cutensorLoggerSetLevel'
+_cyb_cutensor_slots[43] = &__cutensorLoggerSetMask; _cyb_cutensor_names[43] = b'cutensorLoggerSetMask'
+_cyb_cutensor_slots[44] = &__cutensorLoggerForceDisable; _cyb_cutensor_names[44] = b'cutensorLoggerForceDisable'
 
-cdef void* load_library() except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cutensor")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cutensor() except -1 nogil:
-    global __py_cutensor_init
-    if __py_cutensor_init:
-        return 0
-
+cdef int _init_cutensor() except -1 nogil:
+    global _cyb___py_cutensor_init
     cdef void* handle = NULL
+    cdef Py_ssize_t i
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cutensor_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cutensor_init:
-            return 0
+        for i in range(_cyb_cutensor_n_functions):
+            _cyb_cutensor_slots[i][0] = _cyb_dlsym(_cyb_RTLD_DEFAULT, _cyb_cutensor_names[i])
+            if _cyb_cutensor_slots[i][0] == NULL:
+                if handle == NULL:
+                    handle = load_library()
+                _cyb_cutensor_slots[i][0] = _cyb_dlsym(handle, _cyb_cutensor_names[i])
 
-        # Load function
-        global __cutensorCreate
-        __cutensorCreate = dlsym(RTLD_DEFAULT, 'cutensorCreate')
-        if __cutensorCreate == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreate = dlsym(handle, 'cutensorCreate')
-
-        global __cutensorDestroy
-        __cutensorDestroy = dlsym(RTLD_DEFAULT, 'cutensorDestroy')
-        if __cutensorDestroy == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorDestroy = dlsym(handle, 'cutensorDestroy')
-
-        global __cutensorHandleResizePlanCache
-        __cutensorHandleResizePlanCache = dlsym(RTLD_DEFAULT, 'cutensorHandleResizePlanCache')
-        if __cutensorHandleResizePlanCache == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorHandleResizePlanCache = dlsym(handle, 'cutensorHandleResizePlanCache')
-
-        global __cutensorHandleWritePlanCacheToFile
-        __cutensorHandleWritePlanCacheToFile = dlsym(RTLD_DEFAULT, 'cutensorHandleWritePlanCacheToFile')
-        if __cutensorHandleWritePlanCacheToFile == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorHandleWritePlanCacheToFile = dlsym(handle, 'cutensorHandleWritePlanCacheToFile')
-
-        global __cutensorHandleReadPlanCacheFromFile
-        __cutensorHandleReadPlanCacheFromFile = dlsym(RTLD_DEFAULT, 'cutensorHandleReadPlanCacheFromFile')
-        if __cutensorHandleReadPlanCacheFromFile == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorHandleReadPlanCacheFromFile = dlsym(handle, 'cutensorHandleReadPlanCacheFromFile')
-
-        global __cutensorWriteKernelCacheToFile
-        __cutensorWriteKernelCacheToFile = dlsym(RTLD_DEFAULT, 'cutensorWriteKernelCacheToFile')
-        if __cutensorWriteKernelCacheToFile == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorWriteKernelCacheToFile = dlsym(handle, 'cutensorWriteKernelCacheToFile')
-
-        global __cutensorReadKernelCacheFromFile
-        __cutensorReadKernelCacheFromFile = dlsym(RTLD_DEFAULT, 'cutensorReadKernelCacheFromFile')
-        if __cutensorReadKernelCacheFromFile == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorReadKernelCacheFromFile = dlsym(handle, 'cutensorReadKernelCacheFromFile')
-
-        global __cutensorCreateTensorDescriptor
-        __cutensorCreateTensorDescriptor = dlsym(RTLD_DEFAULT, 'cutensorCreateTensorDescriptor')
-        if __cutensorCreateTensorDescriptor == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateTensorDescriptor = dlsym(handle, 'cutensorCreateTensorDescriptor')
-
-        global __cutensorDestroyTensorDescriptor
-        __cutensorDestroyTensorDescriptor = dlsym(RTLD_DEFAULT, 'cutensorDestroyTensorDescriptor')
-        if __cutensorDestroyTensorDescriptor == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorDestroyTensorDescriptor = dlsym(handle, 'cutensorDestroyTensorDescriptor')
-
-        global __cutensorCreateElementwiseTrinary
-        __cutensorCreateElementwiseTrinary = dlsym(RTLD_DEFAULT, 'cutensorCreateElementwiseTrinary')
-        if __cutensorCreateElementwiseTrinary == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateElementwiseTrinary = dlsym(handle, 'cutensorCreateElementwiseTrinary')
-
-        global __cutensorElementwiseTrinaryExecute
-        __cutensorElementwiseTrinaryExecute = dlsym(RTLD_DEFAULT, 'cutensorElementwiseTrinaryExecute')
-        if __cutensorElementwiseTrinaryExecute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorElementwiseTrinaryExecute = dlsym(handle, 'cutensorElementwiseTrinaryExecute')
-
-        global __cutensorCreateElementwiseBinary
-        __cutensorCreateElementwiseBinary = dlsym(RTLD_DEFAULT, 'cutensorCreateElementwiseBinary')
-        if __cutensorCreateElementwiseBinary == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateElementwiseBinary = dlsym(handle, 'cutensorCreateElementwiseBinary')
-
-        global __cutensorElementwiseBinaryExecute
-        __cutensorElementwiseBinaryExecute = dlsym(RTLD_DEFAULT, 'cutensorElementwiseBinaryExecute')
-        if __cutensorElementwiseBinaryExecute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorElementwiseBinaryExecute = dlsym(handle, 'cutensorElementwiseBinaryExecute')
-
-        global __cutensorCreatePermutation
-        __cutensorCreatePermutation = dlsym(RTLD_DEFAULT, 'cutensorCreatePermutation')
-        if __cutensorCreatePermutation == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreatePermutation = dlsym(handle, 'cutensorCreatePermutation')
-
-        global __cutensorPermute
-        __cutensorPermute = dlsym(RTLD_DEFAULT, 'cutensorPermute')
-        if __cutensorPermute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorPermute = dlsym(handle, 'cutensorPermute')
-
-        global __cutensorCreateContraction
-        __cutensorCreateContraction = dlsym(RTLD_DEFAULT, 'cutensorCreateContraction')
-        if __cutensorCreateContraction == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateContraction = dlsym(handle, 'cutensorCreateContraction')
-
-        global __cutensorDestroyOperationDescriptor
-        __cutensorDestroyOperationDescriptor = dlsym(RTLD_DEFAULT, 'cutensorDestroyOperationDescriptor')
-        if __cutensorDestroyOperationDescriptor == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorDestroyOperationDescriptor = dlsym(handle, 'cutensorDestroyOperationDescriptor')
-
-        global __cutensorOperationDescriptorSetAttribute
-        __cutensorOperationDescriptorSetAttribute = dlsym(RTLD_DEFAULT, 'cutensorOperationDescriptorSetAttribute')
-        if __cutensorOperationDescriptorSetAttribute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorOperationDescriptorSetAttribute = dlsym(handle, 'cutensorOperationDescriptorSetAttribute')
-
-        global __cutensorOperationDescriptorGetAttribute
-        __cutensorOperationDescriptorGetAttribute = dlsym(RTLD_DEFAULT, 'cutensorOperationDescriptorGetAttribute')
-        if __cutensorOperationDescriptorGetAttribute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorOperationDescriptorGetAttribute = dlsym(handle, 'cutensorOperationDescriptorGetAttribute')
-
-        global __cutensorCreatePlanPreference
-        __cutensorCreatePlanPreference = dlsym(RTLD_DEFAULT, 'cutensorCreatePlanPreference')
-        if __cutensorCreatePlanPreference == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreatePlanPreference = dlsym(handle, 'cutensorCreatePlanPreference')
-
-        global __cutensorDestroyPlanPreference
-        __cutensorDestroyPlanPreference = dlsym(RTLD_DEFAULT, 'cutensorDestroyPlanPreference')
-        if __cutensorDestroyPlanPreference == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorDestroyPlanPreference = dlsym(handle, 'cutensorDestroyPlanPreference')
-
-        global __cutensorPlanPreferenceGetAttribute
-        __cutensorPlanPreferenceGetAttribute = dlsym(RTLD_DEFAULT, 'cutensorPlanPreferenceGetAttribute')
-        if __cutensorPlanPreferenceGetAttribute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorPlanPreferenceGetAttribute = dlsym(handle, 'cutensorPlanPreferenceGetAttribute')
-
-        global __cutensorPlanPreferenceSetAttribute
-        __cutensorPlanPreferenceSetAttribute = dlsym(RTLD_DEFAULT, 'cutensorPlanPreferenceSetAttribute')
-        if __cutensorPlanPreferenceSetAttribute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorPlanPreferenceSetAttribute = dlsym(handle, 'cutensorPlanPreferenceSetAttribute')
-
-        global __cutensorPlanGetAttribute
-        __cutensorPlanGetAttribute = dlsym(RTLD_DEFAULT, 'cutensorPlanGetAttribute')
-        if __cutensorPlanGetAttribute == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorPlanGetAttribute = dlsym(handle, 'cutensorPlanGetAttribute')
-
-        global __cutensorEstimateWorkspaceSize
-        __cutensorEstimateWorkspaceSize = dlsym(RTLD_DEFAULT, 'cutensorEstimateWorkspaceSize')
-        if __cutensorEstimateWorkspaceSize == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorEstimateWorkspaceSize = dlsym(handle, 'cutensorEstimateWorkspaceSize')
-
-        global __cutensorCreatePlan
-        __cutensorCreatePlan = dlsym(RTLD_DEFAULT, 'cutensorCreatePlan')
-        if __cutensorCreatePlan == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreatePlan = dlsym(handle, 'cutensorCreatePlan')
-
-        global __cutensorDestroyPlan
-        __cutensorDestroyPlan = dlsym(RTLD_DEFAULT, 'cutensorDestroyPlan')
-        if __cutensorDestroyPlan == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorDestroyPlan = dlsym(handle, 'cutensorDestroyPlan')
-
-        global __cutensorContract
-        __cutensorContract = dlsym(RTLD_DEFAULT, 'cutensorContract')
-        if __cutensorContract == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorContract = dlsym(handle, 'cutensorContract')
-
-        global __cutensorCreateReduction
-        __cutensorCreateReduction = dlsym(RTLD_DEFAULT, 'cutensorCreateReduction')
-        if __cutensorCreateReduction == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateReduction = dlsym(handle, 'cutensorCreateReduction')
-
-        global __cutensorReduce
-        __cutensorReduce = dlsym(RTLD_DEFAULT, 'cutensorReduce')
-        if __cutensorReduce == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorReduce = dlsym(handle, 'cutensorReduce')
-
-        global __cutensorCreateContractionTrinary
-        __cutensorCreateContractionTrinary = dlsym(RTLD_DEFAULT, 'cutensorCreateContractionTrinary')
-        if __cutensorCreateContractionTrinary == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateContractionTrinary = dlsym(handle, 'cutensorCreateContractionTrinary')
-
-        global __cutensorContractTrinary
-        __cutensorContractTrinary = dlsym(RTLD_DEFAULT, 'cutensorContractTrinary')
-        if __cutensorContractTrinary == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorContractTrinary = dlsym(handle, 'cutensorContractTrinary')
-
-        global __cutensorCreateBlockSparseTensorDescriptor
-        __cutensorCreateBlockSparseTensorDescriptor = dlsym(RTLD_DEFAULT, 'cutensorCreateBlockSparseTensorDescriptor')
-        if __cutensorCreateBlockSparseTensorDescriptor == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateBlockSparseTensorDescriptor = dlsym(handle, 'cutensorCreateBlockSparseTensorDescriptor')
-
-        global __cutensorDestroyBlockSparseTensorDescriptor
-        __cutensorDestroyBlockSparseTensorDescriptor = dlsym(RTLD_DEFAULT, 'cutensorDestroyBlockSparseTensorDescriptor')
-        if __cutensorDestroyBlockSparseTensorDescriptor == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorDestroyBlockSparseTensorDescriptor = dlsym(handle, 'cutensorDestroyBlockSparseTensorDescriptor')
-
-        global __cutensorCreateBlockSparseContraction
-        __cutensorCreateBlockSparseContraction = dlsym(RTLD_DEFAULT, 'cutensorCreateBlockSparseContraction')
-        if __cutensorCreateBlockSparseContraction == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorCreateBlockSparseContraction = dlsym(handle, 'cutensorCreateBlockSparseContraction')
-
-        global __cutensorBlockSparseContract
-        __cutensorBlockSparseContract = dlsym(RTLD_DEFAULT, 'cutensorBlockSparseContract')
-        if __cutensorBlockSparseContract == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorBlockSparseContract = dlsym(handle, 'cutensorBlockSparseContract')
-
-        global __cutensorGetErrorString
-        __cutensorGetErrorString = dlsym(RTLD_DEFAULT, 'cutensorGetErrorString')
-        if __cutensorGetErrorString == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorGetErrorString = dlsym(handle, 'cutensorGetErrorString')
-
-        global __cutensorGetVersion
-        __cutensorGetVersion = dlsym(RTLD_DEFAULT, 'cutensorGetVersion')
-        if __cutensorGetVersion == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorGetVersion = dlsym(handle, 'cutensorGetVersion')
-
-        global __cutensorGetCudartVersion
-        __cutensorGetCudartVersion = dlsym(RTLD_DEFAULT, 'cutensorGetCudartVersion')
-        if __cutensorGetCudartVersion == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorGetCudartVersion = dlsym(handle, 'cutensorGetCudartVersion')
-
-        global __cutensorLoggerSetCallback
-        __cutensorLoggerSetCallback = dlsym(RTLD_DEFAULT, 'cutensorLoggerSetCallback')
-        if __cutensorLoggerSetCallback == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorLoggerSetCallback = dlsym(handle, 'cutensorLoggerSetCallback')
-
-        global __cutensorLoggerSetFile
-        __cutensorLoggerSetFile = dlsym(RTLD_DEFAULT, 'cutensorLoggerSetFile')
-        if __cutensorLoggerSetFile == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorLoggerSetFile = dlsym(handle, 'cutensorLoggerSetFile')
-
-        global __cutensorLoggerOpenFile
-        __cutensorLoggerOpenFile = dlsym(RTLD_DEFAULT, 'cutensorLoggerOpenFile')
-        if __cutensorLoggerOpenFile == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorLoggerOpenFile = dlsym(handle, 'cutensorLoggerOpenFile')
-
-        global __cutensorLoggerSetLevel
-        __cutensorLoggerSetLevel = dlsym(RTLD_DEFAULT, 'cutensorLoggerSetLevel')
-        if __cutensorLoggerSetLevel == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorLoggerSetLevel = dlsym(handle, 'cutensorLoggerSetLevel')
-
-        global __cutensorLoggerSetMask
-        __cutensorLoggerSetMask = dlsym(RTLD_DEFAULT, 'cutensorLoggerSetMask')
-        if __cutensorLoggerSetMask == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorLoggerSetMask = dlsym(handle, 'cutensorLoggerSetMask')
-
-        global __cutensorLoggerForceDisable
-        __cutensorLoggerForceDisable = dlsym(RTLD_DEFAULT, 'cutensorLoggerForceDisable')
-        if __cutensorLoggerForceDisable == NULL:
-            if handle == NULL:
-                handle = load_library()
-            __cutensorLoggerForceDisable = dlsym(handle, 'cutensorLoggerForceDisable')
-        __py_cutensor_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cutensor_init, 1)
         return 0
 
+cdef inline int _check_or_init_cutensor() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cutensor_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cutensor()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cutensor()
     cdef dict data = {}
-
-    global __cutensorCreate
-    data["__cutensorCreate"] = <intptr_t>__cutensorCreate
-
-    global __cutensorDestroy
-    data["__cutensorDestroy"] = <intptr_t>__cutensorDestroy
-
-    global __cutensorHandleResizePlanCache
-    data["__cutensorHandleResizePlanCache"] = <intptr_t>__cutensorHandleResizePlanCache
-
-    global __cutensorHandleWritePlanCacheToFile
-    data["__cutensorHandleWritePlanCacheToFile"] = <intptr_t>__cutensorHandleWritePlanCacheToFile
-
-    global __cutensorHandleReadPlanCacheFromFile
-    data["__cutensorHandleReadPlanCacheFromFile"] = <intptr_t>__cutensorHandleReadPlanCacheFromFile
-
-    global __cutensorWriteKernelCacheToFile
-    data["__cutensorWriteKernelCacheToFile"] = <intptr_t>__cutensorWriteKernelCacheToFile
-
-    global __cutensorReadKernelCacheFromFile
-    data["__cutensorReadKernelCacheFromFile"] = <intptr_t>__cutensorReadKernelCacheFromFile
-
-    global __cutensorCreateTensorDescriptor
-    data["__cutensorCreateTensorDescriptor"] = <intptr_t>__cutensorCreateTensorDescriptor
-
-    global __cutensorDestroyTensorDescriptor
-    data["__cutensorDestroyTensorDescriptor"] = <intptr_t>__cutensorDestroyTensorDescriptor
-
-    global __cutensorCreateElementwiseTrinary
-    data["__cutensorCreateElementwiseTrinary"] = <intptr_t>__cutensorCreateElementwiseTrinary
-
-    global __cutensorElementwiseTrinaryExecute
-    data["__cutensorElementwiseTrinaryExecute"] = <intptr_t>__cutensorElementwiseTrinaryExecute
-
-    global __cutensorCreateElementwiseBinary
-    data["__cutensorCreateElementwiseBinary"] = <intptr_t>__cutensorCreateElementwiseBinary
-
-    global __cutensorElementwiseBinaryExecute
-    data["__cutensorElementwiseBinaryExecute"] = <intptr_t>__cutensorElementwiseBinaryExecute
-
-    global __cutensorCreatePermutation
-    data["__cutensorCreatePermutation"] = <intptr_t>__cutensorCreatePermutation
-
-    global __cutensorPermute
-    data["__cutensorPermute"] = <intptr_t>__cutensorPermute
-
-    global __cutensorCreateContraction
-    data["__cutensorCreateContraction"] = <intptr_t>__cutensorCreateContraction
-
-    global __cutensorDestroyOperationDescriptor
-    data["__cutensorDestroyOperationDescriptor"] = <intptr_t>__cutensorDestroyOperationDescriptor
-
-    global __cutensorOperationDescriptorSetAttribute
-    data["__cutensorOperationDescriptorSetAttribute"] = <intptr_t>__cutensorOperationDescriptorSetAttribute
-
-    global __cutensorOperationDescriptorGetAttribute
-    data["__cutensorOperationDescriptorGetAttribute"] = <intptr_t>__cutensorOperationDescriptorGetAttribute
-
-    global __cutensorCreatePlanPreference
-    data["__cutensorCreatePlanPreference"] = <intptr_t>__cutensorCreatePlanPreference
-
-    global __cutensorDestroyPlanPreference
-    data["__cutensorDestroyPlanPreference"] = <intptr_t>__cutensorDestroyPlanPreference
-
-    global __cutensorPlanPreferenceGetAttribute
-    data["__cutensorPlanPreferenceGetAttribute"] = <intptr_t>__cutensorPlanPreferenceGetAttribute
-
-    global __cutensorPlanPreferenceSetAttribute
-    data["__cutensorPlanPreferenceSetAttribute"] = <intptr_t>__cutensorPlanPreferenceSetAttribute
-
-    global __cutensorPlanGetAttribute
-    data["__cutensorPlanGetAttribute"] = <intptr_t>__cutensorPlanGetAttribute
-
-    global __cutensorEstimateWorkspaceSize
-    data["__cutensorEstimateWorkspaceSize"] = <intptr_t>__cutensorEstimateWorkspaceSize
-
-    global __cutensorCreatePlan
-    data["__cutensorCreatePlan"] = <intptr_t>__cutensorCreatePlan
-
-    global __cutensorDestroyPlan
-    data["__cutensorDestroyPlan"] = <intptr_t>__cutensorDestroyPlan
-
-    global __cutensorContract
-    data["__cutensorContract"] = <intptr_t>__cutensorContract
-
-    global __cutensorCreateReduction
-    data["__cutensorCreateReduction"] = <intptr_t>__cutensorCreateReduction
-
-    global __cutensorReduce
-    data["__cutensorReduce"] = <intptr_t>__cutensorReduce
-
-    global __cutensorCreateContractionTrinary
-    data["__cutensorCreateContractionTrinary"] = <intptr_t>__cutensorCreateContractionTrinary
-
-    global __cutensorContractTrinary
-    data["__cutensorContractTrinary"] = <intptr_t>__cutensorContractTrinary
-
-    global __cutensorCreateBlockSparseTensorDescriptor
-    data["__cutensorCreateBlockSparseTensorDescriptor"] = <intptr_t>__cutensorCreateBlockSparseTensorDescriptor
-
-    global __cutensorDestroyBlockSparseTensorDescriptor
-    data["__cutensorDestroyBlockSparseTensorDescriptor"] = <intptr_t>__cutensorDestroyBlockSparseTensorDescriptor
-
-    global __cutensorCreateBlockSparseContraction
-    data["__cutensorCreateBlockSparseContraction"] = <intptr_t>__cutensorCreateBlockSparseContraction
-
-    global __cutensorBlockSparseContract
-    data["__cutensorBlockSparseContract"] = <intptr_t>__cutensorBlockSparseContract
-
-    global __cutensorGetErrorString
-    data["__cutensorGetErrorString"] = <intptr_t>__cutensorGetErrorString
-
-    global __cutensorGetVersion
-    data["__cutensorGetVersion"] = <intptr_t>__cutensorGetVersion
-
-    global __cutensorGetCudartVersion
-    data["__cutensorGetCudartVersion"] = <intptr_t>__cutensorGetCudartVersion
-
-    global __cutensorLoggerSetCallback
-    data["__cutensorLoggerSetCallback"] = <intptr_t>__cutensorLoggerSetCallback
-
-    global __cutensorLoggerSetFile
-    data["__cutensorLoggerSetFile"] = <intptr_t>__cutensorLoggerSetFile
-
-    global __cutensorLoggerOpenFile
-    data["__cutensorLoggerOpenFile"] = <intptr_t>__cutensorLoggerOpenFile
-
-    global __cutensorLoggerSetLevel
-    data["__cutensorLoggerSetLevel"] = <intptr_t>__cutensorLoggerSetLevel
-
-    global __cutensorLoggerSetMask
-    data["__cutensorLoggerSetMask"] = <intptr_t>__cutensorLoggerSetMask
-
-    global __cutensorLoggerForceDisable
-    data["__cutensorLoggerForceDisable"] = <intptr_t>__cutensorLoggerForceDisable
-
-    func_ptrs = data
+    cdef Py_ssize_t i
+    for i in range(_cyb_cutensor_n_functions):
+        data['__' + _cyb_cutensor_names[i].decode()] = <intptr_t>_cyb_cutensor_slots[i][0]
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library() except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cutensor")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

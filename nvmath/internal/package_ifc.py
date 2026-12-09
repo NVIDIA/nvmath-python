@@ -166,3 +166,6 @@ class StreamHolder(Generic[S]):
     obj: Stream
     package: str
     ptr: int
+
+    def __str__(self) -> str:
+        return str(self.obj)

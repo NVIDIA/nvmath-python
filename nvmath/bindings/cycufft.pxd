@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 # This layer exposes the C header to Cython as-is.
 from ._internal.common_types cimport cudaDataType, cudaDataType_t, cudaStream_t, libraryPropertyType, libraryPropertyType_t, cuComplex, cuDoubleComplex
 
@@ -90,6 +90,8 @@ ctypedef enum cufftXtCallbackType "cufftXtCallbackType":
 ctypedef enum cufftProperty "cufftProperty":
     NVFFT_PLAN_PROPERTY_INT64_PATIENT_JIT "NVFFT_PLAN_PROPERTY_INT64_PATIENT_JIT" = 0x1
     NVFFT_PLAN_PROPERTY_INT64_MAX_NUM_HOST_THREADS "NVFFT_PLAN_PROPERTY_INT64_MAX_NUM_HOST_THREADS" = 0x2
+    NVFFT_PLAN_PROPERTY_INT64_BLUESTEIN_ONLY "NVFFT_PLAN_PROPERTY_INT64_BLUESTEIN_ONLY" = 0x3
+    NVFFT_PLAN_PROPERTY_INT64_DISABLE_FMA "NVFFT_PLAN_PROPERTY_INT64_DISABLE_FMA" = 0x4
 
 
 # types

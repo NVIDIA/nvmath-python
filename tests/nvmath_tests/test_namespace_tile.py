@@ -56,10 +56,7 @@ def test_tile_is_pep420_namespace_package():
             print("absent")
             raise SystemExit(0)
 
-        try:
-            NamespaceLoader = importlib.machinery.NamespaceLoader  # 3.11+
-        except AttributeError:
-            from importlib._bootstrap_external import _NamespaceLoader as NamespaceLoader
+        NamespaceLoader = importlib.machinery.NamespaceLoader
 
         spec = nvmath.tile.__spec__
         assert isinstance(spec.loader, NamespaceLoader), type(spec.loader)

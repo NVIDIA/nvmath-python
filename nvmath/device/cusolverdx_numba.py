@@ -73,7 +73,7 @@ register_dummy_numba_type(
 def _link_fatbin(typingctx: typing.Context):
     sig = types.void()
 
-    fatbin = get_universal_fatbin()
+    fatbin = get_universal_fatbin(cuda.Fatbin)
 
     def codegen(context, builder, sig, args):
         context.active_code_library.add_linking_file(fatbin)
@@ -247,12 +247,23 @@ def _raise_overload_resolution_error(solver_type: SolverNumbaType, args: list[ty
 
 
 @overload_method(SolverNumbaType, "execute", target="cuda", jit_options={"forceinline": True}, strict=False)
-def _overload_execute(solver_type: SolverNumbaType, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
+def _overload_execute(
+    solver_type: SolverNumbaType,
+    arg0,
+    arg1,
+    arg2=None,
+    arg3=None,
+    arg4=None,
+    arg5=None,
+    arg6=None,
+    arg7=None,
+    arg8=None,
+):
     """Numba overload for Solver.execute(), resolves signature and compiles function."""
     assert isinstance(solver_type, SolverNumbaType)
 
     # Find matching signature for the provided arguments
-    args = [arg0, arg1, arg2, arg3, arg4, arg5]
+    args = [arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8]
     overload = _find_overload(args, solver_type)
 
     if overload is None:
@@ -276,10 +287,13 @@ def _overload_execute(solver_type: SolverNumbaType, arg0, arg1, arg2=None, arg3=
     intrinsic3 = prepare_arg_intrinsic(arg3)
     intrinsic4 = prepare_arg_intrinsic(arg4)
     intrinsic5 = prepare_arg_intrinsic(arg5)
+    intrinsic6 = prepare_arg_intrinsic(arg6)
+    intrinsic7 = prepare_arg_intrinsic(arg7)
+    intrinsic8 = prepare_arg_intrinsic(arg8)
 
     num_args = len(overload.args)
 
-    def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
+    def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None, arg6=None, arg7=None, arg8=None):
         _link_fatbin()
         converted_args = (
             intrinsic0(arg0),
@@ -288,6 +302,9 @@ def _overload_execute(solver_type: SolverNumbaType, arg0, arg1, arg2=None, arg3=
             intrinsic3(arg3),
             intrinsic4(arg4),
             intrinsic5(arg5),
+            intrinsic6(arg6),
+            intrinsic7(arg7),
+            intrinsic8(arg8),
         )
         device_func(*converted_args[:num_args])
 
@@ -364,7 +381,7 @@ def _c_size_impl(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb=None, ld
 
 
 def _bx_size_impl(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb=None, ldc=None):
-    return solver.bx_strides(ldb=ldb)[0] * solver.batches_per_block
+    return solver.bx_strides(ldb=ldb)[0] * solver.b_shape[0]
 
 
 # ==========================

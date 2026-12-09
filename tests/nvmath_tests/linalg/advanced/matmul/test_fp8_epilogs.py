@@ -16,7 +16,7 @@ from nvmath.internal.typemaps import NAME_TO_DATA_TYPE
 from nvmath.linalg.advanced import Matmul
 from nvmath.linalg.advanced import MatmulEpilog as Epilog
 
-from ...utils import allow_cublas_unsupported, matmul_with_random_autotune, sample_matrix
+from ...utils import allow_cublas_unsupported, matmul_with_random_autotune, sample_matrix, skip_if_fp8_gelu_aux_unsupported
 from .fp8_utils import assert_fp8_equal, choose_scales, fp8_matmul_reference, generate_inputs, simple_scales
 from .test_fp8 import SUPPORTED_TYPE_COMBINATIONS, expected_result_type
 
@@ -104,6 +104,9 @@ def test_epilogs(
 
     result_type = expected_result_type(atype, btype, ctype, dtype)
     inferred_ctype = ctype or ("float16" if "float8" in result_type else result_type)
+
+    if epilog_name.startswith("GELU_AUX") and "float8" in result_type:
+        skip_if_fp8_gelu_aux_unsupported()
 
     # Handle gaps in cuBLAS support
     allow_not_supported = False
@@ -279,6 +282,7 @@ def test_epilog_aux_scale_reset(
     """
     Test if reset_operands can reset epilog aux scales.
     """
+    skip_if_fp8_gelu_aux_unsupported()
     epilog = getattr(Epilog, epilog_name)
 
     a, b, c, alpha, beta = generate_inputs(m, n, k, atype, btype, ctype, use_cuda=use_cuda)
@@ -327,3 +331,26 @@ def test_epilog_aux_scale_reset(
     )
     assert_fp8_equal(result2, reference2)
     assert_fp8_equal(aux2["gelu_aux"], reference_aux2["gelu_aux"])
+
+
+@pytest.mark.parametrize("epilog", (Epilog.GELU_AUX, Epilog.GELU_AUX_BIAS), ids=("aux", "aux_bias"))
+@pytest.mark.parametrize("reset_kind", ("checked", "unchecked"))
+def test_epilog_aux_scale_reset_after_release(epilog, reset_kind):
+    skip_if_fp8_gelu_aux_unsupported()
+    a = torch.ones((16, 16), device="cuda").to(torch.float8_e4m3fn)
+    b = a.T
+    scales = {"a": 1.0, "b": 1.0, "d": 1.0}
+    preferences = {"epilog": {"aux_type": NAME_TO_DATA_TYPE["float8_e4m3fn"]}}
+    epilog_inputs = {}
+    if epilog == Epilog.GELU_AUX_BIAS:
+        epilog_inputs["bias"] = torch.zeros(16, dtype=torch.float16, device="cuda")
+    full_epilog_inputs = {**epilog_inputs, "aux_quantization_scale": 1.0}
+
+    with Matmul(a, b, quantization_scales=scales) as mm:
+        mm.plan(epilog=epilog, epilog_inputs=full_epilog_inputs, preferences=preferences)
+        mm.release_operands()
+
+        with pytest.raises(ValueError, match="aux_quantization_scale.*required after release_operands"):
+            mm.reset_operands(a=a, b=b, quantization_scales=scales, epilog_inputs=epilog_inputs)
+        reset = mm.reset_operands if reset_kind == "checked" else mm.reset_operands_unchecked
+        reset(a=a, b=b, quantization_scales=scales, epilog_inputs=full_epilog_inputs)

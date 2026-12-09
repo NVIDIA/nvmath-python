@@ -1,0 +1,9 @@
+---
+features:
+ - |
+   The :class:`nvmath.sparse.Matmul` and :func:`nvmath.sparse.matmul` APIs
+   now use a specialized kernel for a binary compressed DELTA(4) SpMV
+   operation with ``__half`` operands. Such a UST is created by converting a
+   CSR to ``DELTA(4)`` with ``binary=True``. The operands must be on the GPU.
+   The specialized kernel is based on the work of Vladimir Macko and
+   Vladimir Boza. The top-level LICENSE has been modified accordingly.

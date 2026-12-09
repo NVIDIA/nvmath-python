@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    :class:`nvmath.sparse.advanced.DirectSolver` now locates the cuDSS multithreading
+    library automatically, using ``cuda-pathfinder``, if
+    :attr:`nvmath.sparse.advanced.DirectSolverOptions.multithreading_lib` is not
+    specified.

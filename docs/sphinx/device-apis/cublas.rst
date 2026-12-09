@@ -10,20 +10,9 @@ Overview
 
 These APIs offer integration with the NVIDIA cuBLASDx library.
 Detailed documentation of cuBLASDx can be found in the
-:cublasdx_doc:`cuBLASDx documentation <index.html>`.
-
-.. note::
-
-   The matmul device APIs support both the ``numba-cuda`` and the ``numba-cuda-mlir``
-   compilers. Currently, some advanced APIs such as opaque tensors,
-   accumulators, and pipelines are not supported with ``numba-cuda-mlir``.
-   See :ref:`device-api-supported-compilers` for details.
-
-.. note::
-
-   The :class:`~nvmath.device.Matmul` device API in module
-   :mod:`nvmath.device` currently supports cuBLASDx |cublasdx_version|, also available
-   as part of MathDx |mathdx_version|.
+:cublasdx_doc:`cuBLASDx documentation <index.html>`. For compiler support, see
+:ref:`device-api-supported-compilers`. For supported versions, see
+:ref:`device-api-supported-libraries`.
 
 .. _device-api-cublas-traits:
 
@@ -98,6 +87,18 @@ These traits provide information about the function descriptor constructed using
      - N/A
      - ❌
      - Same as above.
+   * - ``side_of``
+     - N/A
+     - ❌
+     - TRSM only. :class:`~nvmath.device.Matmul` supports only ``function='MM'``.
+   * - ``fill_mode_of``
+     - N/A
+     - ❌
+     - TRSM only. :class:`~nvmath.device.Matmul` supports only ``function='MM'``.
+   * - ``diag_of``
+     - N/A
+     - ❌
+     - TRSM only. :class:`~nvmath.device.Matmul` supports only ``function='MM'``.
 
 2. Execution Traits (Block Traits)
 ----------------------------------
@@ -118,7 +119,8 @@ These traits describe execution configuration when using ``Block()`` operators.
    * - ``<a/b/c>_dim``
      - :attr:`~nvmath.device.Matmul.a_dim`, :attr:`~nvmath.device.Matmul.b_dim`, :attr:`~nvmath.device.Matmul.c_dim`
      - ✅
-     - Returns the dimensions as ``(rows, columns)`` tuples.
+     - Returns the dimensions as ``(rows, columns)`` tuples. Deprecated in C++, where
+       ``<a/b/c>_shape`` replaces it.
    * - ``ld<a/b/c>``
      - :attr:`~nvmath.device.Matmul.leading_dimension`
      - ✅
@@ -131,6 +133,12 @@ These traits describe execution configuration when using ``Block()`` operators.
      - :attr:`~nvmath.device.Matmul.a_size`, :attr:`~nvmath.device.Matmul.b_size`, :attr:`~nvmath.device.Matmul.c_size`
      - ✅
      - Number of elements in matrices, inclusive of padding.
+   * - ``<a/b/c>_shape``
+     - N/A
+     - ❌
+     - Not currently implemented or exposed to the user. Use
+       :attr:`~nvmath.device.Matmul.a_dim`, :attr:`~nvmath.device.Matmul.b_dim` and
+       :attr:`~nvmath.device.Matmul.c_dim` for the matrix dimensions.
    * - ``block_dim``
      - :attr:`~nvmath.device.Matmul.block_dim`
      - ✅
@@ -173,9 +181,76 @@ Helper traits regarding hardware support and performance suggestions.
    * - ``suggested_alignment_of``
      - N/A
      - ❌
-     - Not explicitly implemented (although the backend imports
-       ``MAX_ALIGNMENT``, there is no trait method returning the suggested
-       tuple for A, B, C).
+     - Not exposed. :attr:`~nvmath.device.Matmul.alignment` returns the alignment in
+       use.
+   * - ``blocks_per_cluster_of``, ``has_blocks_per_cluster``,
+       ``uses_blocks_per_cluster``
+     - N/A
+     - ❌
+     - Not currently implemented or exposed to the user.
+
+.. _device-api-opaque-tensors:
+
+Opaque Tensors in Third-party Compilers
+=======================================
+
+The device functions compiled with :func:`~nvmath.device.compile_blas_execute`
+(with ``execute_api='tensors'``), :func:`~nvmath.device.compile_blas_copy`,
+:func:`~nvmath.device.compile_blas_clear`, and :func:`~nvmath.device.compile_blas_axpby`
+take their tensors as opaque tensors. This section describes how a third-party compiler
+passes them (see :ref:`device-api-third-party-ltoir`). Kernels written with the
+:ref:`Numba extensions <device-api-numba>` use :class:`~nvmath.device.OpaqueTensor`
+instead and do not need any of this.
+
+Representation
+--------------
+
+An opaque tensor is a non-owning view of the data of a tensor with a given
+:class:`~nvmath.device.Layout`. The layout itself is unspecified: it is fixed at compile
+time by the device function, and the tensor carries only the pointer to the data and the
+runtime parts of the layout. Each opaque tensor is a C struct named after the number of
+runtime strides ``S`` and runtime shape extents ``D`` of its layout:
+
+.. code-block:: c
+
+    struct libmathdx_tensor_<S>s_<D>s {
+      void* ptr;
+      long long strides[S];  // present only if S > 0
+      long long shape[D];    // present only if D > 0
+    };
+
+The layouts returned by :class:`~nvmath.device.Matmul` use two of these structs:
+
+- Tensors in shared memory and register fragments, whose layouts are entirely static:
+
+  .. code-block:: c
+
+      struct libmathdx_tensor_0s_0s {
+        void* ptr;
+      };
+
+- Tensors in global memory (:meth:`~nvmath.device.Matmul.get_layout_gmem_a` and the like),
+  whose leading dimension is a runtime value:
+
+  .. code-block:: c
+
+      struct libmathdx_tensor_1s_0s {
+        void* ptr;
+        long long strides[1];  // the leading dimension, in elements
+      };
+
+Usage rules
+-----------
+
+- ``ptr`` points to the first element of the data, which must stay allocated while the
+  tensor is used. Use :attr:`Layout.cosize <nvmath.device.Layout.cosize>` and
+  :attr:`Layout.alignment <nvmath.device.Layout.alignment>` to size and align the
+  buffer.
+- Opaque tensors are passed by value, not by pointer.
+- The caller must declare the device function exactly as documented by the function that
+  compiles it: with the ``void`` return type and, in its LLVM IR, with the named struct
+  types, such as ``%struct.libmathdx_tensor_0s_0s``. Any other declaration is undefined
+  behavior.
 
 .. _device-api-cublas-reference:
 
@@ -203,8 +278,15 @@ API Reference
 
    DevicePipeline
    TilePipeline
+   cublasdx_numba_cuda_mlir.pipeline_extensions
+   cublasdx_numba.pipeline_extensions
 
    SharedStorageCalc
+
+   compile_blas_execute
+   compile_blas_copy
+   compile_blas_clear
+   compile_blas_axpby
 
 .. autosummary::
    :toctree: generated/

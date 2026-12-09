@@ -1,0 +1,29 @@
+---
+experimental:
+  - |
+    :meth:`nvmath.fft.FFT.create_key_from_metadata` now requires ``package`` as its
+    first argument. When updating an existing call, supply ``"numpy"``, ``"cupy"``, or
+    ``"torch"`` for the array library of the operand.
+
+    The returned key now follows the ``nvmath.fft.FFTKey`` protocol. If your code
+    unpacked the previous three-element tuple, use the whole key as a hashable value
+    for comparisons and cache lookups.
+features:
+  - |
+    :meth:`nvmath.fft.FFT.create_key_from_metadata` now accepts an optional
+    ``strides_in_bytes`` keyword (``bool``, default ``False``). If ``True``,
+    the provided ``strides`` are interpreted as byte strides.
+  - |
+    The overhead of :meth:`nvmath.fft.FFT.create_key` and
+    :meth:`nvmath.fft.FFT.create_key_from_metadata` has been significantly reduced.
+  - |
+    :meth:`nvmath.fft.FFT.reset_operand` and :meth:`nvmath.fft.FFT.reset_operand_unchecked`
+    now accept an optional ``axes`` argument. This lets you reuse a cached plan with
+    different transform axes when the new operand and axes produce the same FFT key.
+fixes:
+  - |
+    Fixed FFT cache-key collisions for requests that differed in operand library or
+    device, execution GPU, blocking behavior, workspace allocator, or result layout.
+    For example, a cache could return an FFT object planned for GPU 0 when asked to
+    transform the same CPU array on GPU 1. Requests could also collide when their
+    callbacks specified the same LTO-IR pointer with different code sizes.

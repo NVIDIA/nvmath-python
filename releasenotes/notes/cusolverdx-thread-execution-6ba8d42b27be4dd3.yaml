@@ -1,0 +1,24 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+  - |
+    The cuSOLVERDx device APIs now accept ``execution='Thread'``, running an
+    independent solve per thread. The block-only ``batches_per_block`` and
+    ``block_dim`` parameters are rejected in this mode, and the
+    ``batches_per_block``, ``block_dim`` and ``block_size`` properties are ``None``.
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

@@ -18,12 +18,21 @@ from nvmath.bindings import cudss
 from nvmath.sparse.advanced import (
     DirectSolverFactorizationConfig,
     DirectSolverFactorizationPreferences,
+    DirectSolverOptions,
     DirectSolverPlanConfig,
     DirectSolverPlanPreferences,
     DirectSolverSolutionConfig,
     DirectSolverSolutionPreferences,
     direct_solver,
 )
+
+
+def test_direct_solver_options_reject_invalid_blocking():
+    with pytest.raises(
+        ValueError,
+        match="The value specified for 'blocking' must be either True or 'auto'.",
+    ):
+        DirectSolverOptions(blocking=False)
 
 
 @pytest.mark.parametrize(

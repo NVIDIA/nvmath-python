@@ -24,7 +24,7 @@ sys.path.append(str(Path(__file__).resolve().parents[4]))
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import complex64_to_fp16x2, fp16x2_to_complex64, random_complex  # type: ignore[misc, import-not-found]
-from common_numba import (  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import (  # type: ignore[misc, import-not-found]
     complex32,
     load_to_shared_1d_complex32,
     store_from_shared_1d_complex32,

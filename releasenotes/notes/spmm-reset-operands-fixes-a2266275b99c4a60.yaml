@@ -1,0 +1,10 @@
+---
+fixes:
+ - |
+   Blocked :meth:`nvmath.sparse.Matmul.reset_operands` from silently accepting
+   operand ``a`` on the GPU with a different number of nonzeros than the
+   original one, for the cuSPARSE dispatch path.
+ - |
+   :meth:`nvmath.sparse.Matmul.reset_operands` can now be called before
+   :meth:`nvmath.sparse.Matmul.plan`. It previously failed with an internal
+   assertion error.

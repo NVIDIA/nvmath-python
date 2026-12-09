@@ -39,10 +39,7 @@ b = torch.ones(batch, 3, n, device=device_id).permute(0, 2, 1)
 # Solve a @ x = b for x.
 x = nvmath.sparse.advanced.direct_solver(a, b)
 
-# Synchronize the default stream, since by default the execution is non-blocking for GPU
-# operands.
-torch.cuda.default_stream().synchronize()
-
+# No synchronization is needed for CPU tensors, since the execution always blocks.
 print(x)
 
 # Check if the result is torch tensor as well.

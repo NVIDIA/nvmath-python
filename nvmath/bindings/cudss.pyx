@@ -2,17 +2,32 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 0.8.0, generator version 0.3.1.dev1725+g07a86fe3d.d20260603. Do not modify it directly.
+# This code was automatically generated with version 1.0.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
+from libcpp.vector cimport vector as _cyb_vector
+from nvmath.bindings._internal.utils cimport (
+    get_resource_ptr as _cyb_get_resource_ptr,
+    nullable_unique_ptr as _cyb_nullable_unique_ptr,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
 
 from libcpp.vector cimport vector
 from libc.string cimport strncpy
 
-from ._internal.utils cimport (get_resource_ptr, get_resource_ptrs, nullable_unique_ptr,
-                               get_buffer_pointer,)
-
-from enum import IntEnum as _IntEnum
+from ._internal.utils cimport (get_resource_ptr, get_resource_ptrs, nullable_unique_ptr)
 
 import numpy as _numpy
 
@@ -30,20 +45,38 @@ from cuda.bindings.driver import cuMemAllocFromPoolAsync, cuMemFreeAsync
 # Enum
 ###############################################################################
 
-class DataType(_IntEnum):
+class SolveMode(_cyb_IntEnum):
     """
-    See `cudssDataType_t`.
+    See `cudssSolveMode_t`.
     """
-    UNSET = CUDSS_DATA_TYPE_UNSET
-    R_32F = CUDSS_R_32F
-    R_64F = CUDSS_R_64F
-    C_32F = CUDSS_C_32F
-    C_64F = CUDSS_C_64F
-    R_64F_64F = CUDSS_R_64F_64F
-    R_32I = CUDSS_R_32I
-    R_64I = CUDSS_R_64I
+    NORMAL = CUDSS_SOLVE_MODE_NORMAL
+    TRANSPOSE = CUDSS_SOLVE_MODE_TRANSPOSE
+    CONJUGATE_TRANSPOSE = CUDSS_SOLVE_MODE_CONJUGATE_TRANSPOSE
 
-class ConfigParam(_IntEnum):
+class MemoryEstimateState(_cyb_IntEnum):
+    """
+    See `cudssMemoryEstimateState_t`.
+    """
+    NONE = CUDSS_MEMORY_ESTIMATE_STATE_NONE
+    FILL_KNOWN = CUDSS_MEMORY_ESTIMATE_STATE_FILL_KNOWN
+    FINAL = CUDSS_MEMORY_ESTIMATE_STATE_FINAL
+
+class DowncastFactorsMode(_cyb_IntEnum):
+    """
+    See `cudssDowncastFactorsMode_t`.
+    """
+    DISABLED = CUDSS_DOWNCAST_FACTORS_MODE_DISABLED
+    KEEP_BLOCK_DIAGONAL = CUDSS_DOWNCAST_FACTORS_MODE_KEEP_BLOCK_DIAGONAL
+    KEEP_STRICT_DIAGONAL = CUDSS_DOWNCAST_FACTORS_MODE_KEEP_STRICT_DIAGONAL
+
+class MemoryOptimizationFlags(_cyb_IntEnum):
+    """
+    See `cudssMemoryOptimizationFlags_t`.
+    """
+    DEFAULT = CUDSS_MEMORY_OPTIMIZATION_DEFAULT
+    SOLVE_ONLY = CUDSS_MEMORY_OPTIMIZATION_SOLVE_ONLY
+
+class ConfigParam(_cyb_IntEnum):
     """
     See `cudssConfigParam_t`.
     """
@@ -73,8 +106,12 @@ class ConfigParam(_IntEnum):
     SCHUR_MODE = CUDSS_CONFIG_SCHUR_MODE
     DETERMINISTIC_MODE = CUDSS_CONFIG_DETERMINISTIC_MODE
     ND_UBFACTOR = CUDSS_CONFIG_ND_UBFACTOR
+    EMULATION_MANTISSA_BIT_COUNT = CUDSS_CONFIG_EMULATION_MANTISSA_BIT_COUNT
+    FORCE_NONSYMMETRIC_MATCHING = CUDSS_CONFIG_FORCE_NONSYMMETRIC_MATCHING
+    DOWNCAST_FACTORS = CUDSS_CONFIG_DOWNCAST_FACTORS
+    MEMORY_OPTIMIZATION_SETTING = CUDSS_CONFIG_MEMORY_OPTIMIZATION_SETTING
 
-class DataParam(_IntEnum):
+class DataParam(_cyb_IntEnum):
     """
     See `cudssDataParam_t`.
     """
@@ -106,7 +143,7 @@ class DataParam(_IntEnum):
     UBATCH_MASK = CUDSS_DATA_UBATCH_MASK
     FLOPS = CUDSS_DATA_FLOPS
 
-class Phase(_IntEnum):
+class Phase(_cyb_IntEnum):
     """
     See `cudssPhase_t`.
     """
@@ -123,7 +160,7 @@ class Phase(_IntEnum):
     SOLVE_REFINEMENT = CUDSS_PHASE_SOLVE_REFINEMENT
     SOLVE = CUDSS_PHASE_SOLVE
 
-class Status(_IntEnum):
+class Status(_cyb_IntEnum):
     """
     See `cudssStatus_t`.
     """
@@ -136,7 +173,7 @@ class Status(_IntEnum):
     INTERNAL_ERROR = CUDSS_STATUS_INTERNAL_ERROR
     IR_FAILED = CUDSS_STATUS_IR_FAILED
 
-class MatrixType(_IntEnum):
+class MatrixType(_cyb_IntEnum):
     """
     See `cudssMatrixType_t`.
     """
@@ -146,7 +183,7 @@ class MatrixType(_IntEnum):
     SPD = CUDSS_MTYPE_SPD
     HPD = CUDSS_MTYPE_HPD
 
-class MatrixViewType(_IntEnum):
+class MatrixViewType(_cyb_IntEnum):
     """
     See `cudssMatrixViewType_t`.
     """
@@ -154,21 +191,21 @@ class MatrixViewType(_IntEnum):
     LOWER = CUDSS_MVIEW_LOWER
     UPPER = CUDSS_MVIEW_UPPER
 
-class IndexBase(_IntEnum):
+class IndexBase(_cyb_IntEnum):
     """
     See `cudssIndexBase_t`.
     """
     ZERO = CUDSS_BASE_ZERO
     ONE = CUDSS_BASE_ONE
 
-class Layout(_IntEnum):
+class Layout(_cyb_IntEnum):
     """
     See `cudssLayout_t`.
     """
     COL_MAJOR = CUDSS_LAYOUT_COL_MAJOR
     ROW_MAJOR = CUDSS_LAYOUT_ROW_MAJOR
 
-class ReorderingAlg(_IntEnum):
+class ReorderingAlg(_cyb_IntEnum):
     """
     See `cudssReorderingAlg_t`.
     """
@@ -179,7 +216,7 @@ class ReorderingAlg(_IntEnum):
     NESTED_DISSECTION = CUDSS_REORDERING_ALG_NESTED_DISSECTION
     NONE = CUDSS_REORDERING_ALG_NONE
 
-class FactorizationAlg(_IntEnum):
+class FactorizationAlg(_cyb_IntEnum):
     """
     See `cudssFactorizationAlg_t`.
     """
@@ -187,7 +224,7 @@ class FactorizationAlg(_IntEnum):
     MULTIBLOCK = CUDSS_FACTORIZATION_ALG_MULTIBLOCK
     GENERAL = CUDSS_FACTORIZATION_ALG_GENERAL
 
-class PivotEpsilonAlg(_IntEnum):
+class PivotEpsilonAlg(_cyb_IntEnum):
     """
     See `cudssPivotEpsilonAlg_t`.
     """
@@ -195,14 +232,14 @@ class PivotEpsilonAlg(_IntEnum):
     SCALED = CUDSS_PIVOT_EPSILON_ALG_SCALED
     STATIC = CUDSS_PIVOT_EPSILON_ALG_STATIC
 
-class SolveAlg(_IntEnum):
+class SolveAlg(_cyb_IntEnum):
     """
     See `cudssSolveAlg_t`.
     """
     DEFAULT = CUDSS_SOLVE_ALG_DEFAULT
     GENERAL = CUDSS_SOLVE_ALG_GENERAL
 
-class MatchingAlg(_IntEnum):
+class MatchingAlg(_cyb_IntEnum):
     """
     See `cudssMatchingAlg_t`.
     """
@@ -214,7 +251,7 @@ class MatchingAlg(_IntEnum):
     MAX_DIAG_PRODUCT = CUDSS_MATCHING_ALG_MAX_DIAG_PRODUCT
     AUTO = CUDSS_MATCHING_ALG_AUTO
 
-class PivotType(_IntEnum):
+class PivotType(_cyb_IntEnum):
     """
     See `cudssPivotType_t`.
     """
@@ -226,7 +263,7 @@ class PivotType(_IntEnum):
     PIVOT_LOCAL_BLOCK = CUDSS_PIVOT_LOCAL_BLOCK
     PIVOT_BUNCH_KAUFMAN = CUDSS_PIVOT_BUNCH_KAUFMAN
 
-class MatrixFormat(_IntEnum):
+class MatrixFormat(_cyb_IntEnum):
     """
     See `cudssMatrixFormat_t`.
     """
@@ -235,7 +272,7 @@ class MatrixFormat(_IntEnum):
     BATCH = CUDSS_MFORMAT_BATCH
     DISTRIBUTED = CUDSS_MFORMAT_DISTRIBUTED
 
-class OpType(_IntEnum):
+class OpType(_cyb_IntEnum):
     """
     See `cudssOpType_t`.
     """
@@ -298,13 +335,17 @@ cdef dict config_param_sizes = {
     CUDSS_CONFIG_SCHUR_MODE: _numpy.int32,
     CUDSS_CONFIG_DETERMINISTIC_MODE: _numpy.int32,
     CUDSS_CONFIG_ND_UBFACTOR: _numpy.int32,
+    CUDSS_CONFIG_EMULATION_MANTISSA_BIT_COUNT: _numpy.int32,
+    CUDSS_CONFIG_FORCE_NONSYMMETRIC_MATCHING: _numpy.int32,
+    CUDSS_CONFIG_DOWNCAST_FACTORS: _numpy.int32,
+    CUDSS_CONFIG_MEMORY_OPTIMIZATION_SETTING: _numpy.int32,
 }
 
 cpdef get_config_param_dtype(int attr):
-    """Get the Python data type of the corresponding ConfigParam attribute.
+    """Get the Python data type of the corresponding :class:`ConfigParam` attribute.
 
     Args:
-        attr (ConfigParam): The attribute to query.
+        attr (:class:`ConfigParam`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -348,10 +389,10 @@ cdef dict data_param_sizes = {
 }
 
 cpdef get_data_param_dtype(int attr):
-    """Get the Python data type of the corresponding DataParam attribute.
+    """Get the Python data type of the corresponding :class:`DataParam` attribute.
 
     Args:
-        attr (DataParam): The attribute to query.
+        attr (:class:`DataParam`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -377,10 +418,10 @@ cpdef data_get(intptr_t handle, intptr_t data, int param, intptr_t value, size_t
     check_status(__status__)
 
 
-cpdef execute(intptr_t handle, int phase, intptr_t solver_config, intptr_t solver_data, intptr_t input_matrix, intptr_t solution, intptr_t rhs):
+cpdef execute(intptr_t handle, int phase, intptr_t config, intptr_t data, intptr_t input_matrix, intptr_t solution, intptr_t rhs):
     """See `cudssExecute`."""
     with nogil:
-        __status__ = cudssExecute(<Handle>handle, phase, <const Config>solver_config, <Data>solver_data, <const Matrix>input_matrix, <Matrix>solution, <const Matrix>rhs)
+        __status__ = cudssExecute(<Handle>handle, phase, <const Config>config, <Data>data, <const Matrix>input_matrix, <Matrix>solution, <const Matrix>rhs)
     check_status(__status__)
 
 
@@ -393,8 +434,8 @@ cpdef set_stream(intptr_t handle, intptr_t stream):
 
 cpdef set_mg_streams(intptr_t handle, streams, int stream_count):
     """See `cudssSetMgStreams`."""
-    cdef nullable_unique_ptr[ vector[intptr_t] ] _streams_
-    get_resource_ptr[intptr_t](_streams_, streams, <intptr_t*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[intptr_t] ] _streams_
+    _cyb_get_resource_ptr[intptr_t](_streams_, streams, <intptr_t*>NULL)
     with nogil:
         __status__ = cudssSetMgStreams(<Handle>handle, <const Stream*>(_streams_.data()), stream_count)
     check_status(__status__)
@@ -422,35 +463,46 @@ cpdef set_threading_layer(intptr_t handle, thr_lib_file_name):
     check_status(__status__)
 
 
+cpdef set_jit_cache_dir(intptr_t handle, cache_dir):
+    """See `cudssSetJitCacheDir`."""
+    if not isinstance(cache_dir, str):
+        raise TypeError("cache_dir must be a Python str")
+    cdef bytes _temp_cache_dir_ = (<str>cache_dir).encode()
+    cdef char* _cache_dir_ = _temp_cache_dir_
+    with nogil:
+        __status__ = cudssSetJitCacheDir(<Handle>handle, <const char*>_cache_dir_)
+    check_status(__status__)
+
+
 cpdef intptr_t config_create() except? 0:
     """See `cudssConfigCreate`."""
-    cdef Config solver_config
+    cdef Config config
     with nogil:
-        __status__ = cudssConfigCreate(&solver_config)
+        __status__ = cudssConfigCreate(&config)
     check_status(__status__)
-    return <intptr_t>solver_config
+    return <intptr_t>config
 
 
-cpdef config_destroy(intptr_t solver_config):
+cpdef config_destroy(intptr_t config):
     """See `cudssConfigDestroy`."""
     with nogil:
-        __status__ = cudssConfigDestroy(<Config>solver_config)
+        __status__ = cudssConfigDestroy(<Config>config)
     check_status(__status__)
 
 
 cpdef intptr_t data_create(intptr_t handle) except? 0:
     """See `cudssDataCreate`."""
-    cdef Data solver_data
+    cdef Data data
     with nogil:
-        __status__ = cudssDataCreate(<const Handle>handle, &solver_data)
+        __status__ = cudssDataCreate(<const Handle>handle, &data)
     check_status(__status__)
-    return <intptr_t>solver_data
+    return <intptr_t>data
 
 
-cpdef data_destroy(intptr_t handle, intptr_t solver_data):
+cpdef data_destroy(intptr_t handle, intptr_t data):
     """See `cudssDataDestroy`."""
     with nogil:
-        __status__ = cudssDataDestroy(<Handle>handle, <Data>solver_data)
+        __status__ = cudssDataDestroy(<Handle>handle, <Data>data)
     check_status(__status__)
 
 
@@ -465,13 +517,13 @@ cpdef intptr_t create() except? 0:
 
 cpdef intptr_t create_mg(int device_count, device_indices) except? 0:
     """See `cudssCreateMg`."""
-    cdef nullable_unique_ptr[ vector[int] ] _device_indices_
-    get_resource_ptr[int](_device_indices_, device_indices, <int*>NULL)
-    cdef Handle handle_pt
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _device_indices_
+    _cyb_get_resource_ptr[int](_device_indices_, device_indices, <int*>NULL)
+    cdef Handle handle
     with nogil:
-        __status__ = cudssCreateMg(&handle_pt, device_count, <const int*>(_device_indices_.data()))
+        __status__ = cudssCreateMg(&handle, device_count, <const int*>(_device_indices_.data()))
     check_status(__status__)
-    return <intptr_t>handle_pt
+    return <intptr_t>handle
 
 
 cpdef destroy(intptr_t handle):
@@ -494,7 +546,7 @@ cpdef intptr_t matrix_create_dn(int64_t nrows, int64_t ncols, int64_t ld, intptr
     """See `cudssMatrixCreateDn`."""
     cdef Matrix matrix
     with nogil:
-        __status__ = cudssMatrixCreateDn(&matrix, nrows, ncols, ld, <const void*>values, <_DataType>value_type, <_Layout>layout)
+        __status__ = cudssMatrixCreateDn(&matrix, nrows, ncols, ld, <const void*>values, <DataType>value_type, <_Layout>layout)
     check_status(__status__)
     return <intptr_t>matrix
 
@@ -503,7 +555,7 @@ cpdef intptr_t matrix_create_csr(int64_t nrows, int64_t ncols, int64_t nnz, intp
     """See `cudssMatrixCreateCsr`."""
     cdef Matrix matrix
     with nogil:
-        __status__ = cudssMatrixCreateCsr(&matrix, nrows, ncols, nnz, <const void*>row_start, <const void*>row_end, <const void*>col_indices, <const void*>values, <_DataType>offset_type, <_DataType>index_type, <_DataType>value_type, <_MatrixType>mtype, <_MatrixViewType>mview, <_IndexBase>index_base)
+        __status__ = cudssMatrixCreateCsr(&matrix, nrows, ncols, nnz, <const void*>row_start, <const void*>row_end, <const void*>col_indices, <const void*>values, <DataType>offset_type, <DataType>index_type, <DataType>value_type, <_MatrixType>mtype, <_MatrixViewType>mview, <_IndexBase>index_base)
     check_status(__status__)
     return <intptr_t>matrix
 
@@ -512,7 +564,7 @@ cpdef intptr_t matrix_create_batch_dn(int64_t batch_count, intptr_t nrows, intpt
     """See `cudssMatrixCreateBatchDn`."""
     cdef Matrix matrix
     with nogil:
-        __status__ = cudssMatrixCreateBatchDn(&matrix, batch_count, <const void*>nrows, <const void*>ncols, <const void*>ld, <const void* const*>values, <_DataType>integer_type, <_DataType>value_type, <_Layout>layout)
+        __status__ = cudssMatrixCreateBatchDn(&matrix, batch_count, <const void*>nrows, <const void*>ncols, <const void*>ld, <const void* const*>values, <DataType>integer_type, <DataType>value_type, <_Layout>layout)
     check_status(__status__)
     return <intptr_t>matrix
 
@@ -521,7 +573,7 @@ cpdef intptr_t matrix_create_batch_csr(int64_t batch_count, intptr_t nrows, intp
     """See `cudssMatrixCreateBatchCsr`."""
     cdef Matrix matrix
     with nogil:
-        __status__ = cudssMatrixCreateBatchCsr(&matrix, batch_count, <const void*>nrows, <const void*>ncols, <const void*>nnz, <const void* const*>row_start, <const void* const*>row_end, <const void* const*>col_indices, <const void* const*>values, <_DataType>offset_type, <_DataType>index_type, <_DataType>value_type, <_MatrixType>mtype, <_MatrixViewType>mview, <_IndexBase>index_base)
+        __status__ = cudssMatrixCreateBatchCsr(&matrix, batch_count, <const void*>nrows, <const void*>ncols, <const void*>nnz, <const void* const*>row_start, <const void* const*>row_end, <const void* const*>col_indices, <const void* const*>values, <DataType>offset_type, <DataType>index_type, <DataType>value_type, <_MatrixType>mtype, <_MatrixViewType>mview, <_IndexBase>index_base)
     check_status(__status__)
     return <intptr_t>matrix
 
@@ -533,17 +585,17 @@ cpdef matrix_destroy(intptr_t matrix):
     check_status(__status__)
 
 
-cpdef matrix_get_dn(intptr_t matrix, intptr_t nrows, intptr_t ncols, intptr_t ld, intptr_t values, intptr_t type, intptr_t layout):
+cpdef matrix_get_dn(intptr_t matrix, intptr_t nrows, intptr_t ncols, intptr_t ld, intptr_t values, intptr_t value_type, intptr_t layout):
     """See `cudssMatrixGetDn`."""
     with nogil:
-        __status__ = cudssMatrixGetDn(<const Matrix>matrix, <int64_t*>nrows, <int64_t*>ncols, <int64_t*>ld, <void**>values, <_DataType*>type, <_Layout*>layout)
+        __status__ = cudssMatrixGetDn(<const Matrix>matrix, <int64_t*>nrows, <int64_t*>ncols, <int64_t*>ld, <void**>values, <DataType*>value_type, <_Layout*>layout)
     check_status(__status__)
 
 
 cpdef matrix_get_csr(intptr_t matrix, intptr_t nrows, intptr_t ncols, intptr_t nnz, intptr_t row_start, intptr_t row_end, intptr_t col_indices, intptr_t values, intptr_t offset_type, intptr_t index_type, intptr_t value_type, intptr_t mtype, intptr_t mview, intptr_t index_base):
     """See `cudssMatrixGetCsr`."""
     with nogil:
-        __status__ = cudssMatrixGetCsr(<const Matrix>matrix, <int64_t*>nrows, <int64_t*>ncols, <int64_t*>nnz, <void**>row_start, <void**>row_end, <void**>col_indices, <void**>values, <_DataType*>offset_type, <_DataType*>index_type, <_DataType*>value_type, <_MatrixType*>mtype, <_MatrixViewType*>mview, <_IndexBase*>index_base)
+        __status__ = cudssMatrixGetCsr(<const Matrix>matrix, <int64_t*>nrows, <int64_t*>ncols, <int64_t*>nnz, <void**>row_start, <void**>row_end, <void**>col_indices, <void**>values, <DataType*>offset_type, <DataType*>index_type, <DataType*>value_type, <_MatrixType*>mtype, <_MatrixViewType*>mview, <_IndexBase*>index_base)
     check_status(__status__)
 
 
@@ -554,24 +606,24 @@ cpdef matrix_set_values(intptr_t matrix, intptr_t values):
     check_status(__status__)
 
 
-cpdef matrix_set_csr_pointers(intptr_t matrix, intptr_t row_offsets, intptr_t row_end, intptr_t col_indices, intptr_t values):
+cpdef matrix_set_csr_pointers(intptr_t matrix, intptr_t row_start, intptr_t row_end, intptr_t col_indices, intptr_t values):
     """See `cudssMatrixSetCsrPointers`."""
     with nogil:
-        __status__ = cudssMatrixSetCsrPointers(<Matrix>matrix, <const void*>row_offsets, <const void*>row_end, <const void*>col_indices, <const void*>values)
+        __status__ = cudssMatrixSetCsrPointers(<Matrix>matrix, <const void*>row_start, <const void*>row_end, <const void*>col_indices, <const void*>values)
     check_status(__status__)
 
 
-cpdef matrix_get_batch_dn(intptr_t matrix, intptr_t batch_count, intptr_t nrows, intptr_t ncols, intptr_t ld, intptr_t values, intptr_t index_type, intptr_t value_type, intptr_t layout):
+cpdef matrix_get_batch_dn(intptr_t matrix, intptr_t batch_count, intptr_t nrows, intptr_t ncols, intptr_t ld, intptr_t values, intptr_t integer_type, intptr_t value_type, intptr_t layout):
     """See `cudssMatrixGetBatchDn`."""
     with nogil:
-        __status__ = cudssMatrixGetBatchDn(<const Matrix>matrix, <int64_t*>batch_count, <void**>nrows, <void**>ncols, <void**>ld, <void***>values, <_DataType*>index_type, <_DataType*>value_type, <_Layout*>layout)
+        __status__ = cudssMatrixGetBatchDn(<const Matrix>matrix, <int64_t*>batch_count, <void**>nrows, <void**>ncols, <void**>ld, <void***>values, <DataType*>integer_type, <DataType*>value_type, <_Layout*>layout)
     check_status(__status__)
 
 
 cpdef matrix_get_batch_csr(intptr_t matrix, intptr_t batch_count, intptr_t nrows, intptr_t ncols, intptr_t nnz, intptr_t row_start, intptr_t row_end, intptr_t col_indices, intptr_t values, intptr_t offset_type, intptr_t index_type, intptr_t value_type, intptr_t mtype, intptr_t mview, intptr_t index_base):
     """See `cudssMatrixGetBatchCsr`."""
     with nogil:
-        __status__ = cudssMatrixGetBatchCsr(<const Matrix>matrix, <int64_t*>batch_count, <void**>nrows, <void**>ncols, <void**>nnz, <void***>row_start, <void***>row_end, <void***>col_indices, <void***>values, <_DataType*>offset_type, <_DataType*>index_type, <_DataType*>value_type, <_MatrixType*>mtype, <_MatrixViewType*>mview, <_IndexBase*>index_base)
+        __status__ = cudssMatrixGetBatchCsr(<const Matrix>matrix, <int64_t*>batch_count, <void**>nrows, <void**>ncols, <void**>nnz, <void***>row_start, <void***>row_end, <void***>col_indices, <void***>values, <DataType*>offset_type, <DataType*>index_type, <DataType*>value_type, <_MatrixType*>mtype, <_MatrixViewType*>mview, <_IndexBase*>index_base)
     check_status(__status__)
 
 
@@ -582,10 +634,10 @@ cpdef matrix_set_batch_values(intptr_t matrix, intptr_t values):
     check_status(__status__)
 
 
-cpdef matrix_set_batch_csr_pointers(intptr_t matrix, intptr_t row_offsets, intptr_t row_end, intptr_t col_indices, intptr_t values):
+cpdef matrix_set_batch_csr_pointers(intptr_t matrix, intptr_t row_start, intptr_t row_end, intptr_t col_indices, intptr_t values):
     """See `cudssMatrixSetBatchCsrPointers`."""
     with nogil:
-        __status__ = cudssMatrixSetBatchCsrPointers(<Matrix>matrix, <const void* const*>row_offsets, <const void* const*>row_end, <const void* const*>col_indices, <const void* const*>values)
+        __status__ = cudssMatrixSetBatchCsrPointers(<Matrix>matrix, <const void* const*>row_start, <const void* const*>row_end, <const void* const*>col_indices, <const void* const*>values)
     check_status(__status__)
 
 
@@ -623,6 +675,20 @@ cpdef set_device_mem_handler(intptr_t handle, intptr_t handler):
     """See `cudssSetDeviceMemHandler`."""
     with nogil:
         __status__ = cudssSetDeviceMemHandler(<Handle>handle, <const cudssDeviceMemHandler_t*>handler)
+    check_status(__status__)
+
+
+cpdef get_pinned_mem_handler(intptr_t handle, intptr_t handler):
+    """See `cudssGetPinnedMemHandler`."""
+    with nogil:
+        __status__ = cudssGetPinnedMemHandler(<const Handle>handle, <cudssPinnedMemHandler_t*>handler)
+    check_status(__status__)
+
+
+cpdef set_pinned_mem_handler(intptr_t handle, intptr_t handler):
+    """See `cudssSetPinnedMemHandler`."""
+    with nogil:
+        __status__ = cudssSetPinnedMemHandler(<Handle>handle, <const cudssPinnedMemHandler_t*>handler)
     check_status(__status__)
 
 
@@ -740,3 +806,4 @@ cpdef bint set_async_workspace_allocator(intptr_t cudss_handle, intptr_t pool_ha
     strncpy(mem_handler.name, b"nvmath_cudss_pool", sizeof(mem_handler.name))
     set_device_mem_handler(cudss_handle, <intptr_t>&mem_handler)
     return True
+del _cyb_IntEnum

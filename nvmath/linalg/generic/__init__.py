@@ -25,6 +25,7 @@ from .matmulmod import (
 from .solvermod import (
     DirectSolver,
     DirectSolverOptions,
+    FactorizeInfo,
     InvalidDirectSolverState,
     direct_solver,
 )
@@ -50,4 +51,5 @@ __all__ = (
     "DirectSolver",
     "direct_solver",
     "InvalidDirectSolverState",
+    "FactorizeInfo",
 )

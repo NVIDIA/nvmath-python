@@ -1,0 +1,28 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+  - :class:`nvmath.distributed.distribution.BlockCyclic` now supports inferred block sizes.
+    Passing ``block_sizes=None`` defers the block size resolution until the distribution is
+    bound to a global shape, assigning a single contiguous block of the data to each process
+    (uniform partition sizes). This allows expressing the deprecated ``BlockNonCyclic``
+    distribution as a regular ``BlockCyclic``, e.g.
+    ``BlockCyclic(process_grid, block_sizes=None)``. A new
+    ``block_sizes_inferred`` property reports whether the block sizes are inferred.
+#dependencies:
+#  - Dependency change announcements
+deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+  - Distribution ``nvmath.distributed.distribution.BlockNonCyclic`` is deprecated; use
+    :class:`nvmath.distributed.distribution.BlockCyclic` with ``block_sizes=None`` instead.
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

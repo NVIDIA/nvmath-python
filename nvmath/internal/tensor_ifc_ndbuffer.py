@@ -26,12 +26,11 @@ class NDBufferTensor(TensorHolder[NDBuffer]):
     TensorHolder for ndbuffer ndarrays.
     """
 
+    __slots__ = ()
+
     name = "ndbuffer"
     module = ndbuffer
     name_to_dtype = TensorHolder.create_name_dtype_map(conversion_function=lambda name: name, exception_type=TypeError)
-
-    def __init__(self, tensor):
-        super().__init__(tensor)
 
     @property
     def data_ptr(self):

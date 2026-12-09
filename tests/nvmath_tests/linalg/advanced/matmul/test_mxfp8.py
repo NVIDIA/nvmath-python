@@ -615,18 +615,6 @@ def test_epilogs(
             raise RuntimeError(f"Test for {key} not implemented")
 
 
-def test_helpers():
-    """
-    Tests MXFP8 helpers.
-    """
-    x = torch.ones((1024, 3 * 1024), dtype=torch.float8_e4m3fn)
-    scales = matmul_helpers.create_mxfp8_scale(x, 3)
-    y = matmul_helpers.apply_mxfp8_scale(x, scales, output_dtype=torch.float32)
-    assert_fp8_equal(y, x.type(torch.float32) * 8)
-    z = matmul_helpers.apply_mxfp8_scale(y, matmul_helpers.invert_mxfp8_scale(scales), output_dtype=torch.float32)
-    assert_fp8_equal(z, x.type(torch.float32))
-
-
 def test_apply_mxfp8_scale_dtype_overflow():
     """
     When a concrete dtype is given, it must be at least as wide as smallest that fits.
@@ -780,7 +768,7 @@ def test_validation_d_scale(m, n, k, atype, btype, ctype, dtype, use_cuda):
     bscales = generate_mxfp8_scales(b, (-10, 10), use_cuda=use_cuda)
     scales = {"a": ascales, "b": bscales, "d": torch.zeros(m, n).type(torch.uint8).cuda()}
     options = {"result_type": NAME_TO_DATA_TYPE[dtype] if dtype else None, "block_scaling": True}
-    with pytest.raises(ValueError, match="Quantization scaling is not supported for D when `block_scaling` option is enabled."):
+    with pytest.raises(ValueError, match="global D normalization is supported only for NVFP4 output"):
         matmul(a, b, c=c, alpha=alpha, beta=beta, quantization_scales=scales, options=options)
 
 

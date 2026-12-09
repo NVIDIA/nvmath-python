@@ -1,0 +1,6 @@
+---
+dependencies:
+  - >
+    The ``sysctk12-distributed`` and ``sysctk13-distributed`` extras, and the
+    ``cu12-distributed`` and ``cu13-distributed`` extras that include them, now
+    accept ``nccl4py >=0.3.1, <1.0``.

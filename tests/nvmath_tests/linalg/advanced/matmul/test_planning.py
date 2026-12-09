@@ -6,12 +6,15 @@
 This set of tests checks basic properties of separated planning.
 """
 
+import ctypes
+import logging
 from collections import Counter
 
 import numpy as np
 import pytest
 
 from nvmath.bindings import cublasLt as cublaslt
+from nvmath.linalg._internal.algo_cap_ifc import AlgoCapInterface
 from nvmath.linalg.advanced import Algorithm, Matmul, MatmulPlanPreferences
 from nvmath.linalg.advanced import MatmulEpilog as Epilog
 
@@ -241,22 +244,72 @@ def test_algo_attributes():
             assert best.cluster_shape == (1, 1, 1)
 
 
+@pytest.mark.parametrize(
+    "first_epilog,second_epilog",
+    (
+        (Epilog.RELU_BIAS, None),
+        (Epilog.RELU_AUX, None),
+        (Epilog.GELU_AUX, None),
+        (Epilog.BGRADB, None),
+        (Epilog.BGRADB, Epilog.RELU),
+        (Epilog.RELU_AUX_BIAS, Epilog.RELU),
+    ),
+)
+def test_replan_with_different_epilog(first_epilog, second_epilog):
+    """
+    Test that re-planning with a different epilog does not reuse any state from the
+    previous plan (descriptor attributes or epilog output handlers).
+    """
+    m, n, k = 16, 12, 8
+    a = cupy.random.uniform(-1, 1, (m, k)).astype(cupy.float32)
+    b = cupy.random.uniform(-1, 1, (k, n)).astype(cupy.float32)
+    bias = cupy.random.uniform(-1, 1, (m, 1)).astype(cupy.float32)
+
+    with Matmul(a, b) as mm:
+        first_inputs = {"bias": bias} if first_epilog & Epilog.BIAS else None
+        mm.plan(epilog=first_epilog, epilog_inputs=first_inputs)
+        mm.execute()
+
+        mm.plan(epilog=second_epilog)
+        result = mm.execute()
+
+    assert not isinstance(result, tuple)
+    expected = a @ b
+    if second_epilog == Epilog.RELU:
+        expected = cupy.maximum(expected, 0)
+    assert_tensors_equal(result, expected)
+
+
 def test_repeated_plan_does_not_leak_resources():
     """
     Test that across repeated ``Matmul.plan()`` calls on the same object,
     including ones that pass different epilogs (changing the epilog might change
     the result layout traits, so B and D must be rebuilt), every created
-    cuBLASLt matrix layout and preference handle is eventually destroyed.
+    cuBLASLt matmul descriptor, matrix layout and preference handle is eventually
+    destroyed.
     """
+    desc_created: list[int] = []
+    desc_destroyed: list[int] = []
     layout_created: list[int] = []
     layout_destroyed: list[int] = []
     pref_created: list[int] = []
     pref_destroyed: list[int] = []
 
+    orig_desc_create = cublaslt.matmul_desc_create
+    orig_desc_destroy = cublaslt.matmul_desc_destroy
     orig_layout_create = cublaslt.matrix_layout_create
     orig_layout_destroy = cublaslt.matrix_layout_destroy
     orig_pref_create = cublaslt.matmul_preference_create
     orig_pref_destroy = cublaslt.matmul_preference_destroy
+
+    def tracked_desc_create(*args, **kwargs):
+        handle = orig_desc_create(*args, **kwargs)
+        desc_created.append(handle)
+        return handle
+
+    def tracked_desc_destroy(handle, *args, **kwargs):
+        desc_destroyed.append(handle)
+        return orig_desc_destroy(handle, *args, **kwargs)
 
     def tracked_layout_create(*args, **kwargs):
         handle = orig_layout_create(*args, **kwargs)
@@ -276,6 +329,8 @@ def test_repeated_plan_does_not_leak_resources():
         pref_destroyed.append(handle)
         return orig_pref_destroy(handle, *args, **kwargs)
 
+    cublaslt.matmul_desc_create = tracked_desc_create
+    cublaslt.matmul_desc_destroy = tracked_desc_destroy
     cublaslt.matrix_layout_create = tracked_layout_create
     cublaslt.matrix_layout_destroy = tracked_layout_destroy
     cublaslt.matmul_preference_create = tracked_pref_create
@@ -290,6 +345,8 @@ def test_repeated_plan_does_not_leak_resources():
                 mm.plan(epilog=epilog)
             assert_tensors_equal(mm.execute(), a @ b)
     finally:
+        cublaslt.matmul_desc_create = orig_desc_create
+        cublaslt.matmul_desc_destroy = orig_desc_destroy
         cublaslt.matrix_layout_create = orig_layout_create
         cublaslt.matrix_layout_destroy = orig_layout_destroy
         cublaslt.matmul_preference_create = orig_pref_create
@@ -301,6 +358,12 @@ def test_repeated_plan_does_not_leak_resources():
     # one handle and a double-free of another have matching counts
     # (e.g. created=[A,B,C], destroyed=[A,A,B]: totals match but the
     # invariant is violated).
+    assert desc_created, "Internal error: the matmul descriptor creation was not tracked."
+    assert Counter(desc_created) == Counter(desc_destroyed), (
+        f"matmul descriptor leak across plan() calls: "
+        f"leaked={Counter(desc_created) - Counter(desc_destroyed)}, "
+        f"double-freed={Counter(desc_destroyed) - Counter(desc_created)}"
+    )
     assert Counter(layout_created) == Counter(layout_destroyed), (
         f"cuBLASLt layout leak across plan() calls: "
         f"leaked={Counter(layout_created) - Counter(layout_destroyed)}, "
@@ -311,3 +374,95 @@ def test_repeated_plan_does_not_leak_resources():
         f"leaked={Counter(pref_created) - Counter(pref_destroyed)}, "
         f"double-freed={Counter(pref_destroyed) - Counter(pref_created)}"
     )
+
+
+@pytest.mark.parametrize("with_c", (False, True))
+def test_out_of_place_float16(with_c):
+    # Older SM80 heuristics can rank an in-place-only FP16 algorithm first.
+    a = cupy.ones((256, 256), dtype="float16")
+    b = cupy.ones_like(a)
+    c = cupy.ones_like(a) if with_c else None
+    with Matmul(a, b, c=c, beta=1.0 if with_c else None) as mm:
+        try:
+            mm.plan(preferences=MatmulPlanPreferences(limit=8))
+        except RuntimeError as error:
+            message = str(error)
+            if message == "Planning failed to find any suitable algorithm." or message.startswith(
+                "No suitable algorithms found for this out-of-place problem specification:"
+            ):
+                pytest.skip(message)
+            raise
+        assert 0 < len(mm.algorithms) <= 8
+        expected = cupy.full_like(a, 257 if with_c else 256)
+        assert_tensors_equal(mm.execute(), expected)
+
+
+@pytest.mark.parametrize(
+    "limit, inplace, max_candidates, unsupported",
+    (
+        (1, False, None, 1),
+        (3, False, None, 1),
+        (3, False, None, 3),
+        (1, True, None, 1),
+        (3, False, 0, 0),
+        (3, False, 1, 1),
+    ),
+)
+def test_out_of_place_algorithm_filter(monkeypatch, caplog, limit, inplace, max_candidates, unsupported):
+    queries = []
+    num_candidates = 0
+    capability_queries = 0
+    get_heuristic = cublaslt.matmul_algo_get_heuristic
+
+    def query(*args):
+        nonlocal num_candidates
+        queries.append(args[7])
+        count = ctypes.c_int32.from_address(args[9])
+        if max_candidates == 0:
+            count.value = 0
+        else:
+            get_heuristic(*args)
+            if max_candidates is not None:
+                count.value = min(count.value, max_candidates)
+        num_candidates = count.value
+
+    def supports_out_of_place(self):
+        nonlocal capability_queries
+        capability_queries += 1
+        return capability_queries > unsupported
+
+    monkeypatch.setattr(cublaslt, "matmul_algo_get_heuristic", query)
+    monkeypatch.setattr(AlgoCapInterface, "out_of_place_result_support", property(supports_out_of_place))
+    caplog.set_level(logging.DEBUG)
+    a = cupy.ones((256, 256), dtype="float16")
+    b = cupy.ones_like(a)
+    c = cupy.ones_like(a)
+    with Matmul(a, b, c=c, beta=1.0, options={"inplace": inplace}) as mm:
+        try:
+            mm.plan(preferences=MatmulPlanPreferences(limit=limit))
+        except RuntimeError as error:
+            assert num_candidates == 0 or (not inplace and num_candidates <= unsupported)
+            if num_candidates == 0:
+                assert str(error) == "Planning failed to find any suitable algorithm."
+            else:
+                assert str(error) == (
+                    "No suitable algorithms found for this out-of-place problem specification: "
+                    f"{num_candidates} out of {num_candidates} discarded because they require in-place output. "
+                    "Increasing MatmulPlanPreferences.limit may help; alternatively, use "
+                    "MatmulOptions.inplace=True with a compatible C operand that can be overwritten."
+                )
+        else:
+            expected_count = num_candidates if inplace else max(0, num_candidates - unsupported)
+            assert len(mm.algorithms) == expected_count > 0
+            assert_tensors_equal(mm.execute(), cupy.full_like(a, 257))
+    assert queries == [limit]
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+    filtered = [r for r in caplog.records if r.getMessage().startswith("Discarded ")]
+    if inplace or num_candidates == 0:
+        assert capability_queries == 0
+    if inplace or num_candidates <= unsupported:
+        assert not filtered
+    else:
+        assert len(filtered) == 1
+        assert f"Discarded {unsupported} of {num_candidates} heuristic algorithms" in filtered[0].getMessage()
+        assert filtered[0].levelno == logging.DEBUG

@@ -2,21 +2,37 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1380+g2c74a7741. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
+from libcpp.vector cimport vector as _cyb_vector
+from nvmath.bindings._internal.utils cimport (
+    get_resource_ptrs as _cyb_get_resource_ptrs,
+    nullable_unique_ptr as _cyb_nullable_unique_ptr,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from libcpp.vector cimport vector
 
 from .cusolver cimport check_status
 from ._internal.utils cimport get_resource_ptrs, nullable_unique_ptr
 
-from enum import IntEnum as _IntEnum
-
 
 ###############################################################################
 # Enum
 ###############################################################################
 
-class Function(_IntEnum):
+class Function(_cyb_IntEnum):
     """
     See `cusolverDnFunction_t`.
     """
@@ -24,6 +40,9 @@ class Function(_IntEnum):
     POTRF = CUSOLVERDN_POTRF
     SYEVBATCHED = CUSOLVERDN_SYEVBATCHED
     GEQRF = CUSOLVERDN_GEQRF
+    SYEVD = CUSOLVERDN_SYEVD
+    GESVD = CUSOLVERDN_GESVD
+    GEEV = CUSOLVERDN_GEEV
 
 
 ###############################################################################
@@ -992,8 +1011,8 @@ cpdef zpotrs(intptr_t handle, int uplo, int n, int nrhs, intptr_t a, int lda, in
 
 cpdef spotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t info_array, int batch_size):
     """See `cusolverDnSpotrfBatched`."""
-    cdef nullable_unique_ptr[ vector[float*] ] _aarray_
-    get_resource_ptrs[float](_aarray_, aarray, <float*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[float*] ] _aarray_
+    _cyb_get_resource_ptrs[float](_aarray_, aarray, <float*>NULL)
     with nogil:
         __status__ = cusolverDnSpotrfBatched(<Handle>handle, <cublasFillMode_t>uplo, n, <float**>(_aarray_.data()), lda, <int*>info_array, batch_size)
     check_status(__status__)
@@ -1001,8 +1020,8 @@ cpdef spotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t
 
 cpdef dpotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t info_array, int batch_size):
     """See `cusolverDnDpotrfBatched`."""
-    cdef nullable_unique_ptr[ vector[double*] ] _aarray_
-    get_resource_ptrs[double](_aarray_, aarray, <double*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[double*] ] _aarray_
+    _cyb_get_resource_ptrs[double](_aarray_, aarray, <double*>NULL)
     with nogil:
         __status__ = cusolverDnDpotrfBatched(<Handle>handle, <cublasFillMode_t>uplo, n, <double**>(_aarray_.data()), lda, <int*>info_array, batch_size)
     check_status(__status__)
@@ -1010,8 +1029,8 @@ cpdef dpotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t
 
 cpdef cpotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t info_array, int batch_size):
     """See `cusolverDnCpotrfBatched`."""
-    cdef nullable_unique_ptr[ vector[cuComplex*] ] _aarray_
-    get_resource_ptrs[cuComplex](_aarray_, aarray, <cuComplex*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[cuComplex*] ] _aarray_
+    _cyb_get_resource_ptrs[cuComplex](_aarray_, aarray, <cuComplex*>NULL)
     with nogil:
         __status__ = cusolverDnCpotrfBatched(<Handle>handle, <cublasFillMode_t>uplo, n, <cuComplex**>(_aarray_.data()), lda, <int*>info_array, batch_size)
     check_status(__status__)
@@ -1019,8 +1038,8 @@ cpdef cpotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t
 
 cpdef zpotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t info_array, int batch_size):
     """See `cusolverDnZpotrfBatched`."""
-    cdef nullable_unique_ptr[ vector[cuDoubleComplex*] ] _aarray_
-    get_resource_ptrs[cuDoubleComplex](_aarray_, aarray, <cuDoubleComplex*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[cuDoubleComplex*] ] _aarray_
+    _cyb_get_resource_ptrs[cuDoubleComplex](_aarray_, aarray, <cuDoubleComplex*>NULL)
     with nogil:
         __status__ = cusolverDnZpotrfBatched(<Handle>handle, <cublasFillMode_t>uplo, n, <cuDoubleComplex**>(_aarray_.data()), lda, <int*>info_array, batch_size)
     check_status(__status__)
@@ -1028,10 +1047,10 @@ cpdef zpotrf_batched(intptr_t handle, int uplo, int n, aarray, int lda, intptr_t
 
 cpdef spotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, int ldb, intptr_t d_info, int batch_size):
     """See `cusolverDnSpotrsBatched`."""
-    cdef nullable_unique_ptr[ vector[float*] ] _a_
-    get_resource_ptrs[float](_a_, a, <float*>NULL)
-    cdef nullable_unique_ptr[ vector[float*] ] _b_
-    get_resource_ptrs[float](_b_, b, <float*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[float*] ] _a_
+    _cyb_get_resource_ptrs[float](_a_, a, <float*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[float*] ] _b_
+    _cyb_get_resource_ptrs[float](_b_, b, <float*>NULL)
     with nogil:
         __status__ = cusolverDnSpotrsBatched(<Handle>handle, <cublasFillMode_t>uplo, n, nrhs, <float**>(_a_.data()), lda, <float**>(_b_.data()), ldb, <int*>d_info, batch_size)
     check_status(__status__)
@@ -1039,10 +1058,10 @@ cpdef spotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, 
 
 cpdef dpotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, int ldb, intptr_t d_info, int batch_size):
     """See `cusolverDnDpotrsBatched`."""
-    cdef nullable_unique_ptr[ vector[double*] ] _a_
-    get_resource_ptrs[double](_a_, a, <double*>NULL)
-    cdef nullable_unique_ptr[ vector[double*] ] _b_
-    get_resource_ptrs[double](_b_, b, <double*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[double*] ] _a_
+    _cyb_get_resource_ptrs[double](_a_, a, <double*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[double*] ] _b_
+    _cyb_get_resource_ptrs[double](_b_, b, <double*>NULL)
     with nogil:
         __status__ = cusolverDnDpotrsBatched(<Handle>handle, <cublasFillMode_t>uplo, n, nrhs, <double**>(_a_.data()), lda, <double**>(_b_.data()), ldb, <int*>d_info, batch_size)
     check_status(__status__)
@@ -1050,10 +1069,10 @@ cpdef dpotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, 
 
 cpdef cpotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, int ldb, intptr_t d_info, int batch_size):
     """See `cusolverDnCpotrsBatched`."""
-    cdef nullable_unique_ptr[ vector[cuComplex*] ] _a_
-    get_resource_ptrs[cuComplex](_a_, a, <cuComplex*>NULL)
-    cdef nullable_unique_ptr[ vector[cuComplex*] ] _b_
-    get_resource_ptrs[cuComplex](_b_, b, <cuComplex*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[cuComplex*] ] _a_
+    _cyb_get_resource_ptrs[cuComplex](_a_, a, <cuComplex*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[cuComplex*] ] _b_
+    _cyb_get_resource_ptrs[cuComplex](_b_, b, <cuComplex*>NULL)
     with nogil:
         __status__ = cusolverDnCpotrsBatched(<Handle>handle, <cublasFillMode_t>uplo, n, nrhs, <cuComplex**>(_a_.data()), lda, <cuComplex**>(_b_.data()), ldb, <int*>d_info, batch_size)
     check_status(__status__)
@@ -1061,10 +1080,10 @@ cpdef cpotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, 
 
 cpdef zpotrs_batched(intptr_t handle, int uplo, int n, int nrhs, a, int lda, b, int ldb, intptr_t d_info, int batch_size):
     """See `cusolverDnZpotrsBatched`."""
-    cdef nullable_unique_ptr[ vector[cuDoubleComplex*] ] _a_
-    get_resource_ptrs[cuDoubleComplex](_a_, a, <cuDoubleComplex*>NULL)
-    cdef nullable_unique_ptr[ vector[cuDoubleComplex*] ] _b_
-    get_resource_ptrs[cuDoubleComplex](_b_, b, <cuDoubleComplex*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[cuDoubleComplex*] ] _a_
+    _cyb_get_resource_ptrs[cuDoubleComplex](_a_, a, <cuDoubleComplex*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[cuDoubleComplex*] ] _b_
+    _cyb_get_resource_ptrs[cuDoubleComplex](_b_, b, <cuDoubleComplex*>NULL)
     with nogil:
         __status__ = cusolverDnZpotrsBatched(<Handle>handle, <cublasFillMode_t>uplo, n, nrhs, <cuDoubleComplex**>(_a_.data()), lda, <cuDoubleComplex**>(_b_.data()), ldb, <int*>d_info, batch_size)
     check_status(__status__)
@@ -3252,3 +3271,72 @@ cpdef xpolar(intptr_t handle, intptr_t params, int uplo, int64_t m, int64_t n, i
     with nogil:
         __status__ = cusolverDnXpolar(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, m, n, <DataType>data_type_a, <void*>a, lda, <DataType>data_type_h, <void*>h, ldh, <DataType>compute_type, <void*>buffer_on_device, workspace_in_bytes_on_device, <void*>buffer_on_host, workspace_in_bytes_on_host, <double*>d_res_nrm, <double*>d_a_nrm_f, <double*>d_rcond, <int*>d_info)
     check_status(__status__)
+
+
+cpdef tuple xsytrf_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type):
+    """See `cusolverDnXsytrf_bufferSize`."""
+    cdef size_t workspace_in_bytes_on_device
+    cdef size_t workspace_in_bytes_on_host
+    with nogil:
+        __status__ = cusolverDnXsytrf_bufferSize(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, n, <DataType>data_type_a, <const void*>a, lda, <const int64_t*>ipiv, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+    check_status(__status__)
+    return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
+
+
+cpdef xsytrf(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info):
+    """See `cusolverDnXsytrf`."""
+    with nogil:
+        __status__ = cusolverDnXsytrf(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, n, <DataType>data_type_a, <void*>a, lda, <int64_t*>ipiv, <DataType>compute_type, <void*>buffer_on_device, workspace_in_bytes_on_device, <void*>buffer_on_host, workspace_in_bytes_on_host, <int*>info)
+    check_status(__status__)
+
+
+cpdef tuple xhetrf_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type):
+    """See `cusolverDnXhetrf_bufferSize`."""
+    cdef size_t workspace_in_bytes_on_device
+    cdef size_t workspace_in_bytes_on_host
+    with nogil:
+        __status__ = cusolverDnXhetrf_bufferSize(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, n, <DataType>data_type_a, <const void*>a, lda, <const int64_t*>ipiv, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+    check_status(__status__)
+    return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
+
+
+cpdef xhetrf(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info):
+    """See `cusolverDnXhetrf`."""
+    with nogil:
+        __status__ = cusolverDnXhetrf(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, n, <DataType>data_type_a, <void*>a, lda, <int64_t*>ipiv, <DataType>compute_type, <void*>buffer_on_device, workspace_in_bytes_on_device, <void*>buffer_on_host, workspace_in_bytes_on_host, <int*>info)
+    check_status(__status__)
+
+
+cpdef tuple xhetrs_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t n, int64_t nrhs, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int data_type_b, intptr_t b, int64_t ldb):
+    """See `cusolverDnXhetrs_bufferSize`."""
+    cdef size_t workspace_in_bytes_on_device
+    cdef size_t workspace_in_bytes_on_host
+    with nogil:
+        __status__ = cusolverDnXhetrs_bufferSize(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, n, nrhs, <DataType>data_type_a, <const void*>a, lda, <const int64_t*>ipiv, <DataType>data_type_b, <void*>b, ldb, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+    check_status(__status__)
+    return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
+
+
+cpdef xhetrs(intptr_t handle, intptr_t params, int uplo, int64_t n, int64_t nrhs, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int data_type_b, intptr_t b, int64_t ldb, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info):
+    """See `cusolverDnXhetrs`."""
+    with nogil:
+        __status__ = cusolverDnXhetrs(<Handle>handle, <Params>params, <cublasFillMode_t>uplo, n, nrhs, <DataType>data_type_a, <const void*>a, lda, <const int64_t*>ipiv, <DataType>data_type_b, <void*>b, ldb, <void*>buffer_on_device, workspace_in_bytes_on_device, <void*>buffer_on_host, workspace_in_bytes_on_host, <int*>info)
+    check_status(__status__)
+
+
+cpdef tuple xsygv_strided_batched_buffer_size(intptr_t handle, intptr_t params, int itype, int jobz, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, int64_t stride_a, int data_type_b, intptr_t b, int64_t ldb, int64_t stride_b, int data_type_w, intptr_t w, int64_t stride_w, int compute_type, int64_t batch_size):
+    """See `cusolverDnXsygvStridedBatched_bufferSize`."""
+    cdef size_t workspace_in_bytes_on_device
+    cdef size_t workspace_in_bytes_on_host
+    with nogil:
+        __status__ = cusolverDnXsygvStridedBatched_bufferSize(<Handle>handle, <Params>params, <cusolverEigType_t>itype, <cusolverEigMode_t>jobz, <cublasFillMode_t>uplo, n, <DataType>data_type_a, <const void*>a, lda, stride_a, <DataType>data_type_b, <const void*>b, ldb, stride_b, <DataType>data_type_w, <const void*>w, stride_w, <DataType>compute_type, batch_size, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+    check_status(__status__)
+    return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
+
+
+cpdef xsygv_strided_batched(intptr_t handle, intptr_t params, int itype, int jobz, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, int64_t stride_a, int data_type_b, intptr_t b, int64_t ldb, int64_t stride_b, int data_type_w, intptr_t w, int64_t stride_w, int compute_type, int64_t batch_size, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info):
+    """See `cusolverDnXsygvStridedBatched`."""
+    with nogil:
+        __status__ = cusolverDnXsygvStridedBatched(<Handle>handle, <Params>params, <cusolverEigType_t>itype, <cusolverEigMode_t>jobz, <cublasFillMode_t>uplo, n, <DataType>data_type_a, <void*>a, lda, stride_a, <DataType>data_type_b, <void*>b, ldb, stride_b, <DataType>data_type_w, <void*>w, stride_w, <DataType>compute_type, batch_size, <void*>buffer_on_device, workspace_in_bytes_on_device, <void*>buffer_on_host, workspace_in_bytes_on_host, <int*>info)
+    check_status(__status__)
+del _cyb_IntEnum

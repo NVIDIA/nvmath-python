@@ -17,8 +17,8 @@ from cuda.core import Device, Event
 
 from nvmath._internal.layout import is_contiguous_and_dense
 
-from . import formatters, mem_limit, package_wrapper
-from .package_ifc import AnyStream, Stream, StreamHolder
+from . import formatters, mem_limit
+from .package_ifc import AnyStream, StreamHolder
 from .tensor_ifc import AnyTensor, Tensor, TensorHolder
 
 
@@ -205,74 +205,26 @@ def is_hashable(obj: object) -> bool:
 
 
 @functools.lru_cache(maxsize=128)
-def cached_get_or_create_stream(
-    device_id: int,
-    stream: Stream | int,
-    op_package: str,
-) -> StreamHolder[Stream]:
-    op_package_ifc = package_wrapper.PACKAGE[op_package]
-    if isinstance(stream, int):
-        ptr = stream
-        external = op_package_ifc.create_external_stream(device_id, ptr)
-        ctx = op_package_ifc.to_stream_context(external)
-        obj = op_package_ifc.create_stream(external, device_id)
-        return StreamHolder(ctx=ctx, device_id=device_id, external=external, obj=obj, ptr=ptr, package=op_package)
-
-    stream_package = infer_object_package(stream)
-    if stream_package != op_package:
-        message = (
-            f"The stream object must belong to the same package as the tensor network operands. "
-            f"Stream package: {stream_package}, Tensor package: {op_package}"
-        )
-        raise TypeError(message)
-
-    ctx = op_package_ifc.to_stream_context(stream)
-    ptr = op_package_ifc.to_stream_pointer(stream)
-    external = stream
-    obj = op_package_ifc.create_stream(stream, device_id)
-    return StreamHolder(ctx=ctx, device_id=device_id, external=external, obj=obj, ptr=ptr, package=op_package)
-
-
-def get_or_create_stream(
-    device_id: int,
-    stream: Stream | int | None,
-    op_package: str,
-) -> StreamHolder[Stream]:
-    """
-    Create a stream object from a stream pointer or extract the stream pointer from a stream
-    object, or use the current stream.
-
-    Args:
-        device_id: The device ID.
-
-        stream: A stream object, stream pointer, or None.
-
-        op_package: The package the tensor network operands belong to.
-
-    Returns:
-        StreamHolder: Hold a CuPy stream object, package stream context, stream pointer, ...
-    """
-    op_package_ifc = package_wrapper.PACKAGE[op_package]
-    if stream is None:
-        stream = op_package_ifc.get_current_stream(device_id)
-    return cached_get_or_create_stream(device_id, stream, op_package)
-
-
-@functools.lru_cache(maxsize=128)
 def get_memory_limit_from_device_id(memory_limit: int | float | str, device_id: int) -> int:
-    with device_ctx(device_id):
-        status, _, total_memory = cbr.cudaMemGetInfo()
-        if status != 0 or total_memory is None:
-            raise RuntimeError(
-                f"cudaMemGetInfo failed with status {status}, total_memory={total_memory}. A possible cause is \
+    def get_total_memory() -> int:
+        with device_ctx(device_id):
+            status, _, total_memory = cbr.cudaMemGetInfo()
+            if status != 0 or total_memory is None:
+                raise RuntimeError(
+                    f"cudaMemGetInfo failed with status {status}, total_memory={total_memory}. A possible cause is \
 an inconsistent version of cuda-bindings for the CTK version used with nvmath-python."
-            )
-        return _get_memory_limit(memory_limit, total_memory)
+                )
+            return total_memory
+
+    return _get_memory_limit(memory_limit, get_total_memory)
 
 
-def _get_memory_limit(memory_limit: int | float | str, total_memory: int) -> int:
+def _get_memory_limit(memory_limit: int | float | str, total_memory: int | Callable[[], int]) -> int:
     """
     Parse user provided memory limit and return the memory limit in bytes.
+
+    A callable ``total_memory`` is resolved only for fractional floats and percentage
+    strings.
     """
     if isinstance(memory_limit, int):
         if memory_limit < 0:
@@ -283,7 +235,8 @@ def _get_memory_limit(memory_limit: int | float | str, total_memory: int) -> int
         if memory_limit < 0:
             raise ValueError("The specified memory limit must be greater than or equal to 0.")
         if memory_limit <= 1.0:
-            memory_limit *= total_memory
+            resolved_total_memory = total_memory() if callable(total_memory) else total_memory
+            memory_limit *= resolved_total_memory
         return int(memory_limit)
 
     m = mem_limit.MEM_LIMIT_RE_PCT.match(memory_limit)
@@ -291,7 +244,8 @@ def _get_memory_limit(memory_limit: int | float | str, total_memory: int) -> int
         factor = float(m.group(1))
         if factor <= 0 or factor > 100:
             raise ValueError("The memory limit percentage must be in the range [0, 100].")
-        return int(factor * total_memory / 100.0)
+        resolved_total_memory = total_memory() if callable(total_memory) else total_memory
+        return int(factor * resolved_total_memory / 100.0)
 
     m = mem_limit.MEM_LIMIT_RE_VAL.match(memory_limit)
     if not m:
@@ -480,7 +434,8 @@ def cuda_call_ctx(stream_holder: StreamHolder[AnyStream], blocking=True, timing=
     An `end` event is recorded after the CUDA call for use in establishing stream ordering
     for non-blocking calls. This event is returned together with a `Value` object that
     stores the elapsed time if the call is blocking and timing is requested, or None
-    otherwise.
+    otherwise. An attempt is always made to record the event even if the enclosed block
+    raises.
 
     Inside the context, the current device is the device which owns the provided stream.
     """
@@ -494,7 +449,12 @@ def cuda_call_ctx(stream_holder: StreamHolder[AnyStream], blocking=True, timing=
         end = stream.device.create_event(options={timing_enabled_name(): (timing and blocking)})
 
         time = Value(None, validator=lambda v: True)
-        yield end, time
+        try:
+            yield end, time
+        except BaseException:
+            with contextlib.suppress(Exception):
+                stream.record(end)
+            raise
 
         stream.record(end)
 
@@ -619,6 +579,13 @@ Provide the CUDA stream to use for executing the operation. Acceptable inputs in
 package will be used. See :ref:`stream-semantics-guide` for more details on stream
 handling.""".replace("\n", " "),
     #
+    "allocator": """\
+An object that supports the :class:`~nvmath.BaseCUDAMemoryManager` or
+:class:`~nvmath.BaseCUDAMemoryManagerAsync` protocol, or a :class:`cuda.core.MemoryResource`,
+used to allocate device memory. If an allocator is not provided, a memory allocator from the library
+package will be used (:func:`torch.cuda.caching_allocator_alloc` for PyTorch operands or
+:func:`cupy.cuda.alloc` for CuPy operands).""".replace("\n", " "),
+    #
     "release_workspace": """\
 A value of `True` specifies that the stateful object should release workspace memory back to
 the package memory pool on function return, while a value of `False` specifies that the
@@ -630,7 +597,7 @@ releasing workspace memory from and to the package memory pool on every call. Th
 }
 
 
-def _release_operand_docstring(plural, version_added=None, execution_methods=("execute",)):
+def _release_operand_docstring(plural, version_added=None, execution_methods=("execute",), extra_copy_condition=""):
     operands = "operands" if plural else "operand"
     their = "their" if plural else "its"
     counts = "counts" if plural else "count"
@@ -644,6 +611,8 @@ def _release_operand_docstring(plural, version_added=None, execution_methods=("e
     if not execution_methods:
         raise ValueError("execution_methods must contain at least one method name")
     execution_ref = " / ".join(f":meth:`{name}`" for name in execution_methods)
+    # ``extra_copy_condition`` is appended verbatim to the sentence on
+    # when internal copies exist.
     version_line = f"\n\n        .. versionadded:: {version_added}" if version_added else ""
     return f"""\
 {version_line}
@@ -655,7 +624,8 @@ def _release_operand_docstring(plural, version_added=None, execution_methods=("e
 
         - Frees any internal copies (mirrors) that were created when the
           user-provided {operands} {reside} in a different memory space than
-          the execution (i.e., copies made during construction or within
+          the execution{extra_copy_condition}
+          (i.e., copies made during construction or within
           :meth:`{reset_method}` / :meth:`{reset_method_unchecked}`).
 
         This functionality can be useful in memory-constrained scenarios, e.g. where
@@ -705,14 +675,42 @@ COMMON_SHARED_DOC_MAP["release_operands"] = _release_operand_docstring(True, ver
 COMMON_SHARED_DOC_MAP["release_operand"] = _release_operand_docstring(False, version_added="0.9.0")
 
 
+def _reset_operand_sheap_invariant_docstring(plural, *, checked):
+    """Text of the NVSHMEM symmetric-heap invariant of the ``reset_operands`` methods.
+
+    For GPU operands the allocation type of a reset operand must match the one it
+    replaces: operands on the NVSHMEM symmetric heap must be replaced by operands on
+    the symmetric heap, and operands that are not on the symmetric heap must be
+    replaced by operands that are not. Both the checked (``reset_operands``) and the
+    unchecked (``reset_operands_unchecked``) variants document this invariant; only
+    the latter does not validate it.
+    """
+    subject = "each new operand" if plural else "the new operand"
+    reference = "the operand it replaces" if plural else "the original operand"
+    invariant = (
+        f"For GPU operands, {subject} must be allocated on the NVSHMEM symmetric heap if and only if "
+        f"{reference} was allocated on the symmetric heap"
+    )
+    if checked:
+        return invariant + "; a :class:`TypeError` is raised otherwise."
+    return invariant + "; this method does not perform this check, so the invariant is the caller's responsibility."
+
+
 def _reset_operand_unchecked_docstring(
-    plural, version_added=None, validation_examples="package match, data type match", experimental=True
+    plural,
+    version_added=None,
+    validation_examples="package match, data type match",
+    experimental=True,
+    sheap_invariant=False,
 ):
     operands = "operands" if plural else "operand"
     reset_method = "reset_operands" if plural else "reset_operand"
     release_method = "release_operands" if plural else "release_operand"
     experimental_line = ".. experimental:: method" if experimental else ""
     version_line = f"\n\n        .. versionadded:: {version_added}" if version_added else ""
+    sheap_paragraph = (
+        "\n\n        " + _reset_operand_sheap_invariant_docstring(plural, checked=False) if sheap_invariant else ""
+    )
     return f"""\
 {experimental_line}
 {version_line}
@@ -727,7 +725,7 @@ def _reset_operand_unchecked_docstring(
         Semantics:
             The semantics are the same as in :meth:`{reset_method}`,
             except that this method does not perform any validation
-            (e.g. {validation_examples}, etc.) or logging.
+            (e.g. {validation_examples}, etc.) or logging.{sheap_paragraph}
 
         When to Use:
             - Performance-critical loops with repeated executions on different {operands}
@@ -743,6 +741,8 @@ def _reset_operand_unchecked_docstring(
 
 COMMON_SHARED_DOC_MAP["reset_operands_unchecked"] = _reset_operand_unchecked_docstring(True, version_added="0.9.0")
 COMMON_SHARED_DOC_MAP["reset_operand_unchecked"] = _reset_operand_unchecked_docstring(False, version_added="0.9.0")
+COMMON_SHARED_DOC_MAP["reset_operands_sheap_invariant"] = _reset_operand_sheap_invariant_docstring(True, checked=True)
+COMMON_SHARED_DOC_MAP["reset_operand_sheap_invariant"] = _reset_operand_sheap_invariant_docstring(False, checked=True)
 
 
 class DefaultDocstring(dict):
@@ -803,3 +803,20 @@ def timing_enabled_name() -> str:
 
     major = int(version.split(".")[0])
     return "enable_timing" if major == 0 else "timing_enabled"
+
+
+def get_or_create_stream(*args, **kwargs):
+    # Re-export from its canonical home. Must stay lazy: a module-level
+    # import (even at the bottom of this file) cycles when
+    # nvmath._internal.stream._impl is the import entry point, because _impl
+    # imports infer_object_package from here while this module is still
+    # loading, then resolution imports _impl back. Eager nvmath/__init__ hid
+    # that order; lazy host-API loading does not.
+    #
+    # Self-replacing stub instead of module __getattr__ (PEP 562), so a
+    # wildcard `from nvmath.internal.utils import *` -- which only snapshots
+    # globals() and never calls __getattr__ -- still picks this name up.
+    from nvmath._internal.stream.resolution import get_or_create_stream as impl
+
+    globals()["get_or_create_stream"] = impl
+    return impl(*args, **kwargs)

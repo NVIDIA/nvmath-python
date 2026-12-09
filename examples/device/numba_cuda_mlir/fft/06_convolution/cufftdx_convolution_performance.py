@@ -22,7 +22,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from common_cupy import time_cupy  # type: ignore[misc, import-not-found]
-from common_numba import time_simt  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import time_simt  # type: ignore[misc, import-not-found]
 
 
 def main():

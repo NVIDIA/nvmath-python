@@ -42,8 +42,9 @@ from .fp4_utils import (
 )
 
 _rng = np.random.default_rng(42)
-A_UNIFORM_SCALE_RANGE = _rng.uniform(0.25, 2.5)
-B_UNIFORM_SCALE_RANGE = _rng.uniform(0.2, 3.0)
+# Keep outputs within the NVFP4 range with the default global normalization.
+A_UNIFORM_SCALE_RANGE = _rng.uniform(0.25, 0.5)
+B_UNIFORM_SCALE_RANGE = _rng.uniform(0.2, 0.5)
 
 
 def nvfp4_matmul_reference(

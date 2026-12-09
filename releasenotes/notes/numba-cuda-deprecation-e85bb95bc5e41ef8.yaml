@@ -1,0 +1,22 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+#features:
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+  - |
+    ``numba-cuda`` support in the device APIs and FFT callbacks is deprecated in favor
+    of ``numba-cuda-mlir`` (see :ref:`device-api-numba` and :ref:`fft-callback`).
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

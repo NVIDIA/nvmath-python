@@ -1,0 +1,9 @@
+---
+features:
+  - >
+    In :mod:`nvmath.bindings.cublasLt`, the functions that take a
+    ``cublasLtMatmulAlgo_t`` (``matmul``, ``matmul_algo_init``, ``matmul_algo_check``,
+    ``matmul_algo_cap_get_attribute``, ``matmul_algo_config_get_attribute``, and
+    ``matmul_algo_config_set_attribute``) now accept a ``MatmulAlgo`` or
+    ``MatmulHeuristicResult`` object in addition to an integer address. The ``result``
+    argument of ``matmul_algo_check`` is extended the same way.

@@ -33,5 +33,6 @@ Functions
 .. autosummary::
    :toctree: generated/
 
+   check_status
    get_property
    get_version

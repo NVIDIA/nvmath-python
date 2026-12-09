@@ -54,10 +54,19 @@ example.
 
 The FFT module comes with convenient helper functions :func:`nvmath.fft.compile_prolog` and
 :func:`nvmath.fft.compile_epilog` that compile functions written in Python to LTO-IR format.
-Under the hood, the helpers rely on Numba as the compiler. The compiled callbacks can be
-passed to functional or stateful FFT APIs as :class:`~nvmath.fft.DeviceCallable`.
+The compiler is selected with the ``compiler`` option (``'numba-cuda'`` or
+``'numba-cuda-mlir'``). By default, ``numba-cuda`` is used if it is installed, otherwise
+``numba-cuda-mlir``. The compiled callbacks can be passed to functional or
+stateful FFT APIs as :class:`~nvmath.fft.DeviceCallable`.
 Alternatively, users can compile the callbacks to LTO-IR format with a compiler of their
 choice and pass them as :class:`~nvmath.fft.DeviceCallable` to the FFT call.
+
+.. note::
+
+   ``numba-cuda`` is deprecated in favor of ``numba-cuda-mlir`` (see
+   :ref:`device-api-numba`). The callback APIs are stable and keep using ``numba-cuda``
+   by default when it is installed, but we encourage compiling callbacks with
+   ``numba-cuda-mlir`` by passing ``compiler='numba-cuda-mlir'``.
 
 Examples illustrating use of prolog and epilog functions can be found in the `FFT examples
 directory <https://github.com/NVIDIA/nvmath-python/tree/main/examples/fft>`_.
@@ -86,7 +95,8 @@ For those who need to collect the required dependencies manually:
   the same major CUDA release. For example, if cuFFT comes from CUDA Toolkit 13.X, then
   nvJitLink must come from CUDA Toolkit 13.Y, such that ``Y >= X``.
 - Compiling the callbacks with the :func:`nvmath.fft.compile_prolog` and
-  :func:`nvmath.fft.compile_epilog` helpers requires numba-cuda 0.27.0 or newer.
+  :func:`nvmath.fft.compile_epilog` helpers requires numba-cuda (0.30.0 or newer, not
+  supported on Python 3.15) or numba-cuda-mlir (0.4.1 or newer, Python 3.11+).
 
 For further details, refer to the `cuFFT LTO documentation
 <https://docs.nvidia.com/cuda/cufft/index.html#lto-load-and-store-callback-routines>`_.
@@ -166,6 +176,7 @@ FFT support (:mod:`nvmath.fft`)
    rfft
    irfft
    FFT
+   FFTKey
    estimate_workspace_size
    compile_prolog
    compile_epilog

@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    :class:`nvmath.linalg.DirectSolver` and :func:`nvmath.linalg.direct_solver` now accept
+    a new ``qualifiers`` argument describing the left-hand side, which selects the
+    factorization: Cholesky when it is claimed positive-definite Hermitian for a complex
+    dtype or positive-definite symmetric for a real one, and Bunch-Kaufman when it is
+    claimed symmetric without positive definiteness. Both read only the triangle named by
+    ``uplo``. Cholesky supports batched inputs with any number of right-hand sides;
+    Bunch-Kaufman supports any number of right-hand sides but no batching. The default
+    remains LU on a general left-hand side.

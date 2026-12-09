@@ -20,11 +20,11 @@ except ImportError:
 
 from contextlib import nullcontext
 
+from nvmath._internal._strides_helpers import compute_strides
 from nvmath.bindings import cutensor
 from nvmath.internal import tensor_wrapper
 from nvmath.memory import _MEMORY_MANAGER
 from nvmath.tensor import ExecutionCUDA, Operator, binary_contraction, tensor_qualifiers_dtype, ternary_contraction
-from nvmath.tensor._internal import cutensor_utils
 from nvmath_tests.helpers import order_streams, use_stream
 
 from .utils.axes_utils import is_complex
@@ -37,12 +37,10 @@ from .utils.data import (
     contraction_test_cases,
     ternary_contraction_test_cases,
 )
-from .utils.input_fixtures import get_custom_stream
+from .utils.input_fixtures import get_custom_stream, get_random_input_data
 from .utils.support_matrix import compute_type_support, framework_backend_support, framework_type_support
 
 num_devices = system.get_num_devices()
-
-cutensor_version = cutensor.get_version()
 
 
 @pytest.mark.parametrize(
@@ -106,10 +104,12 @@ class TestStatelessContraction:
     def test_qualifiers(self, seeder, test_case, framework, mem_backend, dtype):
         for ops in itertools.product([Operator.OP_IDENTITY, Operator.OP_CONJ], repeat=test_case.num_inputs + 1):
             qualifiers = np.asarray(ops, dtype=tensor_qualifiers_dtype)
-            if not is_complex(dtype) and any(op == Operator.OP_CONJ for op in qualifiers):
-                context = pytest.raises(ValueError)
-            elif qualifiers[test_case.num_inputs] != Operator.OP_IDENTITY:
-                context = pytest.raises(ValueError)  # output operand must be the identity operator
+            if (
+                qualifiers[test_case.num_inputs] != Operator.OP_IDENTITY
+                or not is_complex(dtype)
+                and any(op == Operator.OP_CONJ for op in qualifiers[: test_case.num_inputs])
+            ):
+                context = pytest.raises(cutensor.cuTENSORError)
             else:
                 context = nullcontext()
 
@@ -132,10 +132,6 @@ class TestStatelessContraction:
 
     @pytest.mark.parametrize("compute_type", ComputeType)
     def test_compute_type(self, seeder, compute_type, test_case, framework, mem_backend, dtype):
-        if compute_type == ComputeType.eight_xint8 and cutensor_version == 20500:
-            # cuTensor 2.5.0 has a bug on 8xint8 compute type
-            pytest.skip("8xint8 skipped for cuTensor 2.5.0")
-
         if compute_type in compute_type_support[dtype]:
             context = nullcontext()
         else:
@@ -253,14 +249,14 @@ class TestExecutionAndOptions:
     def test_binary_contraction_result_layout_order(self, seeder, test_case, framework, mem_backend, result_layout):
         a, b = test_case.gen_input_operands(framework, self._test_dtype, mem_backend)
         result = binary_contraction(test_case.equation, a, b, options={"result_layout": result_layout})
-        assert tensor_wrapper.wrap_operand(result).strides == tuple(cutensor_utils.compute_strides(result.shape, result_layout))
+        assert tensor_wrapper.wrap_operand(result).strides == compute_strides(result.shape, result_layout)
 
     @pytest.mark.parametrize("result_layout", ["C", "F"])
     @pytest.mark.parametrize("test_case", ternary_contraction_test_cases)
     def test_ternary_contraction_result_layout_order(self, seeder, test_case, framework, mem_backend, result_layout):
         a, b, c = test_case.gen_input_operands(framework, self._test_dtype, mem_backend)
         result = ternary_contraction(test_case.equation, a, b, c, options={"result_layout": result_layout})
-        assert tensor_wrapper.wrap_operand(result).strides == tuple(cutensor_utils.compute_strides(result.shape, result_layout))
+        assert tensor_wrapper.wrap_operand(result).strides == compute_strides(result.shape, result_layout)
 
     @pytest.mark.parametrize("test_case", binary_contraction_test_cases)
     def test_binary_contraction_optimized_result_layout(self, seeder, test_case, framework, mem_backend):
@@ -275,9 +271,7 @@ class TestExecutionAndOptions:
         optimized = binary_contraction(test_case.equation, a, b, options={"result_layout": "optimized"})
         reference = binary_contraction(test_case.equation, a, b, options={"result_layout": "C"})
         optimized_wrapper = tensor_wrapper.wrap_operand(optimized)
-        standard_strides = {
-            tuple(cutensor_utils.compute_strides(optimized_wrapper.shape, result_layout)) for result_layout in ("C", "F")
-        }
+        standard_strides = {compute_strides(optimized_wrapper.shape, result_layout) for result_layout in ("C", "F")}
 
         assert_all_close(optimized, reference, **get_contraction_tolerance(self._test_dtype.name, None))
         assert optimized_wrapper.strides not in standard_strides
@@ -293,3 +287,70 @@ class TestExecutionAndOptions:
         result = binary_contraction(test_case.equation, a, b, out=out, options={"result_layout": "F"})
         assert result is out
         assert tensor_wrapper.wrap_operand(result).strides == expected_strides
+
+
+@pytest.mark.parametrize("mem_backend", framework_backend_support[Framework.torch])
+class TestMixedDtypeContraction:
+    """cuTENSOR's mixed operand dtype combinations.
+
+    Binary contraction supports ``real-double x complex-double -> complex-double`` (in
+    either order). The result (and any addend/output) is promoted to complex128.
+    """
+
+    equation = "ij,jk->ik"
+
+    @pytest.mark.parametrize("swap", [False, True])
+    @pytest.mark.parametrize("use_addend", [False, True])
+    def test_binary_real_complex_double(self, seeder, mem_backend, swap, use_addend):
+        torch = pytest.importorskip("torch")
+        dtype_a, dtype_b = (DType.float64, DType.complex128)
+        if swap:
+            dtype_a, dtype_b = dtype_b, dtype_a
+        a = get_random_input_data(Framework.torch, (4, 5), dtype_a, mem_backend)
+        b = get_random_input_data(Framework.torch, (5, 6), dtype_b, mem_backend)
+
+        kwargs = {}
+        # torch.einsum requires matching dtypes so promote both operands here
+        reference = torch.einsum(self.equation, a.to(torch.complex128), b.to(torch.complex128))
+        if use_addend:
+            c = get_random_input_data(Framework.torch, (4, 6), DType.complex128, mem_backend)
+            kwargs = {"c": c, "beta": 1.0}
+            reference = reference + c
+
+        result = binary_contraction(self.equation, a, b, **kwargs)
+
+        assert tensor_wrapper.wrap_operand(result).dtype == "complex128"
+        assert_all_close(result, reference, **get_contraction_tolerance("complex128", None))
+
+
+@pytest.mark.skipif(cp is None, reason="CuPy is not available")
+def test_binary_contraction_with_repeated_output_modes(seeder):
+    a = cp.random.rand(3, 4, 5)
+    b = cp.random.rand(4, 5, 6)
+    out = cp.random.rand(3, 3, 6)
+
+    # reference is computed because it is overwritten by binary_contraction()
+    result_ref = out.copy()
+    result_ref[np.arange(3), np.arange(3), :] = cp.einsum("ijk,jkl->il", a, b)
+
+    result = binary_contraction("ijk,jkl->iil", a, b, out=out)
+    assert result is out
+    assert cp.allclose(result, result_ref)
+
+
+@pytest.mark.skipif(cp is None, reason="CuPy is not available")
+def test_ternary_contraction_with_repeated_output_modes(seeder):
+    a = cp.random.rand(3, 4)
+    b = cp.random.rand(4, 5)
+    c = cp.random.rand(5, 6)
+
+    out = cp.random.rand(3, 3, 6, 3)
+
+    # reference is computed because it is overwritten by ternary_contraction()
+    result_ref = out.copy()
+    idx_range = np.arange(3)
+    result_ref[idx_range, idx_range, :, idx_range] += cp.einsum("ij,jk,kl->il", a, b, c)
+
+    result = ternary_contraction("ij,jk,kl->iili", a, b, c, d=out, out=out, beta=1.0)
+    assert result is out
+    assert cp.allclose(result, result_ref)

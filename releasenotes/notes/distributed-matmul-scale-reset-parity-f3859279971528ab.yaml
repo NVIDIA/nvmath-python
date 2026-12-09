@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fixed behavior of :meth:`nvmath.distributed.linalg.advanced.Matmul.reset_operands`
+    and :meth:`~nvmath.distributed.linalg.advanced.Matmul.reset_operands_unchecked` so
+    that both update only the supplied quantization scales and reuse compatible device
+    buffers.

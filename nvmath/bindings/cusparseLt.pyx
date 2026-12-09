@@ -2,11 +2,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 0.7.1 to 0.8.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 0.7.1 to 0.8.1. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
-
-from enum import IntEnum as _IntEnum
 
 import numpy as _numpy
 
@@ -47,20 +60,20 @@ cdef extern from *:
 
 
 
-class Sparsity(_IntEnum):
+class Sparsity(_cyb_IntEnum):
     """
     See `cusparseLtSparsity_t`.
     """
     SPARSITY_50_PERCENT = CUSPARSELT_SPARSITY_50_PERCENT
 
-class MatDescAttribute(_IntEnum):
+class MatDescAttribute(_cyb_IntEnum):
     """
     See `cusparseLtMatDescAttribute_t`.
     """
     NUM_BATCHES = CUSPARSELT_MAT_NUM_BATCHES
     BATCH_STRIDE = CUSPARSELT_MAT_BATCH_STRIDE
 
-class ComputeType(_IntEnum):
+class ComputeType(_cyb_IntEnum):
     """
     See `cusparseComputeType`.
     """
@@ -68,7 +81,7 @@ class ComputeType(_IntEnum):
     COMPUTE_16F = CUSPARSE_COMPUTE_16F
     COMPUTE_32F = CUSPARSE_COMPUTE_32F
 
-class MatmulDescAttribute(_IntEnum):
+class MatmulDescAttribute(_cyb_IntEnum):
     """
     See `cusparseLtMatmulDescAttribute_t`.
     """
@@ -93,7 +106,7 @@ class MatmulDescAttribute(_IntEnum):
     D_SCALE_POINTER = CUSPARSELT_MATMUL_D_SCALE_POINTER
     D_OUT_SCALE_POINTER = CUSPARSELT_MATMUL_D_OUT_SCALE_POINTER
 
-class MatmulMatrixScale(_IntEnum):
+class MatmulMatrixScale(_cyb_IntEnum):
     """
     See `cusparseLtMatmulMatrixScale_t`.
     """
@@ -102,13 +115,13 @@ class MatmulMatrixScale(_IntEnum):
     VEC32_UE4M3 = CUSPARSELT_MATMUL_MATRIX_SCALE_VEC32_UE4M3
     VEC64_UE8M0 = CUSPARSELT_MATMUL_MATRIX_SCALE_VEC64_UE8M0
 
-class MatmulAlg(_IntEnum):
+class MatmulAlg(_cyb_IntEnum):
     """
     See `cusparseLtMatmulAlg_t`.
     """
     DEFAULT = CUSPARSELT_MATMUL_ALG_DEFAULT
 
-class MatmulAlgAttribute(_IntEnum):
+class MatmulAlgAttribute(_cyb_IntEnum):
     """
     See `cusparseLtMatmulAlgAttribute_t`.
     """
@@ -119,7 +132,7 @@ class MatmulAlgAttribute(_IntEnum):
     SPLIT_K_MODE = CUSPARSELT_MATMUL_SPLIT_K_MODE
     SPLIT_K_BUFFERS = CUSPARSELT_MATMUL_SPLIT_K_BUFFERS
 
-class SplitKMode(_IntEnum):
+class SplitKMode(_cyb_IntEnum):
     """
     See `cusparseLtSplitKMode_t`.
     """
@@ -131,7 +144,7 @@ class SplitKMode(_IntEnum):
     SPLITK = CUSPARSELT_SPLITK
     STREAMK = CUSPARSELT_STREAMK
 
-class PruneAlg(_IntEnum):
+class PruneAlg(_cyb_IntEnum):
     """
     See `cusparseLtPruneAlg_t`.
     """
@@ -166,15 +179,21 @@ cpdef inline check_status(int status):
 
 cpdef str get_error_name(cusparseStatus_t status):
     """See `cusparseLtGetErrorName`."""
+    cdef const char *_output_cstr_
     cdef bytes _output_
-    _output_ = cusparseLtGetErrorName(status)
+    with nogil:
+        _output_cstr_ = cusparseLtGetErrorName(status)
+    _output_ = _output_cstr_
     return _output_.decode()
 
 
 cpdef str get_error_string(cusparseStatus_t status):
     """See `cusparseLtGetErrorString`."""
+    cdef const char *_output_cstr_
     cdef bytes _output_
-    _output_ = cusparseLtGetErrorString(status)
+    with nogil:
+        _output_cstr_ = cusparseLtGetErrorString(status)
+    _output_ = _output_cstr_
     return _output_.decode()
 
 
@@ -239,10 +258,10 @@ cdef dict mat_desc_attribute_sizes = {
 }
 
 cpdef get_mat_desc_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatDescAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatDescAttribute` attribute.
 
     Args:
-        attr (MatDescAttribute): The attribute to query.
+        attr (:class:`MatDescAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -301,10 +320,10 @@ cdef dict matmul_desc_attribute_sizes = {
 }
 
 cpdef get_matmul_desc_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulDescAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulDescAttribute` attribute.
 
     Args:
-        attr (MatmulDescAttribute): The attribute to query.
+        attr (:class:`MatmulDescAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -349,10 +368,10 @@ cdef dict matmul_alg_attribute_sizes = {
 }
 
 cpdef get_matmul_alg_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulAlgAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulAlgAttribute` attribute.
 
     Args:
-        attr (MatmulAlgAttribute): The attribute to query.
+        attr (:class:`MatmulAlgAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -549,3 +568,4 @@ cpdef void matmul_plan_destroy(intptr_t plan_ptr) except *:
     if plan_ptr != 0:
         _matmul_plan_destroy(plan_ptr)
         aligned_free_wrapper(<void*>plan_ptr)
+del _cyb_IntEnum

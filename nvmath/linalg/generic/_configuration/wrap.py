@@ -9,6 +9,7 @@ abbreviation mapping, function name generation, and provides unified access with
 handle and stream management.
 """
 
+import logging
 import typing
 
 import nvmath.bindings.cublas as cublas
@@ -18,16 +19,6 @@ from nvmath._internal.utils import LoggerLike
 from nvmath.bindings._internal.utils import FunctionNotFoundError
 from nvmath.internal import typemaps, utils
 from nvmath.linalg._internal.utils import get_handle
-
-
-def get_value_zeroth_element(array):
-    """Returns the value of zeroth element."""
-    return array[0]
-
-
-def get_address_zeroth_element(array):
-    """Returns the memory address of the zeroth element."""
-    return array.ctypes.data
 
 
 def _blas_dtype_abbreviation(dtype: typemaps.cudaDataType) -> str:
@@ -56,7 +47,8 @@ def _netlib_mm_function_name(dtype: typemaps.cudaDataType, matrix_descr_abbrevia
 def _cublas_mm_function_name(
     dtype: typemaps.cudaDataType,
     matrix_descr_abbreviation: str,
-    batch_type: typing.Literal["", "stride", "group"] = "",
+    batch_type: typing.Literal["", "stride", "group"],
+    ilp64: bool,
 ) -> str:
     """Return a cuBLAS API Level-3 function name based on the parameters."""
     match batch_type:
@@ -68,7 +60,8 @@ def _cublas_mm_function_name(
             suffix = ""
         case _:
             raise ValueError("batch_type is invalid.")
-    return _netlib_mm_function_name(dtype, matrix_descr_abbreviation) + suffix
+    ilp64_suffix = "_64" if ilp64 else ""
+    return _netlib_mm_function_name(dtype, matrix_descr_abbreviation) + suffix + ilp64_suffix
 
 
 def cublas_mm_function(
@@ -76,14 +69,15 @@ def cublas_mm_function(
     dtype: typemaps.cudaDataType,
     matrix_descr_abbreviation: str,
     logger: LoggerLike,
-    batch_type: typing.Literal["", "stride", "group"] = "",
+    batch_type: typing.Literal["", "stride", "group"],
+    ilp64: bool,
 ) -> typing.Callable:
     """Return a cublas API Level-3 function from nvmath.bindings.cublas."""
     # We get the cublas handle and set the stream here because other BLAS implementations do
     # not have these constructs
     assert isinstance(execution, ExecutionCUDA)
     handle = get_handle(device_id=execution.device_id, binding="cublas")
-    function_name = _cublas_mm_function_name(dtype, matrix_descr_abbreviation, batch_type)
+    function_name = _cublas_mm_function_name(dtype, matrix_descr_abbreviation, batch_type, ilp64)
     try:
         function = getattr(cublas, function_name)
         try:
@@ -97,7 +91,8 @@ def cublas_mm_function(
 
         wrapped_with_handle_and_stream.__name__ = function.__name__
 
-        logger.debug("Loaded a cuBLAS API function named %s", function.__name__)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Loaded a cuBLAS API function named %s", function.__name__)
         return wrapped_with_handle_and_stream
     except (AttributeError, FunctionNotFoundError) as e:
         # The user may try to call a newer function with older cuBLAS.
@@ -118,7 +113,8 @@ def cublas_enum_mapper(enum):
 def _nvpl_mm_function_name(
     dtype: typemaps.cudaDataType,
     matrix_descr_abbreviation: str,
-    batch_type: typing.Literal["", "stride", "group"] = "",
+    batch_type: typing.Literal["", "stride", "group"],
+    ilp64: bool,
 ) -> str:
     """Return an NVPL API Level-3 function name based on the parameters."""
     match batch_type:
@@ -130,7 +126,8 @@ def _nvpl_mm_function_name(
             suffix = ""
         case _:
             raise ValueError("batch_type is invalid.")
-    return _netlib_mm_function_name(dtype, matrix_descr_abbreviation) + suffix
+    ilp64_suffix = "_64" if ilp64 else ""
+    return _netlib_mm_function_name(dtype, matrix_descr_abbreviation) + suffix + ilp64_suffix
 
 
 def nvpl_mm_function(
@@ -138,14 +135,15 @@ def nvpl_mm_function(
     dtype: typemaps.cudaDataType,
     matrix_descr_abbreviation: str,
     logger: LoggerLike,
-    batch_type: typing.Literal["", "stride", "group"] = "",
+    batch_type: typing.Literal["", "stride", "group"],
+    ilp64: bool,
 ) -> typing.Callable:
     """Return an NVPL API Level-3 function from nvmath.bindings.nvpl.blas."""
     if matrix_descr_abbreviation == "tr":
         # FIXME: Reconcile API differences
         raise NotImplementedError("trmm on CPU is unsupported at this time because the cuBLAS API differs.")
     assert isinstance(execution, ExecutionCPU)
-    function_name = _nvpl_mm_function_name(dtype, matrix_descr_abbreviation, batch_type)
+    function_name = _nvpl_mm_function_name(dtype, matrix_descr_abbreviation, batch_type, ilp64)
     try:
         function = getattr(blas, function_name)
         try:
@@ -154,6 +152,7 @@ def nvpl_mm_function(
             pass
 
         new_num_threads = 0 if execution.num_threads is None else execution.num_threads
+        log_debug = logger.isEnabledFor(logging.DEBUG)
 
         for set_num_threads_local_name in [
             "set_num_threads_local",
@@ -165,10 +164,12 @@ def nvpl_mm_function(
                 old_num_threads = set_num_threads_local(new_num_threads)
                 set_num_threads_local(old_num_threads)
             except FunctionNotFoundError as e:
-                logger.debug(e)
+                if log_debug:
+                    logger.debug(e)
                 pass
             else:
-                logger.debug(f"function {set_num_threads_local_name} is valid.")
+                if log_debug:
+                    logger.debug(f"function {set_num_threads_local_name} is valid.")
                 break
         else:
             # If none of the local setting functions are valid, implement a dummy function
@@ -182,7 +183,8 @@ def nvpl_mm_function(
 
         wrapped_with_threads_and_stream.__name__ = function.__name__
 
-        logger.debug("Loaded a NVPL BLAS API function named %s", function.__name__)
+        if log_debug:
+            logger.debug("Loaded a NVPL BLAS API function named %s", function.__name__)
         return wrapped_with_threads_and_stream
     except (AttributeError, FunctionNotFoundError) as e:
         # The user may try to call a newer function with older cuBLAS.

@@ -6,9 +6,11 @@ import numpy as np
 import pytest
 import scipy.stats as stats
 
+import nvmath.device.random as R
 from nvmath.device.random import Compile
 
 from ..helpers import AssertFilesClosed
+from ..utils.common_axes import all_compiler_params
 from . import distributions, generators
 from .utils import (
     all_supported_configs,
@@ -43,11 +45,13 @@ then become much faster.
         distributions.Normal(),
     ),
 )
-def test_distribution(distribution, dtype_name, generator, nsamples, threads, blocks, group_size):
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_distribution(compiler, distribution, dtype_name, generator, nsamples, threads, blocks, group_size):
     """
     Tests if the generated distribution is as expected.
     """
     generated = prepare_states_and_generate(
+        compiler=compiler,
         distribution=distribution,
         dtype_name=dtype_name,
         generator=generator,
@@ -94,7 +98,8 @@ def test_distribution(distribution, dtype_name, generator, nsamples, threads, bl
         distributions.Poisson(12), distributions.LogNormal(2, 1.1), distributions.Uniform(), distributions.Normal()
     ),
 )
-def test_seeds(distribution, dtype_name, generator, nsamples, threads, blocks, group_size):
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_seeds(compiler, distribution, dtype_name, generator, nsamples, threads, blocks, group_size):
     """
     Tests if seeding works, i.e. same seeds results in same sequences and different seeds
     result in different sequences.
@@ -102,6 +107,7 @@ def test_seeds(distribution, dtype_name, generator, nsamples, threads, blocks, g
 
     def generate_with_seed(seed):
         return prepare_states_and_generate(
+            compiler=compiler,
             distribution=distribution,
             dtype_name=dtype_name,
             generator=generator,
@@ -135,7 +141,8 @@ def test_seeds(distribution, dtype_name, generator, nsamples, threads, blocks, g
     "generator",
     [pytest.param(g(), id=g().name()) for g in generators.GENERATORS if g().supports_skipahead()],
 )
-def test_skipahead(generator, threads, blocks):
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_skipahead(compiler, generator, threads, blocks):
     """
     Tests if seeding works, i.e. same seeds results in same sequences and different seeds
     result in different sequences.
@@ -143,12 +150,13 @@ def test_skipahead(generator, threads, blocks):
 
     seed = 765
     nthreads = threads * blocks
-    states1 = prepare_states(generator=generator, seed=seed, threads=threads, blocks=blocks)
-    states2 = prepare_states(generator=generator, seed=seed, threads=threads, blocks=blocks)
-    states3 = prepare_states(generator=generator, seed=seed, threads=threads, blocks=blocks, offset=17)
+    states1 = prepare_states(compiler=compiler, generator=generator, seed=seed, threads=threads, blocks=blocks)
+    states2 = prepare_states(compiler=compiler, generator=generator, seed=seed, threads=threads, blocks=blocks)
+    states3 = prepare_states(compiler=compiler, generator=generator, seed=seed, threads=threads, blocks=blocks, offset=17)
 
     def gen(states, n):
         return generate_random_numbers(
+            compiler=compiler,
             states=states,
             distribution=distributions.Uniform(),
             dtype_name="float",
@@ -158,7 +166,7 @@ def test_skipahead(generator, threads, blocks):
         )
 
     def skip(states, ns):
-        return per_thread_skipahead(blocks=blocks, threads=threads, states=states, ns=ns)
+        return per_thread_skipahead(compiler=compiler, blocks=blocks, threads=threads, states=states, ns=ns)
 
     def gen_all():
         return (
@@ -208,7 +216,8 @@ def test_skipahead(generator, threads, blocks):
     "generator",
     [pytest.param(g(), id=g().name()) for g in generators.GENERATORS if g().supports_skipahead_subsequence()],
 )
-def test_skipahead_sequence(generator, threads, blocks):
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_skipahead_sequence(compiler, generator, threads, blocks):
     """
     Tests if seeding works, i.e. same seeds results in same sequences and different seeds
     result in different sequences.
@@ -216,11 +225,12 @@ def test_skipahead_sequence(generator, threads, blocks):
 
     seed = 100
     nthreads = threads * blocks
-    states1 = prepare_states(generator=generator, seed=seed, threads=threads, blocks=blocks)
-    states2 = prepare_states(generator=generator, seed=seed, threads=threads, blocks=blocks)
+    states1 = prepare_states(compiler=compiler, generator=generator, seed=seed, threads=threads, blocks=blocks)
+    states2 = prepare_states(compiler=compiler, generator=generator, seed=seed, threads=threads, blocks=blocks)
 
     def gen(states):
         return generate_random_numbers(
+            compiler=compiler,
             states=states,
             distribution=distributions.Uniform(),
             dtype_name="double",
@@ -233,7 +243,9 @@ def test_skipahead_sequence(generator, threads, blocks):
         return gen(states1), gen(states2)
 
     def skip_sequence(states, ns):
-        return per_thread_skipahead_sequence(generator=generator, blocks=blocks, threads=threads, states=states, ns=ns)
+        return per_thread_skipahead_sequence(
+            compiler=compiler, generator=generator, blocks=blocks, threads=threads, states=states, ns=ns
+        )
 
     a1, a2 = gen_all()
     assert np.all(a1 == a2)  # (0:0, 1:0, 2:0, ...) (0:0, 1:0, 2:0, ...)
@@ -247,6 +259,35 @@ def test_skipahead_sequence(generator, threads, blocks):
     skip_sequence(states2, nthreads - np.arange(nthreads) - 1)
     c1, c2 = gen_all()
     assert np.all(c1 == c2)  # (n:2, n:2, n:2, ...) (n:2, n:2, n:2, ...)
+
+
+@pytest.mark.parametrize("index_dtype", (np.int32, np.uint32, np.int64), ids=lambda t: t.__name__)
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test_argument_types(compiler, index_dtype):
+    cuda = compiler.runtime
+    threads, blocks = 32, 2
+    nthreads = threads * blocks
+    compiled_apis = Compile(cc=None)
+
+    @cuda.jit(link=compiled_apis.files, extensions=compiled_apis.extension)
+    def reference(states, result):
+        i = cuda.grid(1)
+        R.init(np.uint64(1234), np.uint64(i), np.uint64(0), states[i])
+        result[i] = R.uniform(states[i])
+
+    @cuda.jit(link=compiled_apis.files, extensions=compiled_apis.extension)
+    def mixed(states, result):
+        i = index_dtype(cuda.grid(1))
+        R.init(np.int32(1234), i, 0, states[i])
+        result[i] = R.uniform(states[i])
+
+    def run(kernel):
+        states = R.StatesXORWOW(nthreads)
+        result = cuda.to_device(np.zeros(nthreads, dtype=np.float32))
+        kernel[blocks, threads](states, result)
+        return result.copy_to_host()
+
+    assert np.array_equal(run(mixed), run(reference))
 
 
 def test_files_closed():

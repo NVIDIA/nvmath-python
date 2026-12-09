@@ -21,8 +21,8 @@ def pytest_collection_modifyitems(config, items):
     and generate test seeds
     """
     # starting cutensor 2.3.0, support only compute capability > 7.0
-    if Device().compute_capability <= (7, 0):
-        skip_marker = pytest.mark.skip(reason="cuTensor 2.3.1+ requires compute capability > 7.0")
+    if Device().compute_capability < (7, 5):
+        skip_marker = pytest.mark.skip(reason="cuTensor 2.3.1+ requires compute capability >= 7.5 (Turing+)")
         for item in items:
             item.add_marker(skip_marker)
 

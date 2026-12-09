@@ -2,47 +2,45 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import _cython_3_2_5
+import _cython_3_3_1
 import enum
 from typing import Any, Callable, ClassVar
 
 __pyx_capi__: dict
 __test__: dict
-check_status: _cython_3_2_5.cython_function_or_method
-create_generator: _cython_3_2_5.cython_function_or_method
-create_generator_host: _cython_3_2_5.cython_function_or_method
-create_poisson_distribution: _cython_3_2_5.cython_function_or_method
-destroy_distribution: _cython_3_2_5.cython_function_or_method
-destroy_generator: _cython_3_2_5.cython_function_or_method
-generate: _cython_3_2_5.cython_function_or_method
-generate_binomial: _cython_3_2_5.cython_function_or_method
-generate_binomial_method: _cython_3_2_5.cython_function_or_method
-generate_log_normal: _cython_3_2_5.cython_function_or_method
-generate_log_normal_double: _cython_3_2_5.cython_function_or_method
-generate_long_long: _cython_3_2_5.cython_function_or_method
-generate_normal: _cython_3_2_5.cython_function_or_method
-generate_normal_double: _cython_3_2_5.cython_function_or_method
-generate_poisson: _cython_3_2_5.cython_function_or_method
-generate_poisson_method: _cython_3_2_5.cython_function_or_method
-generate_seeds: _cython_3_2_5.cython_function_or_method
-generate_uniform: _cython_3_2_5.cython_function_or_method
-generate_uniform_double: _cython_3_2_5.cython_function_or_method
-get_direction_vectors32: _cython_3_2_5.cython_function_or_method
-get_direction_vectors64: _cython_3_2_5.cython_function_or_method
-get_property: _cython_3_2_5.cython_function_or_method
-get_scramble_constants32: _cython_3_2_5.cython_function_or_method
-get_scramble_constants64: _cython_3_2_5.cython_function_or_method
-get_version: _cython_3_2_5.cython_function_or_method
-set_generator_offset: _cython_3_2_5.cython_function_or_method
-set_generator_ordering: _cython_3_2_5.cython_function_or_method
-set_pseudo_random_generator_seed: _cython_3_2_5.cython_function_or_method
-set_quasi_random_generator_dimensions: _cython_3_2_5.cython_function_or_method
-set_stream: _cython_3_2_5.cython_function_or_method
+check_status: _cython_3_3_1.cython_function_or_method
+create_generator: _cython_3_3_1.cython_function_or_method
+create_generator_host: _cython_3_3_1.cython_function_or_method
+create_poisson_distribution: _cython_3_3_1.cython_function_or_method
+destroy_distribution: _cython_3_3_1.cython_function_or_method
+destroy_generator: _cython_3_3_1.cython_function_or_method
+generate: _cython_3_3_1.cython_function_or_method
+generate_binomial: _cython_3_3_1.cython_function_or_method
+generate_binomial_method: _cython_3_3_1.cython_function_or_method
+generate_log_normal: _cython_3_3_1.cython_function_or_method
+generate_log_normal_double: _cython_3_3_1.cython_function_or_method
+generate_long_long: _cython_3_3_1.cython_function_or_method
+generate_normal: _cython_3_3_1.cython_function_or_method
+generate_normal_double: _cython_3_3_1.cython_function_or_method
+generate_poisson: _cython_3_3_1.cython_function_or_method
+generate_poisson_method: _cython_3_3_1.cython_function_or_method
+generate_seeds: _cython_3_3_1.cython_function_or_method
+generate_uniform: _cython_3_3_1.cython_function_or_method
+generate_uniform_double: _cython_3_3_1.cython_function_or_method
+get_direction_vectors32: _cython_3_3_1.cython_function_or_method
+get_direction_vectors64: _cython_3_3_1.cython_function_or_method
+get_property: _cython_3_3_1.cython_function_or_method
+get_scramble_constants32: _cython_3_3_1.cython_function_or_method
+get_scramble_constants64: _cython_3_3_1.cython_function_or_method
+get_version: _cython_3_3_1.cython_function_or_method
+set_generator_offset: _cython_3_3_1.cython_function_or_method
+set_generator_ordering: _cython_3_3_1.cython_function_or_method
+set_pseudo_random_generator_seed: _cython_3_3_1.cython_function_or_method
+set_quasi_random_generator_dimensions: _cython_3_3_1.cython_function_or_method
+set_stream: _cython_3_3_1.cython_function_or_method
 
 class DirectionVectorSet(enum.IntEnum):
     """
-    CURAND choice of direction vector set
-
     See `curandDirectionVectorSet`.
     """
     __new__: ClassVar[Callable] = ...
@@ -95,8 +93,6 @@ class Method(enum.IntEnum):
 
 class Ordering(enum.IntEnum):
     """
-    CURAND ordering of results in memory
-
     See `curandOrdering`.
     """
     __new__: ClassVar[Callable] = ...
@@ -120,8 +116,6 @@ class Ordering(enum.IntEnum):
 
 class RngType(enum.IntEnum):
     """
-    CURAND generator types
-
     See `curandRngType`.
     """
     __new__: ClassVar[Callable] = ...
@@ -151,8 +145,6 @@ class RngType(enum.IntEnum):
 
 class Status(enum.IntEnum):
     """
-    CURAND function call status types
-
     See `curandStatus`.
     """
     __new__: ClassVar[Callable] = ...

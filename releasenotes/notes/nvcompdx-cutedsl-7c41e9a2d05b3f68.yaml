@@ -1,0 +1,14 @@
+---
+features:
+  - |
+    The nvCOMPDx device functions (:class:`nvmath.device.Compressor`) can be called from
+    CuTe DSL (experimental) kernels with
+    ``Compressor.execute(input, output, input_size, output_size, shmem, tmp)``, taking
+    ``cute.Tensor`` or ``cute.Pointer`` buffers. The compressor traits are plain Python
+    integers usable inside kernels. New CuTe DSL examples, mirroring the nvCOMPDx samples
+    in CUDALibrarySamples, cover warp-level LZ4, block-level ANS, and fused ANS
+    decompression with a reduction.
+  - |
+    Added ``nvmath.device.get_compressor_universal_fatbin``, which returns the universal
+    nvCOMPDx fatbin that third-party compilers must link together with the LTO-IR from
+    ``nvmath.device.compile_compressor_execute``.

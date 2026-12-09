@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fixed :func:`nvmath.linalg.matmul` incorrectly rejecting a complex128 triangular
+    matrix multiplication (TRMM) with the triangular operand on the right, a single output
+    row, and 256 or more columns on every backend. This configuration is only unsupported by
+    cuBLAS 12.

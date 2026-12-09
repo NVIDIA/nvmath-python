@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fixed incorrect results in :class:`nvmath.linalg.advanced.Matmul` and
+    :class:`nvmath.sparse.Matmul` for operands with a singleton batch axis
+    of stride 0 (for example, created with ``expand`` or ``as_strided``)
+    alongside a non-singleton batch axis.

@@ -453,3 +453,83 @@ cdef commondxStatusType cusolverdxFinalizeCodes(commondxCode code, size_t count,
 
 cdef commondxStatusType curanddxFinalizeCodes(commondxCode code, size_t count, const curanddxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
     return _mathdx._curanddxFinalizeCodes(code, count, handles)
+
+
+cdef commondxStatusType nvcompdxGetVersion(int* major, int* minor, int* patch) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetVersion(major, minor, patch)
+
+
+cdef commondxStatusType nvcompdxCreateDescriptor(nvcompdxDescriptor* handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxCreateDescriptor(handle)
+
+
+cdef commondxStatusType nvcompdxSetOperatorInt64(nvcompdxDescriptor handle, nvcompdxOperatorType op, long long int value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxSetOperatorInt64(handle, op, value)
+
+
+cdef commondxStatusType nvcompdxSetOperatorInt64s(nvcompdxDescriptor handle, nvcompdxOperatorType op, size_t count, const long long int* array) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxSetOperatorInt64s(handle, op, count, array)
+
+
+cdef commondxStatusType nvcompdxSetOptionStr(nvcompdxDescriptor handle, commondxOption opt, const char* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxSetOptionStr(handle, opt, value)
+
+
+cdef commondxStatusType nvcompdxGetTraitInt64(nvcompdxDescriptor handle, nvcompdxTraitType trait, long long int* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetTraitInt64(handle, trait, value)
+
+
+cdef commondxStatusType nvcompdxGetTraitInt64s(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t count, long long int* values) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetTraitInt64s(handle, trait, count, values)
+
+
+cdef commondxStatusType nvcompdxGetTraitStrSize(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t* size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetTraitStrSize(handle, trait, size)
+
+
+cdef commondxStatusType nvcompdxGetTraitStr(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t size, char* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetTraitStr(handle, trait, size, value)
+
+
+cdef commondxStatusType nvcompdxGetLTOIRSize(nvcompdxDescriptor handle, size_t* lto_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetLTOIRSize(handle, lto_size)
+
+
+cdef commondxStatusType nvcompdxGetLTOIR(nvcompdxDescriptor handle, size_t size, void* lto) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetLTOIR(handle, size, lto)
+
+
+cdef commondxStatusType nvcompdxGetUniversalFATBINSize(nvcompdxDescriptor handle, size_t* fatbin_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetUniversalFATBINSize(handle, fatbin_size)
+
+
+cdef commondxStatusType nvcompdxGetUniversalFATBIN(nvcompdxDescriptor handle, size_t fatbin_size, void* fatbin) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxGetUniversalFATBIN(handle, fatbin_size, fatbin)
+
+
+cdef commondxStatusType nvcompdxFinalizeCode(commondxCode code, nvcompdxDescriptor handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxFinalizeCode(code, handle)
+
+
+cdef commondxStatusType nvcompdxFinalizeCodes(commondxCode code, size_t count, const nvcompdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxFinalizeCodes(code, count, handles)
+
+
+cdef commondxStatusType nvcompdxDestroyDescriptor(nvcompdxDescriptor handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    return _mathdx._nvcompdxDestroyDescriptor(handle)
+
+
+cdef const char* nvcompdxOperatorTypeToStr(nvcompdxOperatorType op) except?NULL nogil:
+    return _mathdx._nvcompdxOperatorTypeToStr(op)
+
+
+cdef const char* nvcompdxTraitTypeToStr(nvcompdxTraitType trait) except?NULL nogil:
+    return _mathdx._nvcompdxTraitTypeToStr(trait)
+
+
+cdef const char* nvcompdxAlgorithmToStr(nvcompdxAlgorithm algo) except?NULL nogil:
+    return _mathdx._nvcompdxAlgorithmToStr(algo)
+
+
+cdef const char* nvcompdxDirectionToStr(nvcompdxDirection dir) except?NULL nogil:
+    return _mathdx._nvcompdxDirectionToStr(dir)

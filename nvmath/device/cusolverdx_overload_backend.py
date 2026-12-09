@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from enum import Enum
+from enum import StrEnum
 from typing import Literal, NamedTuple
 
 from nvmath.device import (
@@ -16,7 +16,7 @@ from nvmath.device import (
     QRMultiply,
     TriangularSolver,
 )
-from nvmath.device.cusolverdx_backend import _ENABLE_CUSOLVERDX_0_3
+from nvmath.device.cusolverdx_backend import _ENABLE_CUSOLVERDX_0_4
 
 # ==========================
 # Data: Solver Configuration
@@ -46,24 +46,27 @@ _SOLVER_PROPS = [
     "k",
     "a_arrangement",
     "b_arrangement",
+    "c_arrangement",
     "lda",
     "ldb",
+    "ldc",
     "info_type",
     "ipiv_type",
     "tau_type",
     "block_size",
 ]
 
-if _ENABLE_CUSOLVERDX_0_3:
+if _ENABLE_CUSOLVERDX_0_4:
     _SOLVER_PROPS.append("workspace_size")
     _SOLVER_DEFINITION_ARGS.append("job")
+    _SOLVER_DEFINITION_ARGS.append("eig_type")
 
 # ==========================
 # Dispatch Data Structures
 # ==========================
 
 
-class _ArgType(str, Enum):
+class _ArgType(StrEnum):
     value_type_ptr = "value_type_ptr"
     precision_type_ptr = "precision_type_ptr"
     integer_value = "integer_value"
@@ -423,7 +426,7 @@ _DISPATCH_DATA = [
     ),
 ]
 
-_DISPATCH_DATA_CUSOLVERDX_0_3 = [
+_DISPATCH_DATA_CUSOLVERDX_0_4 = [
     _FunctionSignatures(
         function="gtsv_no_pivot",
         signatures=[
@@ -507,6 +510,56 @@ _DISPATCH_DATA_CUSOLVERDX_0_3 = [
         ],
     ),
     _FunctionSignatures(
+        function="hegst",
+        signatures=[
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="b"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                ],
+            ),
+            _Signature(
+                api="runtime_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.integer_value, name="lda"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="b"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldb"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                ],
+            ),
+        ],
+    ),
+    _FunctionSignatures(
+        function="hegv",
+        signatures=[
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="b"),
+                    _Arg(arg_type=_ArgType.precision_type_ptr, name="lambda"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+            _Signature(
+                api="runtime_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.integer_value, name="lda"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="b"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldb"),
+                    _Arg(arg_type=_ArgType.precision_type_ptr, name="lambda"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+        ],
+    ),
+    _FunctionSignatures(
         function="ungqr",
         signatures=[
             _Signature(
@@ -546,10 +599,114 @@ _DISPATCH_DATA_CUSOLVERDX_0_3 = [
             ),
         ],
     ),
+    _FunctionSignatures(
+        function="modified_lu",
+        signatures=[
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="Q"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="S"),
+                ],
+            ),
+            _Signature(
+                api="runtime_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="Q"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldq"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="S"),
+                ],
+            ),
+        ],
+    ),
+    _FunctionSignatures(
+        function="bdsvd",
+        signatures=[
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="d"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="e"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="d"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="e"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="U"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="VT"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+            _Signature(
+                api="runtime_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="d"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="e"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="U"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldu"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="VT"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldvt"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+        ],
+    ),
+    _FunctionSignatures(
+        function="gesvd",
+        signatures=[
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.precision_type_ptr, name="sigma"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+            _Signature(
+                api="runtime_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.integer_value, name="lda"),
+                    _Arg(arg_type=_ArgType.precision_type_ptr, name="sigma"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+            _Signature(
+                api="compiled_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.precision_type_ptr, name="sigma"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="U"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="VT"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+            _Signature(
+                api="runtime_leading_dim",
+                args=[
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="a"),
+                    _Arg(arg_type=_ArgType.integer_value, name="lda"),
+                    _Arg(arg_type=_ArgType.precision_type_ptr, name="sigma"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="U"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldu"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="VT"),
+                    _Arg(arg_type=_ArgType.integer_value, name="ldvt"),
+                    _Arg(arg_type=_ArgType.value_type_ptr, name="workspace"),
+                    _Arg(arg_type=_ArgType.int32_ptr, name="info"),
+                ],
+            ),
+        ],
+    ),
 ]
 
-if _ENABLE_CUSOLVERDX_0_3:
-    _DISPATCH_DATA += _DISPATCH_DATA_CUSOLVERDX_0_3
+if _ENABLE_CUSOLVERDX_0_4:
+    _DISPATCH_DATA += _DISPATCH_DATA_CUSOLVERDX_0_4
 
 
 def _get_function_signatures(function: str) -> list[_Signature] | None:
@@ -566,7 +723,7 @@ def _get_function_signatures(function: str) -> list[_Signature] | None:
 # =========================
 
 
-class _UserApiDispatchFactory(str, Enum):
+class _UserApiDispatchFactory(StrEnum):
     solve_factory = "solve_factory"
     factorize_factory = "factorize_factory"
     triangular_solve_factory = "triangular_solve_factory"
@@ -583,7 +740,7 @@ class _UserApiSolverDispatch(NamedTuple):
     expected_lds: list[Literal["lda", "ldb", "ldc"]]  # list of expected leading dimensions
 
 
-class _UserApiDeviceMethod(str, Enum):
+class _UserApiDeviceMethod(StrEnum):
     a_strides = "a_strides"
     b_strides = "b_strides"
     c_strides = "c_strides"

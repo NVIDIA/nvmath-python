@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    Fixed an issue in :class:`nvmath.linalg.advanced.Matmul`,
+    :class:`nvmath.sparse.Matmul`, and
+    :class:`nvmath.distributed.linalg.advanced.Matmul` where the ``qualifiers`` array
+    passed by the user could be modified. When operands were conjugated PyTorch tensors,
+    reusing the same ``qualifiers`` array across calls gave incorrect results, and passing
+    a read-only array raised an error.
+  - |
+    :class:`nvmath.linalg.advanced.Matmul`, :class:`nvmath.sparse.Matmul`, and
+    :class:`nvmath.distributed.linalg.advanced.Matmul` now raise a ``ValueError`` if
+    ``qualifiers`` is not a NumPy array of length 3.

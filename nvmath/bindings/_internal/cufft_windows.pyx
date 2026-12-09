@@ -2,67 +2,73 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import os
-import site
-import threading
+# <<<< PREAMBLE CONTENT >>>>
 
-from .utils import FunctionNotFoundError, NotSupportedError
+from cpython cimport (
+    PyMem_Free as _cyb_PyMem_Free,
+    PyUnicode_AsWideCharString as _cyb_PyUnicode_AsWideCharString,
+)
+from libc.stddef cimport wchar_t as _cyb_wchar_t
+from libc.stdint cimport (
+    intptr_t,
+    uintptr_t,
+)
 
-from cuda.pathfinder import load_nvidia_dynamic_lib
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
+cdef extern from "<windows.h>":
+    void* _cyb_LoadLibraryExW "LoadLibraryExW"(const _cyb_wchar_t*, void*, unsigned long) nogil
     ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+    unsigned long _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32 "LOAD_LIBRARY_SEARCH_SYSTEM32"
 
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
+import threading as _cyb_threading
 
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
+cdef int _cyb_get_cuda_version():
     cdef int err, driver_ver = 0
+    cdef _cyb_wchar_t* wpath = _cyb_PyUnicode_AsWideCharString("nvcuda.dll", NULL)
+    cdef uintptr_t handle
 
     # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    with nogil:
+        handle = <uintptr_t>_cyb_LoadLibraryExW(wpath, NULL, _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    _cyb_PyMem_Free(wpath)
     if handle == 0:
         raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
+    cuDriverGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cuDriverGetVersion')
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -71,13 +77,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cufft_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
+
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cufft_init = False
 
 cdef void* __cufftPlan1d = NULL
 cdef void* __cufftPlan2d = NULL
@@ -137,216 +152,205 @@ cdef void* __cufftGetPlanPropertyInt64 = NULL
 cdef void* __cufftResetPlanProperty = NULL
 cdef void* ____cufftXtSetJITCallback_12_7 = NULL
 
+cdef int _init_cufft() except -1 nogil:
+    global _cyb___py_cufft_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cufft_init: return 0
 
-cdef load_library(const int driver_ver):
-    return load_nvidia_dynamic_lib("cufft")._handle_uint
-
-
-cdef int _check_or_init_cufft() except -1 nogil:
-    global __py_cufft_init
-    if __py_cufft_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cufft_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load library
+        driver_ver = _cyb_get_cuda_version()
         handle = load_library(driver_ver)
-
-        # Load function
         global __cufftPlan1d
-        __cufftPlan1d = GetProcAddress(handle, 'cufftPlan1d')
+        __cufftPlan1d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftPlan1d')
 
         global __cufftPlan2d
-        __cufftPlan2d = GetProcAddress(handle, 'cufftPlan2d')
+        __cufftPlan2d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftPlan2d')
 
         global __cufftPlan3d
-        __cufftPlan3d = GetProcAddress(handle, 'cufftPlan3d')
+        __cufftPlan3d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftPlan3d')
 
         global __cufftPlanMany
-        __cufftPlanMany = GetProcAddress(handle, 'cufftPlanMany')
+        __cufftPlanMany = _cyb_GetProcAddress(<HMODULE>handle, 'cufftPlanMany')
 
         global __cufftMakePlan1d
-        __cufftMakePlan1d = GetProcAddress(handle, 'cufftMakePlan1d')
+        __cufftMakePlan1d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftMakePlan1d')
 
         global __cufftMakePlan2d
-        __cufftMakePlan2d = GetProcAddress(handle, 'cufftMakePlan2d')
+        __cufftMakePlan2d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftMakePlan2d')
 
         global __cufftMakePlan3d
-        __cufftMakePlan3d = GetProcAddress(handle, 'cufftMakePlan3d')
+        __cufftMakePlan3d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftMakePlan3d')
 
         global __cufftMakePlanMany
-        __cufftMakePlanMany = GetProcAddress(handle, 'cufftMakePlanMany')
+        __cufftMakePlanMany = _cyb_GetProcAddress(<HMODULE>handle, 'cufftMakePlanMany')
 
         global __cufftMakePlanMany64
-        __cufftMakePlanMany64 = GetProcAddress(handle, 'cufftMakePlanMany64')
+        __cufftMakePlanMany64 = _cyb_GetProcAddress(<HMODULE>handle, 'cufftMakePlanMany64')
 
         global __cufftGetSizeMany64
-        __cufftGetSizeMany64 = GetProcAddress(handle, 'cufftGetSizeMany64')
+        __cufftGetSizeMany64 = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetSizeMany64')
 
         global __cufftEstimate1d
-        __cufftEstimate1d = GetProcAddress(handle, 'cufftEstimate1d')
+        __cufftEstimate1d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftEstimate1d')
 
         global __cufftEstimate2d
-        __cufftEstimate2d = GetProcAddress(handle, 'cufftEstimate2d')
+        __cufftEstimate2d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftEstimate2d')
 
         global __cufftEstimate3d
-        __cufftEstimate3d = GetProcAddress(handle, 'cufftEstimate3d')
+        __cufftEstimate3d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftEstimate3d')
 
         global __cufftEstimateMany
-        __cufftEstimateMany = GetProcAddress(handle, 'cufftEstimateMany')
+        __cufftEstimateMany = _cyb_GetProcAddress(<HMODULE>handle, 'cufftEstimateMany')
 
         global __cufftCreate
-        __cufftCreate = GetProcAddress(handle, 'cufftCreate')
+        __cufftCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cufftCreate')
 
         global __cufftGetSize1d
-        __cufftGetSize1d = GetProcAddress(handle, 'cufftGetSize1d')
+        __cufftGetSize1d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetSize1d')
 
         global __cufftGetSize2d
-        __cufftGetSize2d = GetProcAddress(handle, 'cufftGetSize2d')
+        __cufftGetSize2d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetSize2d')
 
         global __cufftGetSize3d
-        __cufftGetSize3d = GetProcAddress(handle, 'cufftGetSize3d')
+        __cufftGetSize3d = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetSize3d')
 
         global __cufftGetSizeMany
-        __cufftGetSizeMany = GetProcAddress(handle, 'cufftGetSizeMany')
+        __cufftGetSizeMany = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetSizeMany')
 
         global __cufftGetSize
-        __cufftGetSize = GetProcAddress(handle, 'cufftGetSize')
+        __cufftGetSize = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetSize')
 
         global __cufftSetWorkArea
-        __cufftSetWorkArea = GetProcAddress(handle, 'cufftSetWorkArea')
+        __cufftSetWorkArea = _cyb_GetProcAddress(<HMODULE>handle, 'cufftSetWorkArea')
 
         global __cufftSetAutoAllocation
-        __cufftSetAutoAllocation = GetProcAddress(handle, 'cufftSetAutoAllocation')
+        __cufftSetAutoAllocation = _cyb_GetProcAddress(<HMODULE>handle, 'cufftSetAutoAllocation')
 
         global __cufftExecC2C
-        __cufftExecC2C = GetProcAddress(handle, 'cufftExecC2C')
+        __cufftExecC2C = _cyb_GetProcAddress(<HMODULE>handle, 'cufftExecC2C')
 
         global __cufftExecR2C
-        __cufftExecR2C = GetProcAddress(handle, 'cufftExecR2C')
+        __cufftExecR2C = _cyb_GetProcAddress(<HMODULE>handle, 'cufftExecR2C')
 
         global __cufftExecC2R
-        __cufftExecC2R = GetProcAddress(handle, 'cufftExecC2R')
+        __cufftExecC2R = _cyb_GetProcAddress(<HMODULE>handle, 'cufftExecC2R')
 
         global __cufftExecZ2Z
-        __cufftExecZ2Z = GetProcAddress(handle, 'cufftExecZ2Z')
+        __cufftExecZ2Z = _cyb_GetProcAddress(<HMODULE>handle, 'cufftExecZ2Z')
 
         global __cufftExecD2Z
-        __cufftExecD2Z = GetProcAddress(handle, 'cufftExecD2Z')
+        __cufftExecD2Z = _cyb_GetProcAddress(<HMODULE>handle, 'cufftExecD2Z')
 
         global __cufftExecZ2D
-        __cufftExecZ2D = GetProcAddress(handle, 'cufftExecZ2D')
+        __cufftExecZ2D = _cyb_GetProcAddress(<HMODULE>handle, 'cufftExecZ2D')
 
         global __cufftSetStream
-        __cufftSetStream = GetProcAddress(handle, 'cufftSetStream')
+        __cufftSetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cufftSetStream')
 
         global __cufftDestroy
-        __cufftDestroy = GetProcAddress(handle, 'cufftDestroy')
+        __cufftDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cufftDestroy')
 
         global __cufftGetVersion
-        __cufftGetVersion = GetProcAddress(handle, 'cufftGetVersion')
+        __cufftGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetVersion')
 
         global __cufftGetProperty
-        __cufftGetProperty = GetProcAddress(handle, 'cufftGetProperty')
+        __cufftGetProperty = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetProperty')
 
         global __cufftXtSetGPUs
-        __cufftXtSetGPUs = GetProcAddress(handle, 'cufftXtSetGPUs')
+        __cufftXtSetGPUs = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtSetGPUs')
 
         global __cufftXtMalloc
-        __cufftXtMalloc = GetProcAddress(handle, 'cufftXtMalloc')
+        __cufftXtMalloc = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtMalloc')
 
         global __cufftXtMemcpy
-        __cufftXtMemcpy = GetProcAddress(handle, 'cufftXtMemcpy')
+        __cufftXtMemcpy = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtMemcpy')
 
         global __cufftXtFree
-        __cufftXtFree = GetProcAddress(handle, 'cufftXtFree')
+        __cufftXtFree = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtFree')
 
         global __cufftXtSetWorkArea
-        __cufftXtSetWorkArea = GetProcAddress(handle, 'cufftXtSetWorkArea')
+        __cufftXtSetWorkArea = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtSetWorkArea')
 
         global __cufftXtExecDescriptorC2C
-        __cufftXtExecDescriptorC2C = GetProcAddress(handle, 'cufftXtExecDescriptorC2C')
+        __cufftXtExecDescriptorC2C = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptorC2C')
 
         global __cufftXtExecDescriptorR2C
-        __cufftXtExecDescriptorR2C = GetProcAddress(handle, 'cufftXtExecDescriptorR2C')
+        __cufftXtExecDescriptorR2C = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptorR2C')
 
         global __cufftXtExecDescriptorC2R
-        __cufftXtExecDescriptorC2R = GetProcAddress(handle, 'cufftXtExecDescriptorC2R')
+        __cufftXtExecDescriptorC2R = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptorC2R')
 
         global __cufftXtExecDescriptorZ2Z
-        __cufftXtExecDescriptorZ2Z = GetProcAddress(handle, 'cufftXtExecDescriptorZ2Z')
+        __cufftXtExecDescriptorZ2Z = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptorZ2Z')
 
         global __cufftXtExecDescriptorD2Z
-        __cufftXtExecDescriptorD2Z = GetProcAddress(handle, 'cufftXtExecDescriptorD2Z')
+        __cufftXtExecDescriptorD2Z = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptorD2Z')
 
         global __cufftXtExecDescriptorZ2D
-        __cufftXtExecDescriptorZ2D = GetProcAddress(handle, 'cufftXtExecDescriptorZ2D')
+        __cufftXtExecDescriptorZ2D = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptorZ2D')
 
         global __cufftXtQueryPlan
-        __cufftXtQueryPlan = GetProcAddress(handle, 'cufftXtQueryPlan')
+        __cufftXtQueryPlan = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtQueryPlan')
 
         global __cufftXtClearCallback
-        __cufftXtClearCallback = GetProcAddress(handle, 'cufftXtClearCallback')
+        __cufftXtClearCallback = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtClearCallback')
 
         global __cufftXtSetCallbackSharedSize
-        __cufftXtSetCallbackSharedSize = GetProcAddress(handle, 'cufftXtSetCallbackSharedSize')
+        __cufftXtSetCallbackSharedSize = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtSetCallbackSharedSize')
 
         global __cufftXtMakePlanMany
-        __cufftXtMakePlanMany = GetProcAddress(handle, 'cufftXtMakePlanMany')
+        __cufftXtMakePlanMany = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtMakePlanMany')
 
         global __cufftXtGetSizeMany
-        __cufftXtGetSizeMany = GetProcAddress(handle, 'cufftXtGetSizeMany')
+        __cufftXtGetSizeMany = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtGetSizeMany')
 
         global __cufftXtExec
-        __cufftXtExec = GetProcAddress(handle, 'cufftXtExec')
+        __cufftXtExec = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExec')
 
         global __cufftXtExecDescriptor
-        __cufftXtExecDescriptor = GetProcAddress(handle, 'cufftXtExecDescriptor')
+        __cufftXtExecDescriptor = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtExecDescriptor')
 
         global __cufftXtSetWorkAreaPolicy
-        __cufftXtSetWorkAreaPolicy = GetProcAddress(handle, 'cufftXtSetWorkAreaPolicy')
+        __cufftXtSetWorkAreaPolicy = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtSetWorkAreaPolicy')
 
         global __cufftXtSetJITCallback
-        __cufftXtSetJITCallback = GetProcAddress(handle, 'cufftXtSetJITCallback')
+        __cufftXtSetJITCallback = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtSetJITCallback')
 
         global __cufftXtSetSubformatDefault
-        __cufftXtSetSubformatDefault = GetProcAddress(handle, 'cufftXtSetSubformatDefault')
+        __cufftXtSetSubformatDefault = _cyb_GetProcAddress(<HMODULE>handle, 'cufftXtSetSubformatDefault')
 
         global __cufftSetPlanPropertyInt64
-        __cufftSetPlanPropertyInt64 = GetProcAddress(handle, 'cufftSetPlanPropertyInt64')
+        __cufftSetPlanPropertyInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cufftSetPlanPropertyInt64')
 
         global __cufftGetPlanPropertyInt64
-        __cufftGetPlanPropertyInt64 = GetProcAddress(handle, 'cufftGetPlanPropertyInt64')
+        __cufftGetPlanPropertyInt64 = _cyb_GetProcAddress(<HMODULE>handle, 'cufftGetPlanPropertyInt64')
 
         global __cufftResetPlanProperty
-        __cufftResetPlanProperty = GetProcAddress(handle, 'cufftResetPlanProperty')
+        __cufftResetPlanProperty = _cyb_GetProcAddress(<HMODULE>handle, 'cufftResetPlanProperty')
 
         global ____cufftXtSetJITCallback_12_7
-        ____cufftXtSetJITCallback_12_7 = GetProcAddress(handle, '__cufftXtSetJITCallback_12_7')
+        ____cufftXtSetJITCallback_12_7 = _cyb_GetProcAddress(<HMODULE>handle, '__cufftXtSetJITCallback_12_7')
 
-        __py_cufft_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cufft_init, 1)
         return 0
 
+cdef inline int _check_or_init_cufft() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cufft_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cufft()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cufft()
     cdef dict data = {}
-
     global __cufftPlan1d
     data["__cufftPlan1d"] = <intptr_t>__cufftPlan1d
 
@@ -517,16 +521,21 @@ cpdef dict _inspect_function_pointers():
 
     global ____cufftXtSetJITCallback_12_7
     data["____cufftXtSetJITCallback_12_7"] = <intptr_t>____cufftXtSetJITCallback_12_7
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library(const int driver_ver) except* with gil:
+    return load_nvidia_dynamic_lib("cufft")._handle_uint
 
 
 ###############################################################################

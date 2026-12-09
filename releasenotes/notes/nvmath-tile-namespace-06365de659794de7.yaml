@@ -1,6 +1,0 @@
----
-features:
-  - |
-    ``nvmath.tile`` is now a namespace package that other distributions, such as
-    libmathdx, can install modules into. nvmath-python itself ships no modules there.
-    See `MathDx Tile`_.

@@ -8,7 +8,7 @@ import numpy as np
 from hypothesis.extra.numpy import arrays
 from hypothesis.strategies import SearchStrategy, composite, integers, just, lists, permutations, sampled_from
 
-from nvmath.linalg._internal.utils import calculate_strides
+from nvmath._internal._strides_helpers import compute_strides
 
 problem_size_mnk = integers(min_value=1, max_value=256)
 
@@ -57,7 +57,7 @@ def matrix(draw, *, shape: typing.Sequence[int], dtype: np.dtype, axis_order: tu
     """Generates a matrix of given shape, dtype, memory layout, and framework.
 
     axis_order is a permutation of range(len(shape)) where axis_order[0] is the
-    fastest axis (smallest stride). Consistent with calculate_strides() convention.
+    fastest axis (smallest stride). Consistent with compute_strides() convention.
     """
     # NOTE: It is unfeasible for hypothesis to explore a parameter space where
     # all elements of the input arrays are unique, so most of the time, arrays
@@ -65,8 +65,8 @@ def matrix(draw, *, shape: typing.Sequence[int], dtype: np.dtype, axis_order: tu
     dtype = np.dtype(dtype)
     data = draw(arrays(dtype=dtype, shape=tuple(shape), elements=element_properties))
 
-    # Element strides (not byte strides); calculate_strides gives contiguous layout
-    strides = calculate_strides(shape, axis_order)
+    # Element strides (not byte strides); compute_strides gives contiguous layout
+    strides = compute_strides(shape, axis_order)
     total = math.prod(shape)
 
     match framework:

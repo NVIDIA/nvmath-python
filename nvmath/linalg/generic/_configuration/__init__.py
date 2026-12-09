@@ -2,25 +2,26 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from nvmath.linalg.qualifiers import (
+    DiagonalMatrixQualifier,
+    GeneralMatrixQualifier,
+    HermitianMatrixQualifier,
+    MatrixQualifier,
+    SymmetricMatrixQualifier,
+    TriangularMatrixQualifier,
+    matrix_qualifiers_dtype,
+)
+
 from .layout import (
     CACHED_LAYOUT_CHECKERS,
     mm_layout_checker_getter,
+    vector_to_square,
 )
 from .match import (
     select_blas_group_mm_function,
     select_blas_mm_function,
 )
-from .qualifiers import (
-    DiagonalMatrixQualifier,
-    GeneralMatrixQualifier,
-    HermitianMatrixQualifier,
-    MatmulOptions,
-    MatrixQualifier,
-    SymmetricMatrixQualifier,
-    TriangularMatrixQualifier,
-    matrix_qualifiers_dtype,
-    vector_to_square,
-)
+from .options import MatmulOptions
 
 __all__ = [
     "DiagonalMatrixQualifier",

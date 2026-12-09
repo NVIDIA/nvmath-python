@@ -29,8 +29,9 @@ nvmath.distributed.initialize(device_id, comm, backends=["nvshmem"])
 X, Y, Z = (256, 512, 512)
 shape = Slab.Y.shape(rank, (X, Y, Z))
 
-# The redistribute implementation uses the NVSHMEM PGAS model for GPU-GPU transfers,
-# which requires GPU operands to be on the symmetric heap.
+# This example uses the NVSHMEM communication backend and puts its operands on the
+# symmetric heap because the redistributed operand is consumed by a distributed FFT,
+# which requires GPU operands to be on symmetric memory.
 a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=cp.complex64)
 with cp.cuda.Device(device_id):
     a[:] = cp.random.rand(*shape, dtype=cp.float32) + 1j * cp.random.rand(*shape, dtype=cp.float32)

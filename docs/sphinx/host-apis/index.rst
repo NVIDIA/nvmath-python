@@ -99,9 +99,56 @@ alternative of performing the conjugation *a priori* using CuPy.
    :class:`nvmath.distributed.linalg.advanced.matrix_qualifiers_dtype`,
    :class:`nvmath.tensor.tensor_qualifiers_dtype`
 
-Examples using qualifers can be found in the
+Examples using qualifiers can be found in the
 `examples <https://github.com/NVIDIA/nvmath-python/tree/main/examples>`_
 directory on GitHub.
+
+.. _pytorch-lazy-flags:
+
+------------------
+PyTorch Lazy Flags
+------------------
+
+PyTorch tensors can carry lazy evaluation flags that defer an operation within PyTorch
+until the data is consumed. For example, ``x.conj()`` only sets the *conjugate* bit of
+``x`` without touching its memory, and ``x.conj().imag`` sets the *negative* bit. As when
+copying a tensor to another framework, these flags generally need to be materialized
+first: nvmath-python passes the raw memory of the operands to the underlying libraries,
+so they are in general **not** respected, and it is the user's responsibility to resolve
+them (e.g., with ``resolve_conj()`` or ``resolve_neg()``) before passing the tensors to
+nvmath-python.
+
+The only exception is lazy *conjugation* (the ``is_conj`` flag) when the underlying
+compute library supports it through its own flags: nvmath-python then recognizes and
+respects the conjugate flag of the operand. All other lazy flags are still not respected.
+
+Examples of APIs that support lazy conjugation of their operands (this list is not
+guaranteed to be exhaustive; see the docstring of each stateful class):
+
+- :class:`nvmath.linalg.Matmul`, :class:`nvmath.linalg.advanced.Matmul`,
+  :class:`nvmath.sparse.Matmul` and :class:`nvmath.distributed.linalg.advanced.Matmul`
+  (operands ``a`` and ``b``, or only the dense ``b`` for the sparse ``Matmul``; some
+  restrictions apply, see each class).
+- :class:`nvmath.tensor.BinaryContraction`, :class:`nvmath.tensor.TernaryContraction` and
+  :class:`nvmath.distributed.tensor.BinaryContraction` (the multiplicand operands only,
+  not the addend ``c``/``d`` or ``out``).
+
+For these APIs, :ref:`qualifiers <matrix-tensor-qualifiers>` can request the conjugation
+of an operand. They serve the same purpose for operands from packages such as NumPy and
+CuPy, which have no lazy conjugation flag. For a PyTorch operand, the lazy conjugate flag
+is combined with the qualifier of that operand.
+
+Other APIs, such as :class:`nvmath.fft.FFT`, :class:`nvmath.distributed.fft.FFT`,
+:class:`nvmath.distributed.distribution.Redistribute`,
+:class:`nvmath.linalg.DirectSolver`, :class:`nvmath.distributed.linalg.DirectSolver` and
+:class:`nvmath.sparse.advanced.DirectSolver`, do not support lazy conjugation, so the
+operands must be resolved first. The docstring of each stateful class states what is
+supported.
+
+The conjugate flag of an operand that is used in place by a stateful object is fixed at
+construction, so ``reset_operands()`` must be given operands with the same conjugate
+flag. ``reset_operands_unchecked()`` does not check this, and a different flag gives
+incorrect results.
 
 ========
 Contents

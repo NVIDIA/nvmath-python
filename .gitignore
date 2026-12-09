@@ -21,7 +21,7 @@ wheelhouse
 #Test
 .pytest_cache
 *.pickle
-.hypothesis/*
+*.hypothesis
 
 #Pipenv
 .env*
@@ -29,6 +29,7 @@ Pipfile*
 .venv*
 .pipenv-cache
 
+.cache
 .mypy_cache
 
 # Cursor Local Agent Settings

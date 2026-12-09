@@ -40,10 +40,7 @@ def make_vector(
     assert isinstance(scalar_type, (types.Float, types.Integer))
     vector_name = f"{scalar_type.name}x{vector_length}"
     vector_bitwidth = vector_length * scalar_type.bitwidth
-    if isinstance(scalar_type, types.Float):
-        scalar_class = types.Float
-    else:
-        scalar_class = types.Integer
+    scalar_class = types.Float if isinstance(scalar_type, types.Float) else types.Integer
 
     # User visible types and functions
     class vector:
@@ -85,7 +82,7 @@ def make_vector(
 
     vector_type = vectorType()
 
-    types.number_domain = types.number_domain | frozenset([vector_type])
+    types.number_domain = types.number_domain | frozenset([vector_type])  # type: ignore[list-item]
 
     # Type inference (Python --> FE type)
     as_numba_type.register(vector, vector_type)

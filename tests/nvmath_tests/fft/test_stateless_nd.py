@@ -4,12 +4,12 @@
 
 import math
 import random
-import re
 from ast import literal_eval
 
 import pytest
 
 import nvmath
+from nvmath.internal._layout import StridedLayout
 
 from .utils.axes_utils import (
     get_fft_dtype,
@@ -1070,7 +1070,9 @@ def test_permuted_axes_r2c_c2r_repeated_strides(
             mem_backend,
             repr(axes),
             repr(shape),
-            rng.choice([dt for dt in framework_exec_type_support[framework][exec_backend] if not is_complex(dt)]),
+            rng.choice(
+                [dt for dt in framework_exec_type_support[framework][exec_backend] if not is_complex(dt) and not is_half(dt)]
+            ),
             result_layout,
         )
         for framework in Framework.enabled()
@@ -1846,16 +1848,6 @@ def test_single_element(
     signal = get_random_input_data(framework, shape, dtype, mem_backend)
     fft_fn = nvmath.fft.fft if is_complex(dtype) else nvmath.fft.rfft
 
-    if not is_complex(dtype) and is_half(dtype) and batched == "right" and batch_size > 1:
-        with pytest.raises(ValueError, match="R2C FFT of half-precision tensor"):
-            fft_fn(
-                signal,
-                axes=axes,
-                execution=exec_backend.nvname,
-                options={"result_layout": result_layout.value},
-            )
-        return
-
     if exec_backend == ExecBackend.cufft and is_half(dtype) and get_cufft_version() < 10702:
         with pytest.raises(ValueError, match="sample size 1 and half-precision type"):
             fft_fn(
@@ -1966,16 +1958,6 @@ def test_single_element_view(
     actual_batch_size = (batch_size or 1) // (batch_step or 1)
     assert math.prod(signal_view.shape) == actual_batch_size
     fft_fn = nvmath.fft.fft if is_complex(dtype) else nvmath.fft.rfft
-
-    if not is_complex(dtype) and is_half(dtype) and batched == "right" and actual_batch_size > 1:
-        with pytest.raises(ValueError, match="R2C FFT of half-precision tensor"):
-            fft_fn(
-                signal_view,
-                axes=axes,
-                execution=exec_backend.nvname,
-                options={"result_layout": result_layout.value},
-            )
-        return
 
     if exec_backend == ExecBackend.cufft and is_half(dtype) and get_cufft_version() < 10702:
         with pytest.raises(ValueError, match="sample size 1 and half-precision type"):
@@ -2483,21 +2465,22 @@ def test_high_dim_array(seeder, framework, exec_backend, mem_backend, array_dim,
         for fft_dim in [2, 3]
     ],
 )
-def test_unsupported_axes_gaps(framework, exec_backend, mem_backend, fft_dim, dtype):
+def test_supported_axe_gaps(framework, exec_backend, mem_backend, fft_dim, dtype):
     shape = (32,) * (fft_dim + 1)
     signal = get_random_input_data(framework, shape, dtype, mem_backend)
     axes = (0, fft_dim)
-    example_transpose = tuple(range(1, fft_dim)) + (0, fft_dim)
     fft_fn = nvmath.fft.fft if is_complex(dtype) else nvmath.fft.rfft
-    with pytest.raises(
-        nvmath.fft.UnsupportedLayoutError,
-        match=f"create a transposed view using transpose{re.escape(str(example_transpose))}",
-    ):
-        fft_fn(
-            signal,
-            axes=axes,
-            execution=exec_backend.nvname,
-        )
+    fft = fft_fn(
+        signal,
+        axes=axes,
+        execution=exec_backend.nvname,
+    )
+    assert_norm_close(
+        fft,
+        get_fft_ref(signal, axes=axes),
+        axes=axes,
+        exec_backend=exec_backend,
+    )
 
 
 @pytest.mark.parametrize(
@@ -2534,9 +2517,10 @@ def test_unsupported_axes_out_of_range(framework, exec_backend, mem_backend, fft
                 execution=exec_backend.nvname,
             )
     else:
+        offending_axis = -1 - fft_dim if negative else fft_dim - 1
         with pytest.raises(
             ValueError,
-            match=f"{re.escape(str(axes))} are out of bounds for a {fft_dim - 1}-D tensor",
+            match=f"Invalid axis: {offending_axis} out of range for {fft_dim - 1}D tensor",
         ):
             fft_fn(
                 signal,
@@ -2587,3 +2571,105 @@ def test_unsupported_fft_dim(framework, exec_backend, mem_backend, fft_dim, use_
                 axes=tuple(range(fft_dim)),
                 execution=exec_backend.nvname,
             )
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "dtype", "shape", "unit_strides"),
+    [
+        (
+            framework,
+            exec_backend,
+            mem_backend,
+            rng.choice(framework_exec_type_support[framework][exec_backend]),
+            repr(shape),
+            repr(unit_strides),
+        )
+        for framework in Framework.enabled()
+        if framework in (Framework.numpy, Framework.cupy)
+        for exec_backend in supported_backends.exec
+        for mem_backend in supported_backends.framework_mem[framework]
+        if mem_backend.exec == exec_backend
+        for base_shape in [(5,), (5, 7), (7, 3, 5)]
+        for unit_mask in range(1, 2 << len(base_shape) + 1)
+        for shape in [tuple(1 if (1 << i) & unit_mask else base_shape[i] for i in range(len(base_shape)))]
+        for unit_strides in [tuple(rng.randint(-5, 5) if (1 << i) & unit_mask else None for i in range(len(base_shape)))]
+    ],
+)
+def test_embedding_unit_extent(framework, exec_backend, mem_backend, dtype, shape, unit_strides):
+    shape = literal_eval(shape)
+    unit_strides = literal_eval(unit_strides)
+    signal = get_random_input_data(framework, shape, dtype, mem_backend)
+    strides = get_array_element_strides(signal)
+    strides = tuple(unit_stride if unit_stride is not None else strides[i] for i, unit_stride in enumerate(unit_strides))
+    signal_view = as_strided(signal, shape, strides)
+    fft_fn = nvmath.fft.fft if is_complex(dtype) else nvmath.fft.rfft
+    out = fft_fn(
+        signal_view,
+        execution=exec_backend.nvname,
+    )
+    axes = tuple(range(len(shape)))
+    ref = get_fft_ref(signal_view, axes=axes)
+    assert_norm_close(out, ref, axes=axes, exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "dtype", "shape", "strides", "axes", "expect_error"),
+    [
+        (
+            framework,
+            exec_backend,
+            mem_backend,
+            rng.choice(framework_exec_type_support[framework][exec_backend]),
+            repr(shape),
+            repr(strides),
+            repr(axes),
+            expect_error,
+        )
+        for framework in Framework.enabled()
+        if framework in (Framework.numpy, Framework.cupy)
+        for exec_backend in supported_backends.exec
+        for mem_backend in supported_backends.framework_mem[framework]
+        if mem_backend.exec == exec_backend
+        for shape, strides, axes, expect_error in [
+            # depending on whether we ignore unit extents, we can have:
+            # iembed = (5, 5, 3) istride = 1 or
+            # iembed = (5, 5, 1) istride = 3 - make sure embedding and istride
+            # do so consistently
+            ((5, 5, 1), (15, 3, 1), (1, 2), None),
+            # we have batch at dim 0 and 4 but it is still tilable so it should be supported
+            ((4, 7, 3, 60), (60, 6, 2, 1), (1, 2), None),
+            # batch dims are in between sample dims
+            ((5, 4, 7, 3, 5), (420, 105, 15, 5, 1), (0, 1, 4), None),
+            # overlapping embedding
+            ((5, 5, 5, 5), (1, 3, 6, 1), (2, 1, 0), None),
+            ((5, 5, 5, 5), (3, 3, 3, 1), (2, 1, 0), None),
+            # sliced with step
+            ((7, 4, 4, 4), (384, 96, 24, 2), (1, 2, 3), None),
+            # sliced with non-disivisible step
+            ((7, 4, 4, 5), (432, 108, 27, 2), (1, 2, 3), nvmath.fft.UnsupportedLayoutError),
+        ]
+    ],
+)
+def test_layout_edge_cases(framework, exec_backend, mem_backend, dtype, shape, strides, axes, expect_error):
+    shape = literal_eval(shape)
+    strides = literal_eval(strides)
+    axes = literal_eval(axes)
+    num_elements = StridedLayout(shape, strides, itemsize=1).memory_range_size
+    signal = get_random_input_data(framework, (num_elements,), dtype, mem_backend)
+    signal_view = as_strided(signal, shape, strides)
+    fft_fn = nvmath.fft.fft if is_complex(dtype) else nvmath.fft.rfft
+    if expect_error is not None:
+        with pytest.raises(expect_error):
+            fft_fn(
+                signal_view,
+                execution=exec_backend.nvname,
+                axes=axes,
+            )
+        return
+    out = fft_fn(
+        signal_view,
+        execution=exec_backend.nvname,
+        axes=axes,
+    )
+    ref = get_fft_ref(signal_view, axes=axes)
+    assert_norm_close(out, ref, axes=axes, exec_backend=exec_backend)

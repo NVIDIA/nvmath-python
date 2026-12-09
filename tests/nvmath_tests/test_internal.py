@@ -15,10 +15,31 @@ from cuda.core import system
 from hypothesis import given
 from hypothesis import strategies as st
 
+from nvmath._internal.stream._impl import RESOLVERS, cached_get_or_create_stream
 from nvmath.internal import package_wrapper, tensor_wrapper, utils
 from nvmath.internal._device_utils import get_device
-from nvmath.internal.utils import cached_get_or_create_stream
 from nvmath.memory import _MEMORY_MANAGER
+
+
+def _clear_stream_holder_caches() -> None:
+    """Drop every lru_cache that can keep a :class:`StreamHolder` alive.
+
+    Reaches into module-internals on purpose: this test exercises holder
+    eviction (see the ``stream_holder_keeps_external_stream_alive`` family)
+    and needs to simulate the caches dropping a holder. Two layers keep a
+    holder reachable, so both are cleared:
+
+    - the process-global cache behind :func:`get_or_create_stream`, and
+    - each resolver's own holder-cache triple, reached by walking the
+      resolver registry.
+    """
+    cached_get_or_create_stream.cache_clear()
+    for per_device in RESOLVERS.values():
+        for resolver in per_device.values():
+            resolver._get_holder_from_external.cache_clear()
+            resolver._get_holder_from_wrapper.cache_clear()
+            resolver._get_holder_from_current.cache_clear()
+
 
 _device_count = system.get_num_devices()
 
@@ -195,7 +216,7 @@ def test_default_allocator_user_stream_lifetime(package_name: str):
     del stream_holder
     del external_stream
     # simulate stream_holder being evicted from the cache
-    cached_get_or_create_stream.cache_clear()
+    _clear_stream_holder_caches()
     gc.collect()
 
     if package_name != "cuda":
@@ -216,6 +237,24 @@ def test_import_with_OO_flag(tmp_path):
     # ``nvmath/`` source package does not shadow the installed one.
     proc = subprocess.run(
         [sys.executable, "-OO", "-c", "import nvmath"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_tensor_wrapper_import_does_not_cycle(tmp_path):
+    # Importing tensor_wrapper first must not hit the stream-resolution cycle.
+    # On main this fails with ImportError: cannot import name maybe_register_package
+    # because _impl imported it from tensor_wrapper while that module was still
+    # loading. The subprocess is a fresh interpreter so eager nvmath import
+    # order cannot hide it.
+    # Launch from a neutral directory so the in-tree nvmath/ source (no compiled
+    # bindings) does not shadow the installed package, matching CI.
+    proc = subprocess.run(
+        [sys.executable, "-c", "import nvmath.internal.tensor_wrapper"],
         check=False,
         capture_output=True,
         text=True,

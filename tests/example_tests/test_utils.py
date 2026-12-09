@@ -89,6 +89,10 @@ def run_sample(samples_path, filename, env=None, use_subprocess=False, use_mpi=F
             uses_nccl = (
                 "distributed/linalg/advanced/matmul" in fullpath
                 or "distributed/linalg/generic/direct_solver" in fullpath
+                or "distributed/tensor/contraction" in fullpath
+                # There are two redistribute examples that don't use NCCL, but
+                # this is kept like this for simplicity.
+                or "distributed/redistribute" in fullpath
                 or "nccl" in filename
             )
             if m:
@@ -129,7 +133,7 @@ def run_sample(samples_path, filename, env=None, use_subprocess=False, use_mpi=F
     except Exception as e:
         if str(e) == "libcudadevrt.a not found":
             pytest.skip(f"Skipping test {filename} since libcudadevrt.a is not found.")
-        elif "requires libmathdx 0.3.2" in str(e):
+        elif "requires libmathdx 0.4.2" in str(e):
             pytest.skip(f"Skipping test {filename}: {e}")
         else:
             msg = "\n"

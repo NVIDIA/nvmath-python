@@ -21,7 +21,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from common import CHECK_CUDART, fft_perf_GFlops  # type: ignore[misc, import-not-found]
-from common_numba import get_active_blocks_per_multiprocessor, time_simt  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import get_active_blocks_per_multiprocessor, time_simt  # type: ignore[misc, import-not-found]
 
 
 def main():

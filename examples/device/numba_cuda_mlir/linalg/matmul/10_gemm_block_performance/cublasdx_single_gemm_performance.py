@@ -31,7 +31,7 @@ from common import (  # type: ignore[misc, import-not-found]
     mm_perf_GFlops,
     random_complex,
 )
-from common_numba import (  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import (  # type: ignore[misc, import-not-found]
     load_to_shared_1d_complex32,
     store_from_shared_1d_complex32,
     time_simt,

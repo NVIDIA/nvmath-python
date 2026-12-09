@@ -6,8 +6,8 @@
 This example illustrates the use of stateful class-form Redistribute APIs with
 Torch tensors on CPU.
 
-Torch tensors residing in CPU memory are copied transparently to GPU symmetric
-memory for redistribution.
+Torch tensors residing in CPU memory are copied transparently to GPU memory for
+redistribution.
 
 The input as well as the result of the Redistribute operation are Torch tensors on CPU.
 
@@ -25,7 +25,7 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 nranks = comm.Get_size()
 device_id = rank % torch.cuda.device_count()
-nvmath.distributed.initialize(device_id, comm, backends=["nvshmem"])
+nvmath.distributed.initialize(device_id, comm, backends=["nccl"])
 
 # The problem consists of a global 3-D array of size (512, 256, 512), that is
 # initially partitioned on the Y axis across processes.
@@ -40,8 +40,7 @@ with nvmath.distributed.distribution.Redistribute(a, Slab.Y, Slab.X) as r:
     # Plan the Redistribute.
     r.plan()
 
-    # Execute the Redistribute. This returns a new operand with its own memory buffer
-    # on the symmetric heap.
+    # Execute the Redistribute. This returns a new operand with its own memory buffer.
     b = r.execute()
 
     # Note the difference in shape of operand a and b due to the modified distribution.

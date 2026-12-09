@@ -297,5 +297,21 @@ def test_decode_fp4_4d_columnwise(device):
     assert torch.equal(decoded, truth)
 
 
+@pytest.mark.parametrize(
+    "tensor,axis,error_type,match",
+    [
+        ([1], -1, TypeError, "torch.Tensor"),
+        (torch.empty((), dtype=torch.float4_e2m1fn_x2), -1, ValueError, "at least 1D"),
+        (torch.ones(2, dtype=torch.float32), -1, ValueError, "float4_e2m1fn_x2"),
+        (torch.empty(2, dtype=torch.float4_e2m1fn_x2), 0, ValueError, "axis must be -1 or -2"),
+        (torch.empty(2, dtype=torch.float4_e2m1fn_x2), -2, ValueError, "axis must be -1 for 1D"),
+    ],
+    ids=["not-tensor", "zero-dimensional", "wrong-dtype", "invalid-axis", "1d-column-axis"],
+)
+def test_unpack_fp4_rejects_invalid_input(tensor, axis, error_type, match):
+    with pytest.raises(error_type, match=match):
+        unpack_fp4(tensor, axis=axis)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

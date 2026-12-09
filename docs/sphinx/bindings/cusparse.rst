@@ -14,6 +14,7 @@ Enums and constants
    :toctree: generated/
 
    Action
+   ApiParam
    ColorAlg
    Csr2CscAlg
    cuSPARSEError
@@ -31,16 +32,21 @@ Enums and constants
    SDDMMAlg
    SolvePolicy
    SparseToDenseAlg
+   SpGEAMAlg
    SpGEMMAlg
    SpMatAttribute
+   SpMatConvertAlg
+   SpMatStorage
    SpMMAlg
    SpMMOpAlg
    SpMVAlg
+   SpMVOpAlg
    SpSMAlg
    SpSMUpdate
    SpSVAlg
    SpSVUpdate
    Status
+   SymmetryType
 
 Functions
 *********
@@ -266,6 +272,7 @@ Functions
    dprune_dense2csr_nnz
    dprune_dense2csr_nnz_by_percentage
    gather
+   get_api_param_dtype
    get_color_algs
    get_error_name
    get_error_string
@@ -356,6 +363,11 @@ Functions
    sgtsv_interleaved_batch_buffer_size_ext
    snnz
    snnz_compress
+   sp_geam
+   sp_geam_buffer_size
+   sp_geam_create_descr
+   sp_geam_destroy_descr
+   sp_geam_nnz
    sp_gemm_compute
    sp_gemm_copy
    sp_gemm_create_descr
@@ -368,13 +380,21 @@ Functions
    sp_gemm_reuse_nnz
    sp_gemm_reuse_work_estimation
    sp_gemm_work_estimation
+   sp_mat_convert
+   sp_mat_convert_analysis
+   sp_mat_convert_buffer_size
+   sp_mat_convert_descr_create
+   sp_mat_convert_descr_destroy
    sp_mat_get_attribute
    sp_mat_get_format
    sp_mat_get_index_base
+   sp_mat_get_pointers
    sp_mat_get_size
+   sp_mat_get_sizes
    sp_mat_get_strided_batch
    sp_mat_get_values
    sp_mat_set_attribute
+   sp_mat_set_pointers
    sp_mat_set_values
    sp_mm
    sp_mm_buffer_size
@@ -384,6 +404,13 @@ Functions
    sp_mm_preprocess
    sp_mv
    sp_mv_buffer_size
+   sp_mv_create_descr
+   sp_mv_descr_get_param
+   sp_mv_descr_set_param
+   sp_mv_destroy_descr
+   sp_mv_generic
+   sp_mv_generic_buffer_size
+   sp_mv_generic_preprocess
    sp_mv_op
    sp_mv_op_buffer_size
    sp_mv_op_create_descr

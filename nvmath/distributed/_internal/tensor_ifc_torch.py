@@ -10,6 +10,7 @@ from __future__ import annotations  # allows typehint of class methods to return
 
 __all__ = ["TorchDistributedTensor"]
 
+import contextlib
 import math
 
 try:
@@ -23,6 +24,7 @@ from typing import Literal
 import nvmath.distributed
 from nvmath.distributed._internal.nccl import nccl_empty_dlpack
 from nvmath.distributed._internal.nvshmem import nvshmem_empty_dlpack
+from nvmath.internal.ndbuffer import StridedLayout
 from nvmath.internal.package_ifc import StreamHolder
 from nvmath.internal.tensor_ifc_torch import TorchTensor
 from nvmath.internal.utils import device_ctx
@@ -47,32 +49,50 @@ class TorchDistributedTensor(TorchTensor, DistributedTensor):
     host_tensor_class: type[TorchDistributedTensor]  # set at the end of the file
     device_tensor_class: type[TorchDistributedTensor]  # set at the end of the file
 
-    def __init__(self, tensor):
-        super().__init__(tensor)
-
     @classmethod
     def empty(
         cls, shape, device_id="cpu", *, dtype="float32", strides=None, stream_holder: StreamHolder | None = None, **context
     ) -> TorchDistributedTensor:
         """
         Create an empty tensor of the specified shape and data type on the specified device
-        (None, 'cpu', or device id).
+        ('cpu' or device id).
 
-        Note, that the strides, if specified, should correspond to a dense
-        (possibly permuted) tensor and MUST NOT overlap.
-        Otherwise, the behaviour is not defined.
+        The strides, if specified, must correspond to a dense (possibly permuted) tensor
+        and must not overlap.
+
+        For device allocations if symmetric_memory != None:
+            - This call is collective.
+            - Memory is allocated on NVSHMEM symmetric heap (symmetric_memory="nvshmem")
+              or allocated with NCCL (symmetric_memory="nccl"). For NCCL, it doesn't
+              register the buffer, as registrations are per-communicator, not global.
+            - If make_symmetric=True, the same buffer size is allocated on every process
+              (padded to the global max).
+            - For make_symmetric=False and skip_symmetric_check=True, the symmetric
+              allocator won't check that the buffers are the same size on every process.
         """
         symmetric_memory = context.pop("symmetric_memory", None)
         make_symmetric = context.pop("make_symmetric", False)
         skip_symmetric_check = context.pop("skip_symmetric_check", False)
 
+        layout = StridedLayout(shape, strides, 1)
+        if not layout.is_contiguous_any:
+            raise ValueError("TorchDistributedTensor.empty() only supports contiguous layouts")
+
         if device_id == "cpu":
             if symmetric_memory or make_symmetric or skip_symmetric_check:
                 raise ValueError("symmetric memory options cannot be used when allocating tensor on CPU")
-            return super().empty(shape, device_id, dtype=dtype, strides=strides, **context)
+            return super().empty(shape, device_id, dtype=dtype, strides=strides, stream_holder=stream_holder, **context)
 
         ctx = nvmath.distributed.get_context()
-        assert ctx is not None, "nvmath.distributed has not been initialized"
+        if ctx is None:
+            raise RuntimeError("The distributed runtime hasn't been initialized")
+
+        if device_id != ctx.device_id:
+            raise RuntimeError(
+                f"TorchDistributedTensor must be allocated on the same device as the "
+                f"nvmath.distributed runtime on this process ({ctx.device_id}), got "
+                f"device_id={device_id}"
+            )
 
         logger = context.get("logger")
 
@@ -112,45 +132,66 @@ class TorchDistributedTensor(TorchTensor, DistributedTensor):
     def to(
         self, device_id, stream_holder, symmetric_memory: None | Literal["nvshmem", "nccl"] = None
     ) -> TorchDistributedTensor:
-        """
-        In addition to the base class semantics:
-          - Source or target device must be the one used to initialize NVSHMEM on this
-            process. This implies that copy from one CUDA device to another is not allowed.
-          - Memory layout is preserved.
-          - Strides must be non-overlapping.
-        """
-        if not (device_id == "cpu" or isinstance(device_id, int)):
-            raise ValueError(f"The device must be specified as an integer or 'cpu', not '{device_id}'.")
+        """Implements the :meth:`DistributedTensor.to` contract."""
+        self._validate_to_device_id(device_id)
 
-        blocking = (device_id == "cpu") or (self.device_id == "cpu")
+        if symmetric_memory and (self.device_id != "cpu" or device_id == "cpu"):
+            raise ValueError("symmetric_memory is only supported for host-to-device copies")
 
-        # To CPU or same device
-        if device_id == "cpu" or self.device_id == device_id:
+        # Same device: no copy.
+        if self.device_id == device_id:
+            return self
+
+        # For d2h and d2d, we require a stream to ensure that the source data is ready
+        # before the copy operation is launched.
+        if self.device_id != "cpu" and stream_holder is None:
+            raise AssertionError("Internal error: a stream holder should be provided for d2h or d2d copies.")
+
+        # CPU-to-GPU or GPU-to-CPU:
+        # Match the NDBuffer-based (numpy/cupy) behavior in both directions:
+        # the destination layout is the source layout converted to dense,
+        # keeping the source's stride order (to_dense("K")). torch.copy_
+        # is elementwise, so it accepts arbitrary source layouts too.
+        # (torch's own .to() preserves a non-dense source layout as-is for
+        # D2H copies, which is inconsistent with the other backends.)
+        dst_strides = self.to_strides(device_id) or None
+        # empty() is called with stream_holder=None because the stream context is already
+        # entered here, so it allocates on the current stream, which is stream_holder's.
+        # Passing stream_holder would enter the same context again.
+        if device_id == "cpu":
+            # D2H: blocking copy.
             with stream_holder.ctx:
-                tensor = self.tensor.to(device=device_id, non_blocking=not blocking)
-            result = TorchDistributedTensor(tensor)
-            assert result.is_symmetric_memory == (symmetric_memory == "nvshmem")
-            return result
-
-        # Currently we don't allow copy from one device to another for distributed
-        # tensors (see comment in CupyDistributedTensor.to()).
-        if self.device_id != "cpu" and self.device_id != device_id:
-            raise ValueError("Cannot copy distributed tensor to a different CUDA device")
-
-        # CPU to GPU
-        with stream_holder.ctx:
-            tensor_device = TorchDistributedTensor.empty(
-                self.shape,
-                device_id=device_id,
-                dtype=self.dtype,
-                strides=self.strides,
-                stream_holder=stream_holder,
-                make_symmetric=symmetric_memory is not None,
-                symmetric_memory=symmetric_memory,
-            )
-            tensor_device.tensor.copy_(self.tensor, non_blocking=not blocking)
-            assert tensor_device.is_symmetric_memory == (symmetric_memory == "nvshmem")
-            return tensor_device
+                result = TorchDistributedTensor.empty(
+                    self.shape,
+                    device_id="cpu",
+                    dtype=self.dtype,
+                    strides=dst_strides,
+                    stream_holder=None,
+                )
+                # PyTorch's blocking D2H copy leaves the CPU result ready to use.
+                result.tensor.copy_(self.tensor, non_blocking=False)
+        else:
+            # H2D
+            stream_ctx = contextlib.nullcontext() if stream_holder is None else stream_holder.ctx
+            with stream_ctx:
+                result = TorchDistributedTensor.empty(
+                    self.shape,
+                    device_id=device_id,
+                    dtype=self.dtype,
+                    strides=dst_strides,
+                    stream_holder=None,
+                    make_symmetric=symmetric_memory is not None,
+                    symmetric_memory=symmetric_memory,
+                )
+                try:
+                    result.tensor.copy_(self.tensor, non_blocking=True)
+                finally:
+                    # Wait for the upload and any GPU layout copy, even if
+                    # PyTorch raises after queuing work.
+                    torch.cuda.current_stream(device_id).synchronize()
+            if symmetric_memory == "nvshmem":
+                assert result.is_symmetric_memory, "Internal error."
+        return result
 
     def reshape(self, shape: Sequence[int], *, copy: bool | None = None) -> TorchDistributedTensor:
         if copy and self.device_id != "cpu":

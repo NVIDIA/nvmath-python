@@ -19,18 +19,15 @@ comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 nranks = comm.Get_size()
 device_id = rank % cp.cuda.runtime.getDeviceCount()
-nvmath.distributed.initialize(device_id, comm, backends=["nvshmem"])
+nvmath.distributed.initialize(device_id, comm, backends=["nccl"])
 
 # The global 3-D problem size is (512, 256, 256), initially partitioned on the X
 # axis across processes.
 X, Y, Z = (512, 256, 256)
 shape = X // nranks, Y, Z
 
-# The redistribute implementation uses the NVSHMEM PGAS model for GPU-GPU transfers,
-# which requires GPU operands to be on the symmetric heap.
-a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=cp.complex128)
 with cp.cuda.Device(device_id):
-    a[:] = cp.random.rand(*shape, dtype=cp.float64) + 1j * cp.random.rand(*shape, dtype=cp.float64)
+    a = cp.random.rand(*shape, dtype=cp.float64) + 1j * cp.random.rand(*shape, dtype=cp.float64)
 
 # Create a CUDA stream to use for instantiating, planning, and first execution of a stateful
 # Redistribute object 'r'.
@@ -55,8 +52,7 @@ with nvmath.distributed.distribution.Redistribute(a, Slab.X, Slab.Y, stream=s1) 
 
         # Fill c on s2.
         with s2:
-            c = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=cp.complex128)
-            c[:] = cp.random.rand(*shape, dtype=cp.float64) + 1j * cp.random.rand(*shape, dtype=cp.float64)
+            c = cp.random.rand(*shape, dtype=cp.float64) + 1j * cp.random.rand(*shape, dtype=cp.float64)
 
         # In the following blocks, we will use stream s2 to perform subsequent operations.
         # Note that it's our responsibility as a user to ensure proper ordering, and we want
@@ -77,8 +73,3 @@ with nvmath.distributed.distribution.Redistribute(a, Slab.X, Slab.Y, stream=s1) 
     # Synchronize s2 at the end
     with cp.cuda.Device(device_id):
         s2.synchronize()
-
-# GPU operands on the symmetric heap are not garbage-collected and the user is
-# responsible for freeing any that they own (this deallocation is a collective
-# operation that must be called by all processes at the same point in the execution).
-nvmath.distributed.free_symmetric_memory(a, b, c, d)

@@ -344,6 +344,50 @@ def create_random_dense_matrix(
     return _move_to_framework(a, dtype, framework, operand_placement, device_id, batch_dims)
 
 
+def create_zero_dense_matrix(
+    framework: Framework,
+    operand_placement: OperandPlacement,
+    rows: int,
+    cols: int,
+    dtype: DType,
+    device_id=None,
+    batch_dims=(),
+):
+    if isinstance(batch_dims, int):
+        batch_dims = (batch_dims,)
+
+    a = np.zeros((*batch_dims, rows, cols))
+    return _move_to_framework(a, dtype, framework, operand_placement, device_id, batch_dims)
+
+
+def create_random_structured_24_matrix(
+    framework: Framework,
+    operand_placement: OperandPlacement,
+    rows: int,
+    cols: int,
+    dtype: DType,
+    seed: int,
+    lo: float = 0.0,
+    hi: float = 1.0,
+    zero_fraction: float = 0.0,
+    device_id=None,
+):
+    """
+    A random dense matrix that is structured 2:4 along the columns: the two smallest
+    magnitudes in each group of four are zeroed. A fraction of the remaining entries can be
+    zeroed too, so that some groups have fewer than two nonzeros.
+    """
+    assert cols % 4 == 0
+
+    a = _create_np_random_matrix(rows, cols, dtype, seed, lo, hi)
+    groups = a.reshape(rows, cols // 4, 4)
+    np.put_along_axis(groups, np.argsort(np.abs(groups), axis=2)[:, :, :2], 0, axis=2)
+    if zero_fraction > 0:
+        a[np.random.default_rng(seed + 1).random(a.shape) < zero_fraction] = 0
+
+    return _move_to_framework(a, dtype, framework, operand_placement, device_id, ())
+
+
 def check_meta_data(a, b, c, framework, operand_placement, device_id, dtype, a_shape, b_shape, c_shape):
     assert framework in sparse_supporting_frameworks, f"{framework} is not a sparse supporting framework"
 
@@ -422,7 +466,7 @@ def calculate_reference(a, b, c, dtype, alpha=1.0, beta=1.0, qualifiers=None, de
     return _move_to_framework(result, dtype, c_framework, operand_placement, device_id, ())
 
 
-def compare_results(original_result, reference_result, dtype, rtol=None):
+def compare_results(original_result, reference_result, dtype, rtol=None, atol=None):
     _CAST_RULES = {
         DType.bfloat16: DType.float16,
     }
@@ -435,4 +479,22 @@ def compare_results(original_result, reference_result, dtype, rtol=None):
 
     result = to_dense_numpy(result)
     reference = to_dense_numpy(reference)
-    assert_tensors_equal(result, reference, rtol=rtol)
+    assert_tensors_equal(result, reference, rtol=rtol, atol=atol)
+
+
+def small_torch_operands(dtype=DType.float32, size=8, seed=92):
+    """Create small CUDA Torch CSR and dense operands for matmul tests."""
+    a = create_random_sparse_matrix(
+        Framework.torch,
+        OperandPlacement.device,
+        SparseArrayType.CSR,
+        size,
+        size,
+        0.5,
+        dtype,
+        seed=seed,
+        index_dtype=DType.int32,
+    )
+    b = create_random_dense_matrix(Framework.torch, OperandPlacement.device, size, size, dtype, seed=seed)
+    c = create_random_dense_matrix(Framework.torch, OperandPlacement.device, size, size, dtype, seed=seed)
+    return a, b, c

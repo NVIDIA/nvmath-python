@@ -37,22 +37,19 @@ class HostDistributedTensorMixIn(ABC):  # noqa: B024
     """
 
     def to(self, device_id, stream_holder, symmetric_memory: None | Literal["nvshmem", "nccl"] = None):
-        """
-        In addition to the base class semantics:
-          - If symmetric_memory != None, target device must be the one used to initialize
-            NVSHMEM or NCCL on this process.
-          - Strides must be dense non-overlapping.
-          - Memory layout is preserved (if strides are dense non-overlapping,
-            the base class guarantees that)
-        """
+        self._validate_to_device_id(device_id)  # type: ignore
+
+        if symmetric_memory is not None and device_id == "cpu":
+            raise ValueError("symmetric_memory is only supported for host-to-device copies")
+
         if not symmetric_memory or device_id == "cpu":
             tensor = super().to(device_id, stream_holder)  # type: ignore
-        elif isinstance(device_id, int):
+        else:
             device_cls = self.device_tensor_class  # type: ignore
             tensor = device_cls.create_from_host(self, device_id, stream_holder, symmetric_memory)
-        else:
-            raise ValueError(f"The device must be specified as an integer or 'cpu', not '{device_id}'.")
-        assert tensor.is_symmetric_memory == (symmetric_memory == "nvshmem")
+
+        if symmetric_memory == "nvshmem":
+            assert tensor.is_symmetric_memory, "Internal error."
         return tensor
 
 
@@ -79,12 +76,40 @@ class CudaDistributedTensorMixIn(ABC):
         """
         Create an empty tensor of the specified shape and data type.
 
-        Note, that the strides, if specified, MUST correspond to a dense (possibly permuted)
-        tensor, otherwise the created tensor may be corrupted.
+        The strides, if specified, must correspond to a dense (possibly permuted) tensor
+        and must not overlap.
+
+        If symmetric_memory != None:
+            - This call is collective.
+            - Memory is allocated on NVSHMEM symmetric heap (symmetric_memory="nvshmem")
+              or allocated with NCCL (symmetric_memory="nccl"). For NCCL, it doesn't
+              register the buffer, as registrations are per-communicator, not global.
+            - If make_symmetric=True, the same buffer size is allocated on every process
+              (padded to the global max).
+            - For make_symmetric=False and skip_symmetric_check=True, the symmetric
+              allocator won't check that the buffers are the same size on every process.
         """
         symmetric_memory = context.pop("symmetric_memory", None)
         make_symmetric = context.pop("make_symmetric", False)
         skip_symmetric_check = context.pop("skip_symmetric_check", False)
+
+        ctx = nvmath.distributed.get_context()
+        if ctx is None:
+            raise RuntimeError("The distributed runtime hasn't been initialized")
+
+        if device_id != "cpu" and device_id != ctx.device_id:
+            raise RuntimeError(
+                f"CudaDistributedTensor must be allocated on the same device as the "
+                f"nvmath.distributed runtime on this process ({ctx.device_id}), got "
+                f"device_id={device_id}"
+            )
+
+        if device_id == "cpu" and (symmetric_memory or make_symmetric or skip_symmetric_check):
+            raise ValueError("symmetric memory options cannot be used when allocating tensor on CPU")
+
+        layout = StridedLayout(shape, strides, NAME_TO_ITEM_SIZE[dtype])
+        if not layout.is_contiguous_any:
+            raise ValueError("CudaDistributedTensor.empty() only supports contiguous layouts")
 
         if not symmetric_memory:
             if make_symmetric or skip_symmetric_check:
@@ -102,12 +127,7 @@ class CudaDistributedTensorMixIn(ABC):
 
         logger = context.get("logger")
         with device_ctx(device_id):
-            ctx = nvmath.distributed.get_context()
-            assert ctx is not None, "nvmath.distributed has not been initialized"
             allocator = allocator_cls(device_id, ctx, make_symmetric=make_symmetric, skip_symmetric_check=skip_symmetric_check)
-            layout = StridedLayout(shape, strides, NAME_TO_ITEM_SIZE[dtype])
-            if not layout.is_contiguous_c and not layout.is_contiguous_f:
-                raise ValueError("CudaDistributedTensor only supports 'C' or 'F' order")
             nd_dst = NDBuffer.empty(layout, dtype, device_id, stream=stream_holder, memory_resource=allocator, logger=logger)
             return cls.wrap_ndbuffer(nd_dst)
 
@@ -126,7 +146,8 @@ class CudaDistributedTensorMixIn(ABC):
 
         with device_ctx(device_id):
             ctx = nvmath.distributed.get_context()
-            assert ctx is not None, "nvmath.distributed has not been initialized"
+            if ctx is None:
+                raise RuntimeError("The distributed runtime hasn't been initialized")
             allocator = allocator_cls(device_id, ctx, make_symmetric=True, skip_symmetric_check=False)
             src_ndbuffer = tensor.asndbuffer()
             dst_ndbuffer = NDBuffer.empty_like(
@@ -135,9 +156,6 @@ class CudaDistributedTensorMixIn(ABC):
                 stream=stream_holder,
                 memory_resource=allocator,
             )
-            layout = dst_ndbuffer.layout
-            if not layout.is_contiguous_c and not layout.is_contiguous_f:
-                raise ValueError("CudaDistributedTensor only supports 'C' or 'F' order")
             dst_ndbuffer.copy_(src_ndbuffer, stream=stream_holder)
             return cls.wrap_ndbuffer(dst_ndbuffer)
 
@@ -154,16 +172,10 @@ class CudaDistributedTensorMixIn(ABC):
         raise NotImplementedError
 
     def to(self, device_id, stream_holder, symmetric_memory: None | Literal["nvshmem", "nccl"] = None):
-        """
-        In addition to the base class semantics:
-          - Target device must be the one used to initialize NVSHMEM or NCCL on
-            this process.
-          - Strides must be dense non-overlapping.
-          - Memory layout is preserved (if strides are dense non-overlapping,
-            the base class guarantees that)
-        """
+        self._validate_to_device_id(device_id)  # type: ignore
+        if symmetric_memory is not None:
+            raise ValueError("symmetric_memory is only supported for host-to-device copies")
         tensor = super().to(device_id, stream_holder)  # type: ignore
-        assert tensor.is_symmetric_memory == (symmetric_memory == "nvshmem")
         return tensor
 
     def reshape(self, shape: Sequence[int], *, copy: bool | None = None):

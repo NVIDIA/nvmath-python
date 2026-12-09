@@ -39,6 +39,10 @@ from .common_backend import (
 from .common_cuda import Code, CodeType, ComputeCapability, Dim3, ISAVersion
 from .types import INT_NP_TYPES, REAL_NP_TYPES
 
+# libmathdx >= 0.4.2 builds partitioner device functions from an accumulator instance
+# passed as their first argument; older versions only accept an rmem C tensor.
+_PARTITIONER_TAKES_ACCUMULATOR = mathdx.get_version_ex() >= (0, 4, 2)
+
 # ==============================================
 # Type definition args
 # ==============================================
@@ -98,6 +102,22 @@ _TILE_PIPELINE_DEFINITION_ARGS = [
 _TILE_PIPELINE_COMPILED_ARGS = [
     "storage_bytes",
     "storage_alignment",
+]
+
+_BLAS_LAYOUT_METHODS = [
+    "get_layout_smem_a",
+    "get_layout_smem_b",
+    "get_layout_smem_c",
+    "get_layout_gmem_a",
+    "get_layout_gmem_b",
+    "get_layout_gmem_c",
+    "suggest_layout_smem_a",
+    "suggest_layout_smem_b",
+    "suggest_layout_smem_c",
+    "suggest_layout_rmem_c",
+    "get_layout_rmem_c",
+    "_get_accumulator_c",
+    "_suggest_accumulator_c",
 ]
 
 # ==============================================

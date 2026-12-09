@@ -2,13 +2,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 0.8.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated with version 0.8.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
-from libc.stdint cimport int64_t
 from libcpp.vector cimport vector
-
-from enum import IntEnum as _IntEnum
 
 import numpy as _numpy
 
@@ -16,7 +27,7 @@ import numpy as _numpy
 # Enum
 ###############################################################################
 
-class Status(_IntEnum):
+class Status(_cyb_IntEnum):
     """
     See `cublasMpStatus_t`.
     """
@@ -29,14 +40,14 @@ class Status(_IntEnum):
     INTERNAL_ERROR = CUBLASMP_STATUS_INTERNAL_ERROR
     NOT_SUPPORTED = CUBLASMP_STATUS_NOT_SUPPORTED
 
-class GridLayout(_IntEnum):
+class GridLayout(_cyb_IntEnum):
     """
     See `cublasMpGridLayout_t`.
     """
     COL_MAJOR = CUBLASMP_GRID_LAYOUT_COL_MAJOR
     ROW_MAJOR = CUBLASMP_GRID_LAYOUT_ROW_MAJOR
 
-class MatmulDescriptorAttribute(_IntEnum):
+class MatmulDescriptorAttribute(_cyb_IntEnum):
     """
     See `cublasMpMatmulDescriptorAttribute_t`.
     """
@@ -70,7 +81,7 @@ class MatmulDescriptorAttribute(_IntEnum):
     COMMUNICATION_TYPE = CUBLASMP_MATMUL_DESCRIPTOR_ATTRIBUTE_COMMUNICATION_TYPE
     BIAS_RESULT_SCHEME = CUBLASMP_MATMUL_DESCRIPTOR_ATTRIBUTE_BIAS_RESULT_SCHEME
 
-class MatmulAlgoType(_IntEnum):
+class MatmulAlgoType(_cyb_IntEnum):
     """
     See `cublasMpMatmulAlgoType_t`.
     """
@@ -81,7 +92,7 @@ class MatmulAlgoType(_IntEnum):
     ATOMIC_MULTICAST = CUBLASMP_MATMUL_ALGO_TYPE_ATOMIC_MULTICAST
     NO_OVERLAP = CUBLASMP_MATMUL_ALGO_TYPE_NO_OVERLAP
 
-class MatmulEpilogue(_IntEnum):
+class MatmulEpilogue(_cyb_IntEnum):
     """
     See `cublasMpMatmulEpilogue_t`.
     """
@@ -103,7 +114,7 @@ class MatmulEpilogue(_IntEnum):
     BGRADA = CUBLASMP_MATMUL_EPILOGUE_BGRADA
     BGRADB = CUBLASMP_MATMUL_EPILOGUE_BGRADB
 
-class MatmulMatrixScale(_IntEnum):
+class MatmulMatrixScale(_cyb_IntEnum):
     """
     See `cublasMpMatmulMatrixScale_t`.
     """
@@ -114,7 +125,7 @@ class MatmulMatrixScale(_IntEnum):
     VEC128_FP32 = CUBLASMP_MATMUL_MATRIX_SCALE_VEC128_FP32
     BLK128x128_FP32 = CUBLASMP_MATMUL_MATRIX_SCALE_BLK128x128_FP32
 
-class EmulationStrategy(_IntEnum):
+class EmulationStrategy(_cyb_IntEnum):
     """
     See `cublasMpEmulationStrategy_t`.
     """
@@ -122,7 +133,7 @@ class EmulationStrategy(_IntEnum):
     PERFORMANT = CUBLASMP_EMULATION_STRATEGY_PERFORMANT
     EAGER = CUBLASMP_EMULATION_STRATEGY_EAGER
 
-class ResultScheme(_IntEnum):
+class ResultScheme(_cyb_IntEnum):
     """
     See `cublasMpResultScheme_t`.
     """
@@ -328,10 +339,10 @@ cdef dict matmul_descriptor_attribute_sizes = {
 }
 
 cpdef get_matmul_descriptor_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulDescriptorAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulDescriptorAttribute` attribute.
 
     Args:
-        attr (MatmulDescriptorAttribute): The attribute to query.
+        attr (:class:`MatmulDescriptorAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -427,13 +438,19 @@ cpdef syrk(intptr_t handle, int uplo, int trans, int64_t n, int64_t k, intptr_t 
 
 cpdef int64_t numroc(int64_t n, int64_t nb, uint32_t iproc, uint32_t isrcproc, uint32_t nprocs) except? -1:
     """See `cublasMpNumroc`."""
-    return cublasMpNumroc(n, nb, iproc, isrcproc, nprocs)
+    cdef int64_t ret
+    with nogil:
+        ret = cublasMpNumroc(n, nb, iproc, isrcproc, nprocs)
+    return ret
 
 
 cpdef str get_status_string(int status):
     """See `cublasMpGetStatusString`."""
+    cdef const char *_output_cstr_
     cdef bytes _output_
-    _output_ = cublasMpGetStatusString(<_Status>status)
+    with nogil:
+        _output_cstr_ = cublasMpGetStatusString(<_Status>status)
+    _output_ = _output_cstr_
     return _output_.decode()
 
 
@@ -519,3 +536,4 @@ cpdef free(intptr_t grid, intptr_t ptr):
     with nogil:
         __status__ = cublasMpFree(<Grid>grid, <void*>ptr)
     check_status(__status__)
+del _cyb_IntEnum

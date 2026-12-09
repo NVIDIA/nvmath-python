@@ -6,10 +6,9 @@
 Entry point to using tensors from different libraries seamlessly.
 """
 
-__all__ = ["wrap_operand", "copy_"]
+__all__ = ["wrap_operand"]
 
 import warnings
-from collections.abc import Sequence
 
 from nvmath.internal.tensor_ifc import Tensor, TensorHolder
 from nvmath.internal.tensor_wrapper import (
@@ -71,11 +70,3 @@ def wrap_operand(native_operand: Tensor) -> DistributedTensor[Tensor]:
         return native_operand
     wrapped_operand = _TENSOR_TYPES[infer_tensor_package(native_operand)](native_operand)
     return wrapped_operand
-
-
-def copy_(src: Sequence[TensorHolder], dest: Sequence[TensorHolder], stream_holder):
-    """
-    Copy the wrapped operands in dest to the corresponding wrapped operands in src.
-    """
-    for s, d in zip(src, dest, strict=True):
-        d.copy_(s, stream_holder=stream_holder)

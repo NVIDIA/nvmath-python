@@ -17,7 +17,7 @@ if torch is None:
 
 
 def fp8_values(dtype, finite=False):
-    values = list(torch.frombuffer(bytes(range(256)), dtype=getattr(torch, dtype)))
+    values = list(torch.frombuffer(bytearray(range(256)), dtype=getattr(torch, dtype)))
     values = [x.item() for x in values if not finite or torch.isfinite(x.type(torch.float32))]
     return values
 
@@ -87,3 +87,36 @@ def test_fp8_helper(format, left, value, right):
         assert isclose(scalar_absdiff(value, value + 1234567), 0)
     if not np.isfinite(left):
         assert isclose(scalar_absdiff(value, value - 7654321), 0)
+
+
+@pytest.mark.parametrize("format", ("float8_e4m3fn", "float8_e5m2"))
+@pytest.mark.parametrize("transpose", (False, True))
+def test_fp8_absdiff_matches_scalar_reference(format, transpose):
+    helper = fp8helpers[format]
+
+    # Start with all 256 encodings of the selected FP8 format.
+    values = fp8_values(format)
+
+    # Include rounding boundaries and the nearest float64 value on either side.
+    for midpoint in helper.rranges[:-1]:
+        values.extend((np.nextafter(midpoint, -np.inf), midpoint, np.nextafter(midpoint, np.inf)))
+
+    # Check inputs far outside the representable FP8 range as well.
+    values.extend((-np.finfo(np.float64).max, np.finfo(np.float64).max))
+
+    # Reorder duplicate values to check that each error keeps its input position.
+    quantized = np.asarray([values, values[::-1]])
+
+    # Also exercise a non-contiguous array view.
+    if transpose:
+        quantized = quantized.T
+
+    # Use a fixed reference so each expected error is easy to check individually.
+    errors = helper.absdiff(quantized, np.ones_like(quantized))
+
+    # Compare every array result with the original scalar interval lookup.
+    for value, error in zip(quantized.flat, errors.flat, strict=False):
+        left, right = helper.range(value)
+        # The error is zero inside the interval,
+        # otherwise the distance to its nearest boundary.
+        assert error == max(left - 1.0, 1.0 - right, 0.0)

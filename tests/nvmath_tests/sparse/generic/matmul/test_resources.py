@@ -3,15 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
-import sys
 
 import numpy as np
 import pytest
 
 import nvmath.sparse.ust as ust
-from nvmath.internal import utils
 from nvmath.internal.tensor_wrapper import maybe_register_package
 from nvmath.sparse import ExecutionCUDA, Matmul, MatmulOptions, matmul_matrix_qualifiers_dtype
+from nvmath.sparse.generic.matmulmod import InvalidMatmulState
 
 from ....helpers import assert_reset_to_none_behavior, check_freed_after
 from ...utils.common_axes import (
@@ -36,7 +35,6 @@ from ...utils.utils import (
     cusparse_may_reject,
     get_custom_stream,
     idfn,
-    is_known_linker_error,
     multi_gpu_only,
     transform_sparse_array,
     use_stream_or_dummy_ctx,
@@ -48,6 +46,7 @@ from .utils.data_helpers import (
     compare_results,
     create_random_dense_matrix,
     create_random_sparse_matrix,
+    small_torch_operands,
 )
 from .utils.support_matrix import (
     supported_codegen_index_dtypes,
@@ -78,15 +77,6 @@ _COMPUTE_CAPABILITIES = [
     120,
     121,
 ]
-
-
-def _matmul_plan(mm, /, **kwargs):
-    try:
-        mm.plan(**kwargs)
-    except Exception as e:
-        if is_known_linker_error(str(e)):
-            pytest.skip("CUDA linker error: duplicate __half/__nv_bfloat16 symbol (CTK 12.x issue).")
-        raise
 
 
 # ==========================
@@ -159,7 +149,7 @@ def run_matmul_on_operands(
     with Matmul(
         a, b, c=c, options=options, alpha=alpha, beta=beta, qualifiers=qualifiers, stream=stream, execution=execution
     ) as mm:
-        _matmul_plan(mm, stream=stream, compute_capability=cc)
+        mm.plan(stream=stream, compute_capability=cc)
         result = mm.execute(stream=stream)
         compare_results(result.to_package(stream=stream) if use_ust else result, reference, dtype, rtol=rtol)
 
@@ -306,9 +296,6 @@ def run_matmul(
         a1_snap = ust_snapshot(a1_operand) if use_ust else None
         b1_snap = ust_snapshot(b1_operand) if use_ust else None
         c1_snap = ust_snapshot(c1_operand) if use_ust else None
-        rc_a1_operand = sys.getrefcount(a1_operand)
-        rc_b1_operand = sys.getrefcount(b1_operand)
-        rc_c1_operand = sys.getrefcount(c1_operand)
 
     try:
         with Matmul(
@@ -323,7 +310,7 @@ def run_matmul(
             execution=execution,
         ) as mm:
             # First execution
-            _matmul_plan(mm, stream=stream, compute_capability=cc)
+            mm.plan(stream=stream, compute_capability=cc)
             result = mm.execute(stream=stream)
 
             # Verify first run
@@ -509,22 +496,15 @@ def run_matmul(
             assert_snapshot_equal(ust_snapshot(b1_operand), b1_snap)
             assert_snapshot_equal(ust_snapshot(c1_operand), c1_snap)
 
-            # if use_ust, x1_operand and x are different objects
-            # let's veryfiy their count, for x we do the check below
-            assert sys.getrefcount(a1_operand) == rc_a1_operand, (
-                f"Reference count of a1_operand is {sys.getrefcount(a1_operand)}"
-            )
-            assert sys.getrefcount(b1_operand) == rc_b1_operand, (
-                f"Reference count of b1_operand is {sys.getrefcount(b1_operand)}"
-            )
-            assert sys.getrefcount(c1_operand) == rc_c1_operand, (
-                f"Reference count of c1_operand is {sys.getrefcount(c1_operand)}"
-            )
-        # note that, here, x1_operand is either the same object
-        # as x1 (use_ust=False) or a UST wrapper holding a reference to x1.
-        # So either way we need to release this extra reference before
-        # correctly asserting sole ownership of x1.
-        a1_operand = b1_operand = c1_operand = None
+            with (
+                check_freed_after(a1_operand, "a1 UST wrapper should have sole ownership after context exit"),
+                check_freed_after(b1_operand, "b1 UST wrapper should have sole ownership after context exit"),
+                check_freed_after(c1_operand, "c1 UST wrapper should have sole ownership after context exit"),
+            ):
+                a1_operand = b1_operand = c1_operand = None
+        else:
+            a1_operand = b1_operand = c1_operand = None
+
         with check_freed_after(a1, "a1 should have sole ownership"):
             del a1
         with check_freed_after(b1, "b1 should have sole ownership"):
@@ -647,7 +627,7 @@ def test_reset(
     batch_dims = batch_dims.value
     use_unchecked = use_unchecked.value
 
-    with allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype)):
+    with allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype, batch_dims=batch_dims)):
         run_matmul(
             framework=framework,
             operand_placement=operand_placement,
@@ -723,34 +703,26 @@ def test_reference_count_context_manager(
         operand_b = ust.Tensor.from_package(b) if use_ust else b
         operand_c = ust.Tensor.from_package(c) if use_ust else c
 
-    rc_operand_a = sys.getrefcount(operand_a)
-    rc_operand_b = sys.getrefcount(operand_b)
-    rc_operand_c = sys.getrefcount(operand_c)
-
     try:
         with allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype)):
             matmul = Matmul(operand_a, operand_b, c=operand_c, options=MatmulOptions(codegen=enforce_codegen))
 
             with matmul:
                 if execute:
-                    _matmul_plan(matmul)
+                    matmul.plan()
                     matmul.execute()
     except NotImplementedError as e:
         pytest.skip(f"Unable to perform matmul: {e}")
 
     if use_ust:
-        # If we use UST, the locals ``operand_x`` and ``x`` are different objects.
-        # We want to make sure we release both.
-        assert sys.getrefcount(operand_a) == rc_operand_a, f"Reference count of operand_a is {sys.getrefcount(operand_a)}"
-        assert sys.getrefcount(operand_b) == rc_operand_b, f"Reference count of operand_b is {sys.getrefcount(operand_b)}"
-        assert sys.getrefcount(operand_c) == rc_operand_c, f"Reference count of operand_c is {sys.getrefcount(operand_c)}"
-
-    # ensure the operands have sole ownership after context manager exit:
-    # note that, here, operand_x is either the same object
-    # as x (use_ust=False) or a UST wrapper holding a reference to x.
-    # So either way we need to release this extra reference before
-    # correctly asserting sole ownership of x.
-    operand_a = operand_b = operand_c = None
+        with (
+            check_freed_after(operand_a, "a UST wrapper should have sole ownership after context exit"),
+            check_freed_after(operand_b, "b UST wrapper should have sole ownership after context exit"),
+            check_freed_after(operand_c, "c UST wrapper should have sole ownership after context exit"),
+        ):
+            operand_a = operand_b = operand_c = None
+    else:
+        operand_a = operand_b = operand_c = None
 
     with check_freed_after(a, "a should have sole ownership after context manager exit"):
         del a
@@ -817,9 +789,6 @@ def test_release_operands(
         operand_a = ust.Tensor.from_package(a) if use_ust else a
         operand_b = ust.Tensor.from_package(b) if use_ust else b
         operand_c = ust.Tensor.from_package(c) if use_ust else c
-        rc_operand_a = sys.getrefcount(operand_a)
-        rc_operand_b = sys.getrefcount(operand_b)
-        rc_operand_c = sys.getrefcount(operand_c)
 
         # Operands should be "read-only", i.e. we don't modify
         # ptrs, allocations, shapes etc of the passed operands.
@@ -837,27 +806,25 @@ def test_release_operands(
             Matmul(operand_a, operand_b, c=operand_c, options=MatmulOptions(codegen=enforce_codegen)) as matmul,
         ):
             if execute:
-                _matmul_plan(matmul)
+                matmul.plan()
                 matmul.execute()
 
             matmul.release_operands()
 
             if use_ust:
-                # If we use UST, the locals ``operand_x`` and ``x`` are different objects.
-                # We want to make sure we release both.
-                assert sys.getrefcount(operand_a) == rc_operand_a
-                assert sys.getrefcount(operand_b) == rc_operand_b
-                assert sys.getrefcount(operand_c) == rc_operand_c
                 assert_snapshot_equal(ust_snapshot(operand_a), snap_a)
                 assert_snapshot_equal(ust_snapshot(operand_b), snap_b)
                 assert_snapshot_equal(ust_snapshot(operand_c), snap_c)
 
-            # ensure the operands have sole ownership after context manager exit:
-            # note that, here, operand_x is either the same object
-            # as x (use_ust=False) or a UST wrapper holding a reference to x.
-            # So either way we need to release this extra reference before
-            # correctly asserting sole ownership of x.
-            operand_a = operand_b = operand_c = None
+                with (
+                    check_freed_after(operand_a, "a UST wrapper should have sole ownership after release_operands"),
+                    check_freed_after(operand_b, "b UST wrapper should have sole ownership after release_operands"),
+                    check_freed_after(operand_c, "c UST wrapper should have sole ownership after release_operands"),
+                ):
+                    operand_a = operand_b = operand_c = None
+            else:
+                operand_a = operand_b = operand_c = None
+
             with check_freed_after(a, "a should have sole ownership after release_operands"):
                 del a
             with check_freed_after(b, "b should have sole ownership after release_operands"):
@@ -1301,7 +1268,7 @@ def test_reset_release_same_operands(
             allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype)),
             Matmul(a, b, c=c, options=MatmulOptions(codegen=enforce_codegen)) as mm,
         ):
-            _matmul_plan(mm)
+            mm.plan()
             result = mm.execute()
 
             check_meta_data(
@@ -1409,7 +1376,7 @@ def test_execute_release_workspace(
             allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype)),
             Matmul(a, b, c=c, options=MatmulOptions(blocking=True), stream=stream) as mm,
         ):
-            _matmul_plan(mm, stream=stream)
+            mm.plan(stream=stream)
             result = mm.execute(stream=stream, release_workspace=release_workspace)
 
             if mm.workspace.size != 0:
@@ -1507,18 +1474,35 @@ def test_blocking(monkeypatch, operand_placement, options_blocking, expect_sync_
     options_blocking = options_blocking.value
     expect_sync_on_execute = expect_sync_on_execute.value
 
+    from nvmath.sparse.generic import matmulmod
+
     sync_count = 0
-    original_cuda_call_ctx = utils.cuda_call_ctx
+    actual_scopes_class = matmulmod.ThreadLocalCudaScopes
 
-    @contextlib.contextmanager
-    def counting_cuda_call_ctx(stream_holder, blocking=True, timing=True):
-        nonlocal sync_count
-        with original_cuda_call_ctx(stream_holder, blocking, timing) as (end, time):
-            yield end, time
-        if blocking:
-            sync_count += 1
+    class CountingScopes:
+        def __init__(self, scopes, blocking):
+            self.device_scope = scopes.device_scope
+            self._scopes = scopes
+            self._blocking = blocking
 
-    monkeypatch.setattr(utils, "cuda_call_ctx", counting_cuda_call_ctx)
+        @contextlib.contextmanager
+        def launch_scope(self, stream_holder, timing, blocking=-1):
+            nonlocal sync_count
+            with self._scopes.launch_scope(stream_holder, timing, blocking) as yielded:
+                yield yielded
+            if self._blocking if blocking < 0 else blocking:
+                sync_count += 1
+
+    class CountingThreadLocalCudaScopes:
+        def __init__(self, device_id, blocking):
+            self._actual = actual_scopes_class(device_id, blocking)
+            self._blocking = blocking
+
+        @property
+        def local(self):
+            return CountingScopes(self._actual.local, self._blocking)
+
+    monkeypatch.setattr(matmulmod, "ThreadLocalCudaScopes", CountingThreadLocalCudaScopes)
 
     run_matmul(
         size=(32, 32, 32),
@@ -1562,7 +1546,7 @@ def test_reset_operands_all_none(with_release):
     c = create_random_dense_matrix(Framework.torch, OperandPlacement.device, 32, 32, d_type, seed=RNG_SEED)
 
     with Matmul(a, b, c=c) as mm:
-        _matmul_plan(mm)
+        mm.plan()
         assert_reset_to_none_behavior(
             with_release=with_release,
             single_operand=False,
@@ -1607,12 +1591,12 @@ def test_fail_after_release_operands(plan_before_release, execute_after_release,
 
     with pytest.raises(RuntimeError), Matmul(a, b, c=c) as mm:
         if plan_before_release:
-            _matmul_plan(mm)
+            mm.plan()
 
         mm.release_operands()
 
         if plan_after_release:
-            _matmul_plan(mm)
+            mm.plan()
 
         if execute_after_release:
             mm.execute()
@@ -1705,7 +1689,7 @@ def test_reset_invalid_dtype(
     with allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, base_dtype)):
         try:
             with pytest.raises(TypeError, match="doesn't match the original one"), Matmul(a, b, c=c) as mm:
-                _matmul_plan(mm)
+                mm.plan()
                 mm.reset_operands(
                     a=a1 if mismatch_operand == "a" else None,
                     b=b1 if mismatch_operand == "b" else None,
@@ -1794,7 +1778,7 @@ def test_reset_invalid_index_dtype(
 
     try:
         with pytest.raises(TypeError, match="doesn't match the original one"), Matmul(a, b, c=c) as mm:
-            _matmul_plan(mm)
+            mm.plan()
             mm.reset_operands(a=a1)
     except NotImplementedError as e:
         pytest.skip(f"Unable to perform matmul: {e}")
@@ -1866,7 +1850,7 @@ def test_reset_invalid_batch_size(sparse_array_type, original_batch_dims, mismat
 
     try:
         with pytest.raises(TypeError, match="doesn't match the original one"), Matmul(a, b, c=c) as mm:
-            _matmul_plan(mm)
+            mm.plan()
             mm.reset_operands(
                 a=a1 if mismatch_operand == "a" else None,
                 b=b1 if mismatch_operand == "b" else None,
@@ -1963,7 +1947,7 @@ def test_reset_invalid_shape(
             pytest.raises(TypeError, match="doesn't match the original one"),
             Matmul(a, b, c=c) as mm,
         ):
-            _matmul_plan(mm)
+            mm.plan()
             mm.reset_operands(
                 a=a1 if shape_mismatch == "a_cols" else None,
                 b=b1 if shape_mismatch == "b_rows" else None,
@@ -2032,7 +2016,7 @@ def test_reset_invalid_placement(sparse_array_type, basic_placement, mismatch_op
 
     try:
         with pytest.raises(TypeError, match="doesn't match the original one"), Matmul(a, b, c=c) as mm:
-            _matmul_plan(mm)
+            mm.plan()
             mm.reset_operands(
                 a=a1 if mismatch_operand == "a" else None,
                 b=b1 if mismatch_operand == "b" else None,
@@ -2133,7 +2117,7 @@ def test_reset_invalid_package(
     with allow_cusparse_unsupported(enabled=cusparse_may_reject(sparse_array_type, dtype)):
         try:
             with pytest.raises(TypeError, match="doesn't match the original one"), Matmul(a, b, c=c) as mm:
-                _matmul_plan(mm)
+                mm.plan()
                 mm.reset_operands(
                     a=a1 if mismatch_operand == "a" else None,
                     b=b1 if mismatch_operand == "b" else None,
@@ -2188,7 +2172,7 @@ def test_dense_layout_mismatch_after_reset(operand_placement, mismatch):
         c = _torch_column_major_last_two_dims(c)
 
     with Matmul(a, b, c=c) as mm:
-        _matmul_plan(mm)
+        mm.plan()
 
         with pytest.raises(TypeError, match="strides"):
             mm.reset_operands(b=b_repl, c=c_repl)
@@ -2265,7 +2249,100 @@ def test_reset_invalid_sparse_format(framework, operand_placement, original_form
             pytest.raises(TypeError, match="format"),
             Matmul(a, b, c=c, options=MatmulOptions(codegen=enforce_codegen)) as mm,
         ):
-            _matmul_plan(mm)
+            mm.plan()
             mm.reset_operands(a=a1, c=c1)
     except NotImplementedError as e:
         pytest.skip(f"Unable to perform matmul: {e}")
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+def test_use_after_free():
+    a, b, c = small_torch_operands()
+    mm = Matmul(a, b, c=c)
+    mm.free()
+    mm.free()  # Freeing twice is a no-op.
+    with pytest.raises(InvalidMatmulState, match="cannot be used after resources are free'd"):
+        mm.plan()
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize("scalar", ["alpha", "beta"])
+def test_reset_scalar_not_convertible(scalar):
+    a, b, c = small_torch_operands()
+    with Matmul(a, b, c=c) as mm:
+        mm.plan()
+        with pytest.raises(ValueError, match=f"The value provided for {scalar} .* is not convertible"):
+            mm.reset_operands(**{scalar: "not a number"})
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+def test_reset_beta_not_supported_for_codegen():
+    a, b, c = (ust.Tensor.from_package(o) for o in small_torch_operands())
+    with Matmul(a, b, c=c, options=MatmulOptions(codegen=True)) as mm:
+        mm.plan()
+        with pytest.raises(NotImplementedError, match="`beta` cannot be currently reset for the code generation path"):
+            mm.reset_operands(beta=2.0)
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize(
+    ("operand", "error", "message"),
+    [
+        ("a", TypeError, "The operand 'a' must be an N-D sparse array"),
+        ("b", ValueError, "The operand `b` .* must be dense"),
+        ("c", ValueError, "The operand `c` .* must be dense"),
+    ],
+)
+def test_reset_operand_with_wrong_kind(operand, error, message):
+    a, b, c = small_torch_operands()
+    wrong_kind = b if operand == "a" else a
+    with Matmul(a, b, c=c) as mm:
+        mm.plan()
+        with pytest.raises(error, match=message):
+            mm.reset_operands(**{operand: wrong_kind})
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+def test_reset_conjugate_flag_mismatch():
+    a, b, c = small_torch_operands(DType.complex64)
+    with Matmul(a, b, c=c) as mm:
+        mm.plan()
+        with pytest.raises(ValueError, match="different conjugate flag than the original operand"):
+            mm.reset_operands(b=b.conj())
+
+
+@pytest.mark.skipif(Framework.torch not in Framework.enabled(), reason="Torch is required for this test")
+@pytest.mark.parametrize("use_ust", [False, True])
+def test_reset_and_release_logging(caplog, use_ust):
+    import logging
+
+    a, b, c = small_torch_operands()
+    if use_ust:
+        a, b, c = (ust.Tensor.from_package(o) for o in (a, b, c))
+    logger = logging.getLogger("matmul-reset-logging-test")
+    caplog.set_level(logging.INFO, logger=logger.name)
+    options = MatmulOptions(logger=logger, codegen=use_ust)
+
+    with Matmul(a, b, c=c, options=options) as mm:
+        mm.plan()
+        mm.execute()
+        if use_ust:
+            mm.reset_operands(a=a, b=b, c=c)
+        else:
+            mm.reset_operands(a=a, b=b, c=c, alpha=1.0, beta=1.0)
+        mm.release_operands()
+        mm.release_operands()
+
+    text = caplog.text
+    assert "Resetting operands..." in text
+    for operand in "abc":
+        assert f"The operand `{operand}` has been reset." in text
+    if use_ust:
+        assert "codegen option is True" in text
+        assert "Starting matrix multiplication (codegen path)" in text
+    else:
+        assert "The factor `alpha` has been reset to 1.0." in text
+        assert "The factor `beta` has been reset to 1.0." in text
+        assert "(library dispatch path to SpMM)" in text
+    assert "The user-provided operands have been released." in text
+    assert "Operands have already been released; nothing to do." in text

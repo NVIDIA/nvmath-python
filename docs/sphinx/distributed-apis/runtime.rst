@@ -29,7 +29,7 @@ desired communication backends. For example:
     from nvmath.distributed import MPIProcessGroup
     from mpi4py import MPI
     process_group = MPIProcessGroup(MPI.COMM_WORLD)  # can use any MPI communicator
-    nvmath.distributed.initialize(device_id, process_group, backends=["nvshmem", "nccl"])
+    nvmath.distributed.initialize(device_id, process_group, backends=["nccl", "nvshmem"])
 
 The process group specifies the set of processes that will participate in subsequent
 calls to distributed APIs. The process group *type* is tied to the bootstrapping method
@@ -49,12 +49,16 @@ calls to distributed APIs. The process group *type* is tied to the bootstrapping
 
 .. tip::
 
-    Distributed FFT requires the NVSHMEM backend.
+    For the ``"nccl"`` backend, :func:`nvmath.distributed.initialize` also accepts an
+    optional ``nccl_comm`` argument to reuse a pre-existing communicator as the parent
+    communicator of that backend.
 
-    Distributed dense linear algebra operations require the NCCL backend.
+    Only distributed FFT requires the NVSHMEM backend (and will support NCCL in a future
+    release).
+
 
 After initializing the distributed runtime you may use the distributed APIs.
-Certain APIs such as FFT and Redistribute require GPU operands to be allocated on the
+Distributed FFT currently requires GPU operands to be allocated on the
 NVSHMEM *symmetric memory heap*. Refer to :doc:`Distributed Host API Utilities <utils>` for
 examples and details of how to manage GPU operands on this type of symmetric memory.
 

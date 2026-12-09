@@ -1,0 +1,6 @@
+---
+fixes:
+ - |
+   For torch injected UST on addmv/addmm/baddbmm, the optional alpha/beta
+   parameter is now correctly accounted for (scaling product with alpha,
+   scaling bias with beta, or completely ignoring bias when beta is zero).

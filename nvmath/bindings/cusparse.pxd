@@ -2,7 +2,18 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython
 
@@ -18,15 +29,15 @@ from .cycusparse cimport *
 
 ctypedef cusparseHandle_t Handle
 ctypedef cusparseMatDescr_t MatDescr
-ctypedef bsrsv2Info_t bsrsv2Info
-ctypedef bsrsm2Info_t bsrsm2Info
-ctypedef csric02Info_t csric02Info
-ctypedef bsric02Info_t bsric02Info
-ctypedef csrilu02Info_t csrilu02Info
-ctypedef bsrilu02Info_t bsrilu02Info
-ctypedef csru2csrInfo_t csru2csrInfo
-ctypedef cusparseColorInfo_t cusparseColorInfo
-ctypedef pruneInfo_t pruneInfo
+ctypedef bsrsv2Info_t Bsrsv2Info
+ctypedef bsrsm2Info_t Bsrsm2Info
+ctypedef csric02Info_t Csric02Info
+ctypedef bsric02Info_t Bsric02Info
+ctypedef csrilu02Info_t Csrilu02Info
+ctypedef bsrilu02Info_t Bsrilu02Info
+ctypedef csru2csrInfo_t Csru2csrInfo
+ctypedef cusparseColorInfo_t CusparseColorInfo
+ctypedef pruneInfo_t PruneInfo
 ctypedef cusparseSpVecDescr_t SpVecDescr
 ctypedef cusparseDnVecDescr_t DnVecDescr
 ctypedef cusparseSpMatDescr_t SpMatDescr
@@ -41,7 +52,23 @@ ctypedef cusparseSpGEMMDescr_t SpGEMMDescr
 ctypedef cusparseSpMMOpPlan_t SpMMOpPlan
 ctypedef cusparseSpMVOpDescr_t SpMVOpDescr
 ctypedef cusparseSpMVOpPlan_t SpMVOpPlan
+ctypedef cusparseSpMVDescr_t SpMVDescr
+ctypedef cusparseSpMatConvertDescr_t SpMatConvertDescr
+ctypedef cusparseSpGEAMDescr_t SpGEAMDescr
 ctypedef cusparseLoggerCallback_t LoggerCallback
+ctypedef cusparseSpMatPointers_t SpMatPointers
+ctypedef cusparseSpMatSizes_t SpMatSizes
+
+# Backward-compatibility aliases for pre-UpperCamelCase opaque type names.
+ctypedef Bsrsv2Info bsrsv2Info
+ctypedef Bsrsm2Info bsrsm2Info
+ctypedef Csric02Info csric02Info
+ctypedef Bsric02Info bsric02Info
+ctypedef Csrilu02Info csrilu02Info
+ctypedef Bsrilu02Info bsrilu02Info
+ctypedef Csru2csrInfo csru2csrInfo
+ctypedef CusparseColorInfo cusparseColorInfo
+ctypedef PruneInfo pruneInfo
 
 ctypedef cudaStream_t Stream
 ctypedef cudaDataType DataType
@@ -79,6 +106,12 @@ ctypedef cusparseSDDMMAlg_t _SDDMMAlg
 ctypedef cusparseSpMMOpAlg_t _SpMMOpAlg
 ctypedef cusparseSpSVUpdate_t _SpSVUpdate
 ctypedef cusparseSpSMUpdate_t _SpSMUpdate
+ctypedef cusparseSpMatStorage_t _SpMatStorage
+ctypedef cusparseSymmetryType_t _SymmetryType
+ctypedef cusparseApiParam_t _ApiParam
+ctypedef cusparseSpMVOpAlg_t _SpMVOpAlg
+ctypedef cusparseSpMatConvertAlg_t _SpMatConvertAlg
+ctypedef cusparseSpGEAMAlg_t _SpGEAMAlg
 
 
 ###############################################################################
@@ -537,10 +570,31 @@ cpdef intptr_t create_const_sliced_ell(int64_t rows, int64_t cols, int64_t nnz, 
 cpdef sp_sv_update_matrix(intptr_t handle, intptr_t spsv_descr, intptr_t new_values, int update_part)
 cpdef sp_mv_preprocess(intptr_t handle, int op_a, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, int compute_type, int alg, intptr_t external_buffer)
 cpdef sp_sm_update_matrix(intptr_t handle, intptr_t spsm_descr, intptr_t new_values, int update_part)
-cpdef intptr_t sp_mv_op_create_descr(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t buffer) except? 0
+cpdef intptr_t sp_mv_op_create_descr(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type, int alg, intptr_t buffer) except? 0
 cpdef sp_mv_op_destroy_descr(intptr_t desc)
 cpdef intptr_t sp_mv_op_create_plan(intptr_t handle, intptr_t desc, intptr_t code, size_t code_size) except? 0
 cpdef sp_mv_op_destroy_plan(intptr_t plan)
 cpdef sp_mv_op_set_global_user_data(intptr_t handle, intptr_t plan, intptr_t global_data_name, intptr_t input_data, size_t data_size)
 cpdef sp_mv_op(intptr_t handle, intptr_t plan, intptr_t alpha, intptr_t beta, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z)
-cpdef size_t sp_mv_op_buffer_size(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type) except? 0
+cpdef size_t sp_mv_op_buffer_size(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type, int alg) except? 0
+cpdef intptr_t sp_mv_create_descr() except? 0
+cpdef sp_mv_destroy_descr(intptr_t descr)
+cpdef get_api_param_dtype(int attr)
+cpdef sp_mv_descr_set_param(intptr_t descr, int param, intptr_t data, size_t data_size)
+cpdef sp_mv_descr_get_param(intptr_t descr, int param, intptr_t data, size_t data_size)
+cpdef sp_mv_generic(intptr_t handle, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t descr)
+cpdef size_t sp_mv_generic_buffer_size(intptr_t handle, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t descr) except? 0
+cpdef sp_mv_generic_preprocess(intptr_t handle, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t descr)
+cpdef sp_mat_get_sizes(intptr_t sp_mat_descr, intptr_t sizes)
+cpdef sp_mat_set_pointers(intptr_t sp_mat_descr, intptr_t pointers)
+cpdef sp_mat_get_pointers(intptr_t sp_mat_descr, intptr_t pointers)
+cpdef intptr_t sp_mat_convert_descr_create() except? 0
+cpdef sp_mat_convert_descr_destroy(intptr_t descr)
+cpdef size_t sp_mat_convert_buffer_size(intptr_t handle, int op_a, intptr_t source_descr, intptr_t target_descr, int copy_values, int alg, intptr_t convert_descr) except? 0
+cpdef sp_mat_convert_analysis(intptr_t handle, int op_a, intptr_t source_descr, intptr_t target_descr, int copy_values, int alg, intptr_t convert_descr, intptr_t external_buffer)
+cpdef sp_mat_convert(intptr_t handle, int op_a, intptr_t source_descr, intptr_t target_descr, int copy_values, int alg, intptr_t convert_descr, intptr_t external_buffer)
+cpdef intptr_t sp_geam_create_descr() except? 0
+cpdef sp_geam_destroy_descr(intptr_t descr)
+cpdef size_t sp_geam_buffer_size(intptr_t handle, int op_a, int op_b, intptr_t alpha, intptr_t mat_a, intptr_t beta, intptr_t mat_b, intptr_t mat_c, int compute_type, int alg, intptr_t spgeam_descr) except? 0
+cpdef sp_geam_nnz(intptr_t handle, int op_a, int op_b, intptr_t alpha, intptr_t mat_a, intptr_t beta, intptr_t mat_b, intptr_t mat_c, int compute_type, int alg, intptr_t spgeam_descr, intptr_t external_buffer)
+cpdef sp_geam(intptr_t handle, int op_a, int op_b, intptr_t alpha, intptr_t mat_a, intptr_t beta, intptr_t mat_b, intptr_t mat_c, int compute_type, int alg, intptr_t spgeam_descr, intptr_t external_buffer)

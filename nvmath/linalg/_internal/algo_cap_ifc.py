@@ -10,6 +10,7 @@ __all__ = ["AlgoCapInterface"]
 
 import numpy as np
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath._internal.attribute_ifc_factory import make_cublas_attribute_interface
 from nvmath.bindings import cublasLt as cublaslt
 
@@ -23,15 +24,9 @@ CapEnum = cublaslt.MatmulAlgoCapAttribute
 # is stored as ``cap_ifc``, then the enum member ``ATOMIC_SYNC``
 # becomes the property ``cap_ifc.atomic_sync``.
 #
-# The C binding expects a raw pointer to the algo sub-buffer, not the
-# handle dict. _get_attribute bridges that gap by extracting
-# `handle["algo"].ctypes.data` before forwarding the call.
+# The handle is a single ``MatmulHeuristicResult``. The bindings convert it with int() to
+# the address of its ``algo``, and holding it keeps that memory alive.
 _raw_get = cublaslt.matmul_algo_cap_get_attribute
-
-
-def _get_attribute(handle, enum_value, buf_addr, buf_size, size_written_addr):
-    _raw_get(handle["algo"].ctypes.data, enum_value, buf_addr, buf_size, size_written_addr)
-
 
 # TILE_IDS and STAGES_IDS are excluded because they are variable-length
 # arrays that require a two-phase size-then-read query. They are implemented
@@ -41,7 +36,7 @@ _AlgoCapBase = make_cublas_attribute_interface(
     class_name="_AlgoCapBase",
     attribute_enum=CapEnum,
     get_attribute_dtype_fn=cublaslt.get_matmul_algo_cap_attribute_dtype,
-    get_attribute_fn=_get_attribute,
+    get_attribute_fn=_raw_get,
     exclude={"TILE_IDS", "STAGES_IDS"},
 )
 
@@ -55,7 +50,7 @@ class AlgoCapInterface(_AlgoCapBase):  # type: ignore[valid-type, misc]
         dtype = cublaslt.get_matmul_algo_cap_attribute_dtype(CapEnum[name])
         size_written = np.zeros((1,), dtype=np.uint64)
 
-        _raw_get(self._handle["algo"].ctypes.data, CapEnum[name].value, 0, 0, size_written.ctypes.data)
+        _raw_get(self._handle, CapEnum[name].value, 0, 0, get_numpy_ndarray_ptr(size_written))
 
         size = size_written[0]
         if size == 0:
@@ -64,11 +59,11 @@ class AlgoCapInterface(_AlgoCapBase):  # type: ignore[valid-type, misc]
         num = int(size // dtype().itemsize)
         attribute_buffer = np.zeros((num,), dtype=dtype)
         _raw_get(
-            self._handle["algo"].ctypes.data,
+            self._handle,
             CapEnum[name].value,
-            attribute_buffer.ctypes.data,
+            get_numpy_ndarray_ptr(attribute_buffer),
             size,
-            size_written.ctypes.data,
+            get_numpy_ndarray_ptr(size_written),
         )
 
         return tuple(enum_to_value_map[e] for e in attribute_buffer)

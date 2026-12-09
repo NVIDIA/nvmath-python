@@ -8,6 +8,7 @@ from typing import Protocol
 
 import numpy
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath.bindings import mathdx
 from nvmath.device.common_backend import DescriptorWrapper
 from nvmath.device.common_cuda import ComputeCapability
@@ -127,6 +128,18 @@ def validate(
     check_sm(sm, "cuFFTDx")
 
 
+def select_execute_api(execution: str, has_workspace: bool) -> str | None:
+    """
+    Return the ``execute_api`` used by ``FFT.execute`` in every frontend.
+
+    ``Block`` execution keeps the data in registers when a shared memory workspace is
+    passed, and in shared memory otherwise. ``Thread`` execution has no ``execute_api``.
+    """
+    if execution != "Block":
+        return None
+    return "register_memory" if has_workspace else "shared_memory"
+
+
 def validate_execute_api(execution: str, execute_api: str | None):
     """
     Validate the execute_api argument.
@@ -210,7 +223,7 @@ def get_knobs(handle, knobs: Sequence[str]):
         len(knobs),
         knobs_dx,
         knobs_size,
-        knobs_result_dx.ctypes.data,
+        get_numpy_ndarray_ptr(knobs_result_dx),
     )
 
     knobs_result = [

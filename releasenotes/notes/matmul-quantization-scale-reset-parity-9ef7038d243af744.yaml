@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    :meth:`~nvmath.linalg.advanced.Matmul.reset_operands` and
+    :meth:`~nvmath.linalg.advanced.Matmul.reset_operands_unchecked` now handle
+    quantization scales the same way, including before the first
+    :meth:`~nvmath.linalg.advanced.Matmul.plan` and after
+    :meth:`~nvmath.linalg.advanced.Matmul.release_operands`. Both update only the
+    supplied scales, can switch between Python scalars and single-element tensors,
+    and reuse existing device buffers when possible.

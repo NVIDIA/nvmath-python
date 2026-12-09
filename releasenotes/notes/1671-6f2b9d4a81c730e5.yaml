@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed :class:`nvmath.distributed.linalg.DirectSolver` and
+    :func:`nvmath.distributed.linalg.direct_solver` incorrectly rejecting
+    column-major operands with one local row and padding between columns.

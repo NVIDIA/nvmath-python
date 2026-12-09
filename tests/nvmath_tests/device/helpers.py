@@ -24,6 +24,7 @@ import pytest
 from nvmath._utils import get_nvrtc_version
 from nvmath.device import CodeType, ComputeCapability
 from nvmath.device.common_cuda import MAX_SUPPORTED_CC, current_device_sm, get_default_code_type
+from nvmath.device.nvcompdx_backend import check_nvcompdx_support
 
 
 def CHECK_CUDART(err):
@@ -312,6 +313,32 @@ def requires_pipeline():
         return pytest.mark.skip(reason=reason)
 
     return pytest.mark.noop
+
+
+def has_nvcompdx_support() -> bool:
+    """Whether nvCOMPDx is supported here: CUDA 13 and libmathdx >= 0.4.2."""
+    try:
+        check_nvcompdx_support()
+    except RuntimeError:
+        return False
+    return True
+
+
+#: The (algorithm, data type) pairs supported by nvCOMPDx.
+NVCOMPDX_SUPPORTED_CONFIGS = [
+    ("lz4", np.uint8),
+    ("lz4", np.uint16),
+    ("lz4", np.uint32),
+    ("ans", np.uint8),
+    ("ans", np.float16),
+]
+
+#: Execution arguments of a Compressor, covering both ways to describe a block.
+NVCOMPDX_EXECUTIONS = [
+    pytest.param({"execution": "Warp"}, id="Warp"),
+    pytest.param({"execution": "Block", "block_dim": (128, 1, 1)}, id="Block-block_dim"),
+    pytest.param({"execution": "Block", "block_warp": (4, True)}, id="Block-block_warp"),
+]
 
 
 SM70 = CodeType("lto", ComputeCapability(7, 0))
