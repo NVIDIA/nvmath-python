@@ -1,0 +1,7 @@
+---
+issues:
+  - |
+    :class:`nvmath.linalg.advanced.Matmul`, :class:`nvmath.linalg.Matmul`, and
+    :class:`nvmath.sparse.Matmul` may raise a ``ValueError`` for operands with a
+    singleton batch axis whose stride differs between operands (or is 0), even though the
+    batch layout is valid. As a workaround, remove the singleton batch axes from operands.

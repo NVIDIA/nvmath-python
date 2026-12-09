@@ -2,8 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import numpy as np
 import pytest
 
+from nvmath.linalg import direct_solver
+
+from ....helpers import requires_cupy
 from .params import ALL_DTYPES, ALL_FRAMEWORKS
 from .solver_utils import create_solver_operand_pair, run_stateful_test
 
@@ -70,6 +74,36 @@ def test_batched_frameworks_and_dtypes(framework, use_cuda, dtype):
         rhs_batch_format=rhs_batch_format,
     )
     run_stateful_test(a, b, a1=a1, b1=b1)
+
+
+@pytest.mark.parametrize(
+    ("diagonals", "expected"),
+    (
+        pytest.param((1, 1, 0, 1), (3,), id="non-batched"),
+        pytest.param(((1, 1, 1, 1), (1, 0, 1, 1), (1, 1, 0, 1)), (0, 2, 3), id="batched"),
+    ),
+)
+@requires_cupy
+def test_failed_factorization_info(diagonals, expected):
+    cupy = pytest.importorskip("cupy")
+    stream = cupy.cuda.Stream(non_blocking=True)
+
+    with stream:
+        diagonals = cupy.asarray(diagonals, dtype=cupy.float64)
+        n = diagonals.shape[-1]
+        if diagonals.ndim == 1:
+            a = cupy.diag(diagonals)
+            b = cupy.ones((n, 1), dtype=cupy.float64)
+        else:
+            a = cupy.eye(n, dtype=cupy.float64)[None, :, :] * diagonals[:, :, None]
+            b = cupy.ones((len(diagonals), n, 1), dtype=cupy.float64)
+
+    _, info = direct_solver(a, b, stream=stream, return_info=True)
+    actual = info.get_value(stream=stream)
+
+    np.testing.assert_array_equal(actual, np.asarray(expected, dtype=np.int32))
+    with pytest.raises(RuntimeError, match="^Factorization failed"):
+        info.raise_if_failed()
 
 
 # Depth: larger n, nrhs, and batch shapes — same A @ x ≈ b checks as above, stressing

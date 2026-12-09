@@ -1,0 +1,41 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+  - |
+    The advanced cuBLASDx ``Matmul`` APIs are now supported by the
+    ``numba-cuda-mlir`` compiler in addition to ``numba-cuda``. This covers the
+    opaque tensor APIs (``make_tensor``, ``make_fragment_like``, ``copy``,
+    ``copy_fragment``, ``copy_wait``, ``clear``, and ``axpby``), the
+    ``Matmul`` layout getters, the accumulator APIs
+    (``suggest_accumulator``, ``get_accumulator``, and their partitioning and
+    fragment methods), the tensor-based ``Matmul.execute`` overloads, and the
+    ``DevicePipeline`` and ``TilePipeline`` objects.
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations
+fixes:
+#  - Bug fixes only
+  - |
+    Fixed a ``KeyError`` raised by ``make_fragment_like`` and by
+    ``make_tensor`` with a dtype-converting layout when the ``Matmul`` uses a
+    complex data type.
+  - |
+    Fixed an ``Alignment must be a multiple of 8`` error raised by
+    ``make_fragment_like`` for register fragments whose layout alignment is
+    smaller than the pointer size.
+  - |
+    Fixed a ``cannot be represented as a NumPy dtype`` error raised by
+    ``make_tensor``, ``make_fragment_like``, and by ``copy`` and
+    ``copy_fragment`` with an explicit alignment, when the ``Matmul`` uses a
+    complex data type.
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

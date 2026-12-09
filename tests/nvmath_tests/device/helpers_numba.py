@@ -5,13 +5,27 @@
 import ctypes
 
 from cuda.bindings import driver as cudadrv
-from numba import cuda
-from numba.cuda.typing import typeof as cuda_typeof
+
+from .utils.common_axes import Compiler
 
 
-def set_max_dynamic_shared_size_bytes(kernel, max_dynamic_smem_size, *args):
+def _get_cufunc(compiler: Compiler, kernel, *args):
+    if compiler == Compiler.numba_cuda:
+        from numba.cuda.typing import typeof as cuda_typeof
+
+        return kernel.compile(tuple(cuda_typeof.typeof(a) for a in args)).library.get_cufunc()
+    if compiler == Compiler.numba_cuda_mlir:
+        from numba_cuda_mlir.numba_cuda.typing import typeof as cuda_typeof
+
+        compiled = kernel.compile(tuple(cuda_typeof.typeof(a) for a in args))
+        compiled._ensure_kernel_attrs()
+        return compiled._code_library.get_cufunc()
+    raise ValueError(f"Unknown compiler: {compiler}")
+
+
+def set_max_dynamic_shared_size_bytes(compiler: Compiler, kernel, max_dynamic_smem_size, *args):
     """Opt in to dynamic shared memory above 48 KB (same as the device examples)."""
-    cufunc = kernel.compile(tuple(cuda_typeof.typeof(a) for a in args)).library.get_cufunc()
+    cufunc = _get_cufunc(compiler, kernel, *args)
     # numba-cuda has two bindings backends, see NUMBA_CUDA_USE_NVIDIA_BINDING.
     if isinstance(cufunc.handle, ctypes.c_void_p):
         handle = cufunc.handle.value
@@ -33,9 +47,9 @@ def set_max_dynamic_shared_size_bytes(kernel, max_dynamic_smem_size, *args):
         raise RuntimeError(f"cuFuncSetAttribute failed: {err}")
 
 
-def run_and_time(kernel, grid_dim, block_dim, shared_memory_size, ncycles, *args):
-    ## Numba
-    set_max_dynamic_shared_size_bytes(kernel, shared_memory_size, *args)
+def run_and_time(compiler: Compiler, kernel, grid_dim, block_dim, shared_memory_size, ncycles, *args):
+    cuda = compiler.runtime
+    set_max_dynamic_shared_size_bytes(compiler, kernel, shared_memory_size, *args)
     stream = cuda.stream()
     start, stop = cuda.event(), cuda.event()
     cuda.synchronize()
@@ -53,23 +67,3 @@ def run_and_time(kernel, grid_dim, block_dim, shared_memory_size, ncycles, *args
 
     time_ms = cuda.event_elapsed_time(start, stop) / ncycles
     return time_ms
-
-
-@cuda.jit(device=True, forceinline=True)
-def shared_store_3d(smem, gmem, bid, M, N, BLOCK_SIZE):
-    for index in range(cuda.threadIdx.x, M * N, BLOCK_SIZE):
-        row = index % M
-        col = index // M
-        # smem is in fortran order
-        # gmem is in fortran order
-        gmem[bid, row, col] = smem[row + col * M]
-
-
-@cuda.jit(device=True, forceinline=True)
-def shared_load_3d(gmem, smem, bid, M, N, BLOCK_SIZE):
-    for index in range(cuda.threadIdx.x, M * N, BLOCK_SIZE):
-        row = index % M
-        col = index // M
-        # smem is in fortran order
-        # gmem is in fortran order
-        smem[row + col * M] = gmem[bid, row, col]

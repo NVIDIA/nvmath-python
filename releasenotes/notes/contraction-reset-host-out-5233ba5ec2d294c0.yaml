@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    After replacing a CPU ``out`` tensor with
+    :meth:`~nvmath.tensor.BinaryContraction.reset_operands` or
+    :meth:`~nvmath.tensor.TernaryContraction.reset_operands`, a contraction
+    that writes only to the diagonal now preserves the replacement tensor's
+    off-diagonal values.

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from io import StringIO
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -20,7 +21,12 @@ from nvmath.sparse.ust import (
     is_ordered,
     is_unique,
 )
+from nvmath.sparse.ust import tensor as ust_tensor
 from nvmath.sparse.ust._converters import TensorDecomposer
+from nvmath.sparse.ust.tensor_format import Operator
+from nvmath_tests.helpers import requires_cusparselt
+
+from ..utils.common_axes import JIT_AVAILABLE
 
 
 def _round_trip(a):
@@ -172,6 +178,159 @@ def test_bad_formats():
         TensorFormat([i, j], {i + j: LevelFormat.DENSE})
     assert str(e.value) == "Some add/sub dimensions are not matched by range: [i, j]."
 
+    with pytest.raises(TypeError) as e:
+        TensorFormat([i], {i: (LevelFormat.DELTA, 0)})
+    assert str(e.value) == "Unexpected argument: 0."
+
+    with pytest.raises(TypeError) as e:
+        TensorFormat([i], {i: (LevelFormat.CONST_OFFSET, -1)})
+    assert str(e.value) == "Unexpected argument: -1."
+
+
+def _i_j():
+    return Dimension(dimension_name="i"), Dimension(dimension_name="j")
+
+
+@pytest.mark.parametrize(
+    ("make_format", "error", "message"),
+    [
+        pytest.param(lambda i, j: Dimension(dimension_name=1), TypeError, "must be a string", id="dimension-name"),
+        pytest.param(lambda i, j: TensorFormat([i], {i: LevelFormat.DENSE}, name=1), TypeError, "The name", id="name"),
+        pytest.param(lambda i, j: TensorFormat([object()], {i: LevelFormat.DENSE}), TypeError, "must be a sequence", id="dims"),
+        pytest.param(
+            lambda i, j: TensorFormat([i], [(i, LevelFormat.DENSE)]),
+            TypeError,
+            "must be an ordered dictionary",
+            id="levels-type",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat(
+                [i, j], {LevelExpr(expression1=i, operator=Operator(), expression2=j): LevelFormat.DENSE}
+            ),
+            TypeError,
+            "Unexpected operator",
+            id="operator",
+        ),
+        pytest.param(lambda i, j: TensorFormat([i], {object(): LevelFormat.DENSE}), TypeError, "Level expression", id="expr"),
+        pytest.param(lambda i, j: TensorFormat([j], {i + j: LevelFormat.DENSE}), TypeError, "LHS", id="add-lhs"),
+        pytest.param(lambda i, j: TensorFormat([i], {i + j: LevelFormat.DENSE}), TypeError, "RHS", id="add-rhs"),
+        pytest.param(lambda i, j: TensorFormat([j], {i // 2: LevelFormat.DENSE}), TypeError, "LHS", id="div-lhs"),
+        pytest.param(lambda i, j: TensorFormat([i], {i: 99}), TypeError, "Invalid level format", id="level-format"),
+        pytest.param(
+            lambda i, j: TensorFormat([i, j], {i + j: LevelFormat.COMPRESSED, i: 4}),
+            TypeError,
+            "Invalid level format",
+            id="level-format-range-int",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i, j], {j: LevelFormat.BATCH, i: LevelFormat.DENSE}),
+            TypeError,
+            "Batch uses non-identity",
+            id="batch-non-identity",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i, j], {i: LevelFormat.DENSE, j: LevelFormat.BATCH}),
+            TypeError,
+            "Batch is used in inner level",
+            id="batch-inner",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i, j], {i: LevelFormat.BATCH, j: LevelFormat.COMPRESSED}),
+            TypeError,
+            "Batch levels must end in a dense level",
+            id="batch-not-dense",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i], {i: LevelFormat.BATCH}), TypeError, "not properly closed", id="batch-not-closed"
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i], {i: (LevelFormat.DENSE, (object(),))}),
+            TypeError,
+            "Invalid level property",
+            id="property-object",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i], {i: (LevelFormat.DENSE, "invalid")}),
+            TypeError,
+            "Invalid level property",
+            id="property-string",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i], {i: (LevelFormat.DENSE, None)}),
+            TypeError,
+            "Invalid level property None",
+            id="property-none",
+        ),
+        pytest.param(
+            lambda i, j: TensorFormat([i], {i: (LevelFormat.DENSE, (LevelProperty.ORDERED, LevelProperty.UNORDERED))}),
+            TypeError,
+            "Invalid level property combination",
+            id="property-combination",
+        ),
+        pytest.param(lambda i, j: NamedFormats.DELTA(0), ValueError, "Invalid DELTA parameter", id="delta"),
+        pytest.param(lambda i, j: NamedFormats.Structured(0, 4), ValueError, "Invalid N:M parameters", id="structured"),
+    ],
+)
+def test_bad_format_arguments(make_format, error, message):
+    i, j = _i_j()
+    with pytest.raises(error, match=message):
+        make_format(i, j)
+
+
+def test_tensor_format_divide_modulo_and_level_properties():
+    i = Dimension(dimension_name="i")
+    blocked = TensorFormat([i], {i // 4: LevelFormat.DENSE, i % 4: LevelFormat.DENSE})
+    assert blocked.dim2lvl([7]) == [1, 3]
+    assert blocked.lvl2dim([1, 3]) == [7]
+
+    blocked_with_explicit_property = TensorFormat(
+        [i],
+        {
+            i // 4: (LevelFormat.DENSE, LevelProperty.ORDERED),
+            i % 4: LevelFormat.DENSE,
+        },
+    )
+    assert blocked_with_explicit_property.dim2lvl([7]) == [1, 3]
+    assert blocked_with_explicit_property.lvl2dim([1, 3]) == [7]
+    assert blocked_with_explicit_property.is_ordered
+
+    ordered_unique = TensorFormat(
+        [i],
+        {i: (LevelFormat.DENSE, (LevelProperty.ORDERED, LevelProperty.UNIQUE))},
+    )
+    assert ordered_unique.is_ordered
+    assert ordered_unique.is_unique
+
+
+def test_level_expr_and_block_vector_edges():
+    i = Dimension(dimension_name="i")
+    j = Dimension(dimension_name="j")
+    k = Dimension(dimension_name="k")
+
+    with pytest.raises(TypeError, match="LHS expression"):
+        LevelExpr(expression1=object(), operator=Operator(), expression2=1)
+
+    with pytest.raises(TypeError, match="must be derived from Operator"):
+        LevelExpr(expression1=i, operator=object(), expression2=1)
+
+    with pytest.raises(TypeError, match="RHS expression"):
+        LevelExpr(expression1=i, operator=Operator(), expression2=object())
+
+    expression = i + j
+    assert repr(expression + k) == "((i + j) + k)"
+    assert repr(expression - k) == "((i + j) - k)"
+    assert repr(expression // 2) == "((i + j) // 2)"
+    assert repr(expression % 2) == "((i + j) % 2)"
+
+    block_vector = NamedFormats.BlockVector(4)
+    assert block_vector.name == "BlockVector4"
+    assert block_vector.dim2lvl([7]) == [1, 3]
+    assert block_vector.dim2lvl([8], as_size=True) == [2, 4]
+    assert block_vector.lvl2dim([1, 3]) == [7]
+
+    with pytest.raises(ValueError, match="Cannot find i or j in levels"):
+        expression.invert([i, j], {}, [0, 0], [0], 0)
+
 
 def test_properties():
     assert is_ordered(None)
@@ -286,6 +445,17 @@ def test_bad_tensors():
     with pytest.raises(TypeError) as e:
         Tensor((4, 0), tensor_format=NamedFormats.COO)
     assert str(e.value) == "The tensor extents (4, 0) do not define any elements."
+
+
+def test_from_package_rejects_unsupported_package():
+    with pytest.raises(TypeError, match="package 'types' is not supported"):
+        Tensor.from_package(SimpleNamespace())
+
+
+def test_from_package_rejects_torch_non_tensor():
+    torch = pytest.importorskip("torch")
+    with pytest.raises(TypeError, match="is not a tensor object"):
+        Tensor.from_package(torch.Size([2, 2]))
 
 
 def test_from_dense_1d():
@@ -555,6 +725,25 @@ sparsity : 0.00%
     assert (c == b).all(), "Error: the recreated package tensor doesn't match the original."
 
 
+def test_from_scipy_coo_rejects_uncoalesced_and_noncontiguous():
+    row = np.array([0, 0, 1, 3, 1, 0, 0], dtype=np.int32)
+    col = np.array([0, 2, 1, 3, 1, 0, 0], dtype=np.int32)
+    val = np.array([1, 1, 1, 1, 1, 1, 1], dtype=np.float32)
+    coo = sps.coo_array((val, (row, col)), shape=(4, 4))
+
+    with pytest.raises(TypeError, match="unsupported or invalid") as error:
+        Tensor.from_package(coo)
+    assert isinstance(error.value.__cause__, ValueError)
+    assert "not coalesced" in str(error.value.__cause__)
+
+    coo.sum_duplicates()
+    coo.row = np.repeat(coo.row, 2)[::2]
+    with pytest.raises(TypeError, match="unsupported or invalid") as error:
+        Tensor.from_package(coo)
+    assert isinstance(error.value.__cause__, ValueError)
+    assert "dense and contiguous" in str(error.value.__cause__)
+
+
 def test_from_scipy_basic_2d():
     row = np.array([0, 0, 1, 1, 2, 3], dtype=np.int32)
     col = np.array([0, 1, 1, 3, 2, 3], dtype=np.int32)
@@ -647,7 +836,7 @@ def test_from_scipy_basic_2d():
     ust = Tensor.from_package(dia)
     assert str(ust) == (
         "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: (<LevelFormat.RANGE>, True))\n"
         "device   : cpu\n"
         "dim      : [4, 4]\n"
         "lvl      : [7, 4]\n"
@@ -671,7 +860,7 @@ def test_from_scipy_rectangular_diaj():
     ust = Tensor.from_package(Adia)
     assert str(ust) == (
         "---- Sparse Tensor<VAL=float64,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: (<LevelFormat.RANGE>, True))\n"
         "device   : cpu\n"
         "dim      : [4, 5]\n"
         "lvl      : [8, 5]\n"
@@ -696,10 +885,10 @@ def test_from_scipy_rectangular_diaj():
     stream = StringIO()
 
     def visit(idx, val):
-        print(idx, val, file=stream)
+        print(idx[0], idx[1], val, file=stream)
 
     TensorDecomposer(ust, visit).run()
-    assert stream.getvalue() == ("[2, 0] 5.0\n[3, 1] 6.0\n[0, 0] 1.0\n[1, 1] 2.0\n[2, 2] 3.0\n[3, 3] 4.0\n[0, 4] 7.0\n")
+    assert stream.getvalue() == ("2 0 5.0\n3 1 6.0\n0 0 1.0\n1 1 2.0\n2 2 3.0\n3 3 4.0\n0 4 7.0\n")
 
 
 def test_from_scipy_sum_dup_sorted_indices():
@@ -819,7 +1008,7 @@ def test_from_cupy_basic_2d():
     ust = Tensor.from_package(dia)
     assert str(ust) == (
         "---- Sparse Tensor<VAL=float64,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: (<LevelFormat.RANGE>, True))\n"
         "device   : cuda\n"
         "dim      : [4, 4]\n"
         "lvl      : [7, 4]\n"
@@ -1009,10 +1198,10 @@ def test_from_torch_basic_2d_cuda(use_custom_stream):
     io_stream = StringIO()
 
     def visit(idx, val):
-        print(idx, val, file=io_stream)
+        print(idx[0], idx[1], val, file=io_stream)
 
-    TensorDecomposer(ust, visit).run(stream=stream)
-    assert io_stream.getvalue() == ("[0, 0] 1.0\n[1, 1] 2.0\n[2, 2] 3.0\n[2, 3] 4.0\n[3, 2] 5.0\n[3, 3] 6.0\n")
+    TensorDecomposer(ust, visit).run()
+    assert io_stream.getvalue() == ("0 0 1.0\n1 1 2.0\n2 2 3.0\n2 3 4.0\n3 2 5.0\n3 3 6.0\n")
 
 
 # Hybrid COO: sparse_dim + dense_dim == ndim, dense dimensions follow sparse dimensions.
@@ -1184,16 +1373,16 @@ def test_from_torch_batched_hybrid_compressed_inspection():
     stream = StringIO()
 
     def visit(idx, val):
-        print(idx, val, file=stream)
+        print(idx[0], idx[1], idx[2], idx[3], val, file=stream)
 
     TensorDecomposer(ust, visit).run()
     result = stream.getvalue()
 
-    assert "[0, 0, 0, 0] 1" in result
-    assert "[0, 2, 2, 4] 55" in result
-    assert "[1, 1, 3, 3] 99" in result
-    assert "[1, 2, 3, 1] 117" in result
-    assert "[1, 2, 3, 4] 120" in result
+    assert "0 0 0 0 1" in result
+    assert "0 2 2 4 55" in result
+    assert "1 1 3 3 99" in result
+    assert "1 2 3 1 117" in result
+    assert "1 2 3 4 120" in result
 
     assert ust.get_value([0, 0, 0, 0]) == 1
     assert ust.get_value([0, 2, 2, 4]) == 55
@@ -1410,9 +1599,7 @@ def test_scipy_convert():
         "dim      : [4, 5]\n"
         "lvl      : [4, 5]\n"
         "nse      : 6\n"
-        "pos[0]   : [] #0\n"
         "pos[1]   : [0, 2, 4, 5, 6] #5\n"
-        "crd[0]   : [] #0\n"
         "crd[1]   : [0, 2, 1, 3, 2, 3] #6\n"
         "values   : [1.0, 5.0, 2.0, 6.0, 3.0, 4.0] #6\n"
         "data     : 68 bytes\n"
@@ -1427,9 +1614,7 @@ def test_scipy_convert():
         "dim      : [4, 5]\n"
         "lvl      : [5, 4]\n"
         "nse      : 6\n"
-        "pos[0]   : [] #0\n"
         "pos[1]   : [0, 1, 2, 4, 6, 6] #6\n"
-        "crd[0]   : [] #0\n"
         "crd[1]   : [0, 1, 0, 2, 1, 3] #6\n"
         "values   : [1.0, 2.0, 5.0, 3.0, 6.0, 4.0] #6\n"
         "data     : 72 bytes\n"
@@ -1439,15 +1624,13 @@ def test_scipy_convert():
     diai = ust.convert(tensor_format=NamedFormats.DIAI)
     assert str(diai) == (
         "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, i: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, i: (<LevelFormat.RANGE>, True))\n"
         "device   : cpu\n"
         "dim      : [4, 5]\n"
         "lvl      : [8, 4]\n"
         "nse      : 8\n"
         "pos[0]   : [0, 2] #2\n"
-        "pos[1]   : [] #0\n"
         "crd[0]   : [0, 2] #2\n"
-        "crd[1]   : [] #0\n"
         "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 0.0] #8\n"
         "data     : 48 bytes\n"
         "sparsity : 60.00%\n"
@@ -1456,15 +1639,13 @@ def test_scipy_convert():
     diaj = ust.convert(tensor_format=NamedFormats.DIAJ)
     assert str(diaj) == (
         "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: (<LevelFormat.RANGE>, True))\n"
         "device   : cpu\n"
         "dim      : [4, 5]\n"
         "lvl      : [8, 5]\n"
         "nse      : 10\n"
         "pos[0]   : [0, 2] #2\n"
-        "pos[1]   : [] #0\n"
         "crd[0]   : [0, 2] #2\n"
-        "crd[1]   : [] #0\n"
         "values   : [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 5.0, 6.0, 0.0] #10\n"
         "data     : 56 bytes\n"
         "sparsity : 50.00%\n"
@@ -1478,10 +1659,6 @@ def test_scipy_convert():
         "dim      : [4, 5]\n"
         "lvl      : [4, 5]\n"
         "nse      : 20\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
         "values   : [1.0, 0.0, 5.0, 0.0, 0.0, 0.0, 2.0, 0.0, 6.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0] #20\n"
         "data     : 80 bytes\n"
         "sparsity : 0.00%\n"
@@ -1497,7 +1674,6 @@ def test_scipy_convert():
         "lvl      : [4, 5]\n"
         "nse      : 6\n"
         "pos[0]   : [0, 6] #2\n"
-        "pos[1]   : [] #0\n"
         "crd[0]   : [0, 0, 1, 1, 2, 3] #6\n"
         "crd[1]   : [0, 2, 1, 3, 2, 3] #6\n"
         "values   : [1.0, 5.0, 2.0, 6.0, 3.0, 4.0] #6\n"
@@ -1519,12 +1695,6 @@ def test_scipy_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [2, 3, 4]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,"
         " 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0] #24\n"
         "data     : 192 bytes\n"
@@ -1539,12 +1709,6 @@ def test_scipy_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [4, 3, 2]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 13.0, 5.0, 17.0, 9.0, 21.0, 2.0, 14.0, 6.0, 18.0, 10.0,"
         " 22.0, 3.0, 15.0, 7.0, 19.0, 11.0, 23.0, 4.0, 16.0, 8.0, 20.0, 12.0, 24.0] #24\n"
         "data     : 192 bytes\n"
@@ -1567,12 +1731,6 @@ def test_torch_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [2, 3, 4]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,"
         " 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0] #24\n"
         "data     : 96 bytes\n"
@@ -1586,12 +1744,6 @@ def test_torch_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [4, 3, 2]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 13.0, 5.0, 17.0, 9.0, 21.0, 2.0, 14.0, 6.0, 18.0, 10.0,"
         " 22.0, 3.0, 15.0, 7.0, 19.0, 11.0, 23.0, 4.0, 16.0, 8.0, 20.0, 12.0, 24.0] #24\n"
         "data     : 96 bytes\n"
@@ -1611,12 +1763,6 @@ def test_torch_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [2, 3, 4]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,"
         " 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0] #24\n"
         "data     : 96 bytes\n"
@@ -1630,12 +1776,6 @@ def test_torch_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [4, 3, 2]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 13.0, 5.0, 17.0, 9.0, 21.0, 2.0, 14.0, 6.0, 18.0, 10.0,"
         " 22.0, 3.0, 15.0, 7.0, 19.0, 11.0, 23.0, 4.0, 16.0, 8.0, 20.0, 12.0, 24.0] #24\n"
         "data     : 96 bytes\n"
@@ -1658,12 +1798,6 @@ def test_cupy_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [2, 3, 4]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,"
         " 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0] #24\n"
         "data     : 96 bytes\n"
@@ -1677,12 +1811,6 @@ def test_cupy_convert_3d():
         "dim      : [2, 3, 4]\n"
         "lvl      : [4, 3, 2]\n"
         "nse      : 24\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
-        "crd[2]   : [] #0\n"
         "values   : [1.0, 13.0, 5.0, 17.0, 9.0, 21.0, 2.0, 14.0, 6.0, 18.0, 10.0,"
         " 22.0, 3.0, 15.0, 7.0, 19.0, 11.0, 23.0, 4.0, 16.0, 8.0, 20.0, 12.0, 24.0] #24\n"
         "data     : 96 bytes\n"
@@ -1719,9 +1847,7 @@ def test_delta():
         "dim      : [3, 16]\n"
         "lvl      : [3, 16]\n"
         "nse      : 13\n"
-        "pos[0]   : [] #0\n"
         "pos[1]   : [0, 5, 9, 13] #4\n"
-        "crd[0]   : [] #0\n"
         "crd[1]   : [0, 3, 3, 3, 2, 0, 0, 3, 1, 3, 3, 3, 3] #13\n"
         "values   : [1.0, 0.0, 0.0, 0.0, 2.0, 3.0, 4.0, 0.0, 5.0, 0.0, 0.0, 0.0, 6.0] #13\n"
         "data     : 120 bytes\n"
@@ -1742,24 +1868,51 @@ def test_delta():
     stream = StringIO()
 
     def visit(idx, val):
-        print(idx, val, file=stream)
+        print(idx[0], idx[1], val, file=stream)
 
     TensorDecomposer(ust, visit).run()
     assert stream.getvalue() == (
-        "[0, 0] 1.0\n"
-        "[0, 4] 0.0\n"
-        "[0, 8] 0.0\n"
-        "[0, 12] 0.0\n"
-        "[0, 15] 2.0\n"
-        "[1, 0] 3.0\n"
-        "[1, 1] 4.0\n"
-        "[1, 5] 0.0\n"
-        "[1, 7] 5.0\n"
-        "[2, 3] 0.0\n"
-        "[2, 7] 0.0\n"
-        "[2, 11] 0.0\n"
-        "[2, 15] 6.0\n"
+        "0 0 1.0\n"
+        "0 4 0.0\n"
+        "0 8 0.0\n"
+        "0 12 0.0\n"
+        "0 15 2.0\n"
+        "1 0 3.0\n"
+        "1 1 4.0\n"
+        "1 5 0.0\n"
+        "1 7 5.0\n"
+        "2 3 0.0\n"
+        "2 7 0.0\n"
+        "2 11 0.0\n"
+        "2 15 6.0\n"
     )
+
+
+@pytest.mark.parametrize("delta_bits", [1, 2, 4])
+def test_delta_padding(delta_bits):
+    torch = pytest.importorskip("torch")
+
+    for i in range(127):
+        for j in range(i + 1, 128):
+            # Construct dense 1x128 matrix with nonzeros in columns i and j.
+            a = torch.zeros((1, 128), dtype=torch.float16)
+            a[0][i] = 1.0
+            a[0][j] = 2.0
+            # Convert to CSR, UST, and Delta.
+            a = a.to_sparse_csr()
+            u = Tensor.from_package(a)
+            u = u.convert(tensor_format=NamedFormats.DELTA(delta_bits))
+            # Verify padding compressed format.
+            delta = 1 << delta_bits
+            padd_before_i = i // delta
+            padd_between_i_and_j = (j - i - 1) // delta
+            expected_nse = 2 + padd_before_i + padd_between_i_and_j
+            assert u.nse == expected_nse
+            pos_1 = padd_before_i
+            pos_2 = pos_1 + padd_between_i_and_j + 1
+            for k in range(expected_nse):
+                v = u.val[k].item()
+                assert v == (1.0 if k == pos_1 else 2.0 if k == pos_2 else 0.0)
 
 
 def test_structured():
@@ -1784,11 +1937,6 @@ def test_structured():
         "dim      : [3, 8]\n"
         "lvl      : [3, 2, 4]\n"
         "nse      : 12\n"
-        "pos[0]   : [] #0\n"
-        "pos[1]   : [] #0\n"
-        "pos[2]   : [] #0\n"
-        "crd[0]   : [] #0\n"
-        "crd[1]   : [] #0\n"
         "crd[2]   : [0, 1, 0, 3, 2, 3, 0, 1, 0, 1, 0, 3] #12\n"
         "values   : [1.0, 0.0, 0.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.0] #12\n"
         "data     : 192 bytes\n"
@@ -1815,22 +1963,11 @@ def test_structured():
     stream = StringIO()
 
     def visit(idx, val):
-        print(idx, val, file=stream)
+        print(idx[0], idx[1], val, file=stream)
 
     TensorDecomposer(ust, visit).run()
     assert stream.getvalue() == (
-        "[0, 0] 1.0\n"
-        "[0, 1] 0.0\n"
-        "[0, 4] 0.0\n"
-        "[0, 7] 2.0\n"
-        "[1, 2] 3.0\n"
-        "[1, 3] 4.0\n"
-        "[1, 4] 0.0\n"
-        "[1, 5] 0.0\n"
-        "[2, 0] 0.0\n"
-        "[2, 1] 0.0\n"
-        "[2, 4] 0.0\n"
-        "[2, 7] 5.0\n"
+        "0 0 1.0\n0 1 0.0\n0 4 0.0\n0 7 2.0\n1 2 3.0\n1 3 4.0\n1 4 0.0\n1 5 0.0\n2 0 0.0\n2 1 0.0\n2 4 0.0\n2 7 5.0\n"
     )
 
     # Convert to delta (7 entries) and then COO (5 entries).
@@ -1838,6 +1975,298 @@ def test_structured():
     assert ust.nse == 7
     ust = ust.convert(tensor_format=NamedFormats.COO)
     assert ust.nse == 5
+
+
+def test_const0_jagged_2d():
+    torch = pytest.importorskip("torch")
+
+    # 2-dim jagged array: [ [1, 2, 3], [], [4, 5], [6], [7, 8, 9, 10] ]
+    a = torch.tensor([[1, 2, 3, 0], [0, 0, 0, 0], [4, 5, 0, 0], [6, 0, 0, 0], [7, 8, 9, 10]], dtype=torch.float64)
+
+    assert a.shape == torch.Size([5, 4])
+
+    ust = Tensor.from_package(a)
+    ust = ust.convert(tensor_format=NamedFormats.ConstJagged(2, offset=0))
+
+    assert ust.nse == 10
+
+    assert str(ust) == (
+        "---- Sparse Tensor<VAL=float64,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
+        "format   : [i, j] -> (i: <LevelFormat.DENSE>, j: (<LevelFormat.CONST_OFFSET>, 0))\n"
+        "device   : cpu\n"
+        "dim      : [5, 4]\n"
+        "lvl      : [5, 4]\n"
+        "nse      : 10\n"
+        "pos[1]   : [0, 3, 3, 5, 6, 10] #6\n"
+        "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0] #10\n"
+        "data     : 104 bytes\n"
+        "sparsity : 50.00%\n"
+        "----"
+    )
+
+    assert ust.get_value([0, 0]) == 1
+    assert ust.get_value([0, 1]) == 2
+    assert ust.get_value([0, 2]) == 3
+    assert ust.get_value([0, 3]) is None
+    assert ust.get_value([2, 1]) == 5
+    assert ust.get_value([4, 3]) == 10
+
+    stream = StringIO()
+
+    def visit(idx, val):
+        print(idx[0], idx[1], val, file=stream)
+
+    TensorDecomposer(ust, visit).run()
+    assert stream.getvalue() == ("0 0 1.0\n0 1 2.0\n0 2 3.0\n2 0 4.0\n2 1 5.0\n3 0 6.0\n4 0 7.0\n4 1 8.0\n4 2 9.0\n4 3 10.0\n")
+
+
+def test_const0_jagged_3d():
+    torch = pytest.importorskip("torch")
+
+    # 3-dim jagged array: [ [ [1, 2, 3] ], [ [4] ], [ [5], [6] ], [ [7, 8, 9, 10] ] ]
+    a = torch.tensor(
+        [
+            [[1, 2, 3, 0], [0, 0, 0, 0]],
+            [[4, 0, 0, 0], [0, 0, 0, 0]],
+            [[5, 0, 0, 0], [6, 0, 0, 0]],
+            [[7, 8, 9, 10], [0, 0, 0, 0]],
+        ],
+        dtype=torch.float64,
+    )
+
+    assert a.shape == torch.Size([4, 2, 4])
+
+    ust = Tensor.from_package(a)
+    ust = ust.convert(tensor_format=NamedFormats.ConstJagged(3, offset=0))
+
+    assert ust.nse == 10
+
+    assert str(ust) == (
+        "---- Sparse Tensor<VAL=float64,POS=int32,CRD=int32,DIM=3,LVL=3>\n"
+        "format   : [i, j, k] -> ("
+        "i: <LevelFormat.DENSE>, "
+        "j: (<LevelFormat.CONST_OFFSET>, 0), "
+        "k: (<LevelFormat.CONST_OFFSET>, 0))\n"
+        "device   : cpu\n"
+        "dim      : [4, 2, 4]\n"
+        "lvl      : [4, 2, 4]\n"
+        "nse      : 10\n"
+        "pos[1]   : [0, 1, 2, 4, 5] #5\n"
+        "pos[2]   : [0, 3, 4, 5, 6, 10] #6\n"
+        "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0] #10\n"
+        "data     : 124 bytes\n"
+        "sparsity : 68.75%\n"
+        "----"
+    )
+
+    assert ust.get_value([0, 0, 0]) == 1
+    assert ust.get_value([0, 0, 1]) == 2
+    assert ust.get_value([0, 0, 2]) == 3
+    assert ust.get_value([0, 0, 3]) is None
+    assert ust.get_value([2, 0, 0]) == 5
+    assert ust.get_value([3, 0, 3]) == 10
+    assert ust.get_value([3, 1, 0]) is None
+
+    stream = StringIO()
+
+    def visit(idx, val):
+        print(idx[0], idx[1], idx[2], val, file=stream)
+
+    TensorDecomposer(ust, visit).run()
+    assert stream.getvalue() == (
+        "0 0 0 1.0\n0 0 1 2.0\n0 0 2 3.0\n1 0 0 4.0\n2 0 0 5.0\n2 1 0 6.0\n3 0 0 7.0\n3 0 1 8.0\n3 0 2 9.0\n3 0 3 10.0\n"
+    )
+
+
+def test_const0_jagged_4d():
+    torch = pytest.importorskip("torch")
+
+    # 4-dim jagged array: [ [ [ [1, 2], [3] ], [ [4] ] ],
+    #                       [ [ [5], [6] ], [ [ 7], [8, 9, 10] ] ] ]
+    a = torch.tensor(
+        [[[[1, 2, 0], [3, 0, 0]], [[4, 0, 0], [0, 0, 0]]], [[[5, 0, 0], [6, 0, 0]], [[7, 0, 0], [8, 9, 10]]]],
+        dtype=torch.float32,
+    )
+
+    assert a.shape == torch.Size([2, 2, 2, 3])
+
+    ust = Tensor.from_package(a)
+    ust = ust.convert(tensor_format=NamedFormats.ConstJagged(4, offset=0))
+
+    assert ust.nse == 10
+
+    assert str(ust) == (
+        "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=4,LVL=4>\n"
+        "format   : [i, j, k, l] -> ("
+        "i: <LevelFormat.DENSE>, "
+        "j: (<LevelFormat.CONST_OFFSET>, 0), "
+        "k: (<LevelFormat.CONST_OFFSET>, 0), "
+        "l: (<LevelFormat.CONST_OFFSET>, 0))\n"
+        "device   : cpu\n"
+        "dim      : [2, 2, 2, 3]\n"
+        "lvl      : [2, 2, 2, 3]\n"
+        "nse      : 10\n"
+        "pos[1]   : [0, 2, 4] #3\n"
+        "pos[2]   : [0, 2, 3, 5, 7] #5\n"
+        "pos[3]   : [0, 2, 3, 4, 5, 6, 7, 10] #8\n"
+        "values   : [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0] #10\n"
+        "data     : 104 bytes\n"
+        "sparsity : 58.33%\n"
+        "----"
+    )
+
+    assert ust.get_value([0, 0, 0, 0]) == 1
+    assert ust.get_value([0, 0, 0, 1]) == 2
+    assert ust.get_value([0, 0, 0, 2]) is None
+    assert ust.get_value([1, 1, 1, 2]) == 10
+
+    stream = StringIO()
+
+    def visit(idx, val):
+        print(idx[0], idx[1], idx[2], idx[3], val, file=stream)
+
+    TensorDecomposer(ust, visit).run()
+    assert stream.getvalue() == (
+        "0 0 0 0 1.0\n0 0 0 1 2.0\n0 0 1 0 3.0\n0 1 0 0 4.0\n1 0 0 0 5.0\n"
+        "1 0 1 0 6.0\n1 1 0 0 7.0\n1 1 1 0 8.0\n1 1 1 1 9.0\n1 1 1 2 10.0\n"
+    )
+
+
+def test_const_jagged_2d():
+    torch = pytest.importorskip("torch")
+
+    a = torch.tensor(
+        [[0, 1, 2, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 3, 0, 4, 5, 0], [0, 0, 0, 6, 0, 7, 0, 0, 0], [0, 0, 0, 0, 8, 0, 9, 0, 0]],
+        dtype=torch.float32,
+    )
+
+    ust = Tensor.from_package(a)
+
+    with pytest.raises(AssertionError) as e:
+        ust.convert(tensor_format=NamedFormats.ConstJagged(2, offset=2))
+    assert str(e.value) == "Coordinate 1 out of range for constant offset 2"
+
+    ust = ust.convert(tensor_format=NamedFormats.ConstJagged(2, offset=1))
+
+    assert ust.nse == 20  # external and internal padding
+
+    assert str(ust) == (
+        "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
+        "format   : [i, j] -> (i: <LevelFormat.DENSE>, j: (<LevelFormat.CONST_OFFSET>, 1))\n"
+        "device   : cpu\n"
+        "dim      : [4, 9]\n"
+        "lvl      : [4, 9]\n"
+        "nse      : 20\n"
+        "pos[1]   : [0, 2, 9, 14, 20] #5\n"
+        "values   : [1.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0, 5.0, 0.0, 0.0, 6.0, 0.0, 7.0, 0.0, 0.0, 0.0, 8.0, 0.0, 9.0] #20\n"
+        "data     : 100 bytes\n"
+        "sparsity : 44.44%\n"
+        "----"
+    )
+
+    assert ust.get_value([0, 0]) is None
+    assert ust.get_value([0, 1]) == 1
+    assert ust.get_value([1, 0]) is None
+    assert ust.get_value([1, 1]) == 0
+    assert ust.get_value([1, 4]) == 3
+    assert ust.get_value([3, 0]) is None
+    assert ust.get_value([3, 1]) == 0
+    assert ust.get_value([3, 4]) == 8
+    assert ust.get_value([3, 5]) == 0
+    assert ust.get_value([3, 6]) == 9
+    assert ust.get_value([3, 7]) is None
+
+    stream = StringIO()
+
+    def visit(idx, val):
+        print(idx[0], idx[1], val, file=stream)
+
+    TensorDecomposer(ust, visit).run()
+    assert stream.getvalue() == (
+        "0 1 1.0\n0 2 2.0\n1 1 0.0\n1 2 0.0\n1 3 0.0\n1 4 3.0\n1 5 0.0\n"
+        "1 6 4.0\n1 7 5.0\n2 1 0.0\n2 2 0.0\n2 3 6.0\n2 4 0.0\n2 5 7.0\n"
+        "3 1 0.0\n3 2 0.0\n3 3 0.0\n3 4 8.0\n3 5 0.0\n3 6 9.0\n"
+    )
+
+
+def test_var_jagged_2d():
+    torch = pytest.importorskip("torch")
+
+    a = torch.tensor(
+        [[0, 1, 2, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 3, 0, 4, 5, 0], [0, 0, 0, 6, 0, 7, 0, 0, 0], [0, 0, 0, 0, 8, 0, 9, 0, 0]],
+        dtype=torch.float32,
+    )
+
+    ust = Tensor.from_package(a)
+
+    ust = ust.convert(tensor_format=NamedFormats.VarJagged(2))
+
+    assert ust.nse == 12  # internal padding only
+
+    assert str(ust) == (
+        "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
+        "format   : [i, j] -> (i: <LevelFormat.DENSE>, j: <LevelFormat.VAR_OFFSET>)\n"
+        "device   : cpu\n"
+        "dim      : [4, 9]\n"
+        "lvl      : [4, 9]\n"
+        "nse      : 12\n"
+        "pos[1]   : [0, 2, 6, 9, 12] #5\n"
+        "crd[1]   : [1, 4, 3, 4] #4\n"
+        "values   : [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0, 7.0, 8.0, 0.0, 9.0] #12\n"
+        "data     : 84 bytes\n"
+        "sparsity : 66.67%\n"
+        "----"
+    )
+
+    assert ust.get_value([0, 0]) is None
+    assert ust.get_value([0, 1]) == 1
+    assert ust.get_value([1, 3]) is None
+    assert ust.get_value([1, 4]) == 3
+    assert ust.get_value([3, 3]) is None
+    assert ust.get_value([3, 4]) == 8
+    assert ust.get_value([3, 5]) == 0
+    assert ust.get_value([3, 6]) == 9
+    assert ust.get_value([3, 7]) is None
+
+    stream = StringIO()
+
+    def visit(idx, val):
+        print(idx[0], idx[1], val, file=stream)
+
+    TensorDecomposer(ust, visit).run()
+    assert stream.getvalue() == (
+        "0 1 1.0\n0 2 2.0\n1 4 3.0\n1 5 0.0\n1 6 4.0\n1 7 5.0\n2 3 6.0\n2 4 0.0\n2 5 7.0\n3 4 8.0\n3 5 0.0\n3 6 9.0\n"
+    )
+
+
+def test_dense_jagged():
+    torch = pytest.importorskip("torch")
+
+    a = torch.arange((9), dtype=torch.float32).reshape(3, 3)
+    ust = Tensor.from_package(a)
+    ust = ust.convert(tensor_format=NamedFormats.VarJagged(2))
+
+    assert ust.nse == 8  # first element skipped
+
+    assert ust.get_value([0, 0]) is None
+    assert ust.get_value([0, 1]) == 1
+    assert ust.get_value([2, 2]) == 8
+
+    ust = ust.convert(tensor_format=NamedFormats.ConstJagged(2, offset=0))
+
+    assert ust.nse == 9  # all elements stored
+
+    assert ust.get_value([0, 0]) == 0
+    assert ust.get_value([0, 1]) == 1
+    assert ust.get_value([2, 2]) == 8
+
+
+def test_structured_conversion_rejects_too_many_nonzeros_in_a_strip():
+    matrix = sps.coo_matrix(np.array([[1.0, 2.0, 3.0, 0.0]], dtype=np.float32))
+    ust = Tensor.from_package(matrix)
+
+    with pytest.raises(AssertionError, match="Not structured: more than 2 nonzero elements"):
+        ust.convert(tensor_format=NamedFormats.Structured(2, 4))
 
 
 def test_torch_to():
@@ -1879,6 +2308,33 @@ def test_torch_clone():
     assert ust2.get_value([1, 2]) == 6
 
 
+def test_clone_shares_kernel_fields():
+    ust1 = Tensor.from_package(np.ones((4, 5), dtype=np.float64))
+    kernel, grid_iter = object(), object()  # emulate a JIT setp
+    ust1._kernel = kernel
+    ust1._grid_iter = grid_iter
+    ust1._with_indices = True
+    ust2 = ust1.clone()
+    assert ust2._kernel is kernel
+    assert ust2._grid_iter is grid_iter
+    assert ust2._with_indices is True
+
+
+def test_copy_resets_kernel_fields():
+    ust1 = Tensor.from_package(np.ones((4, 5), dtype=np.float64))
+    ust2 = Tensor.from_package(np.zeros((4, 5), dtype=np.float64))
+    kernel, grid_iter = object(), object()  # emulate a JIT setup
+    ust1._kernel, ust1._grid_iter, ust1._with_indices = kernel, grid_iter, True
+    ust2._kernel, ust2._grid_iter, ust2._with_indices = object(), object(), True
+    ust2.copy_(ust1)
+    assert ust2._kernel is None
+    assert ust2._grid_iter is None
+    assert ust2._with_indices is False
+    assert ust1._kernel is kernel
+    assert ust1._grid_iter is grid_iter
+    assert ust1._with_indices is True
+
+
 def test_invalid_copy_():
     a = np.ones((10, 10), dtype=np.float64)
     b = np.ones((10, 11), dtype=np.float64)
@@ -1887,6 +2343,20 @@ def test_invalid_copy_():
     with pytest.raises(ValueError) as e:
         ust2.copy_(ust1)
     assert str(e.value) == "The source [10, 10] and target [10, 11] extents are not compatible."
+
+    source = Tensor.from_package(sps.csr_matrix(np.array([[1, 0], [0, 2]], dtype=np.float32)))
+
+    different_format = source.convert(tensor_format=NamedFormats.COO)
+    with pytest.raises(ValueError, match="formats are not compatible"):
+        different_format.copy_(source)
+
+    different_index_type = source.convert(index_type="int64")
+    with pytest.raises(ValueError, match="index types are not compatible"):
+        different_index_type.copy_(source)
+
+    different_dtype = source.convert(dtype="float64")
+    with pytest.raises(ValueError, match="dtypes are not compatible"):
+        different_dtype.copy_(source)
 
 
 @pytest.mark.parametrize("package,device", [("numpy", "cpu"), ("cupy", "cuda"), ("torch", "cpu")])
@@ -2121,6 +2591,41 @@ def test_pytorch_conversion():
     assert ust_csr.get_value([1, 2]) == 5.0
 
 
+def test_numpy_dense2csr():
+    a = np.ones((10, 10), dtype=np.float32)
+    u1 = Tensor.from_package(a)
+    u2 = u1.convert(tensor_format=NamedFormats.CSR)
+    assert u1.nse == 100
+    assert u2.nse == 100
+
+
+def test_cupy_dense2csr():
+    cp = pytest.importorskip("cupy")
+    a = cp.ones((10, 10), dtype=cp.float32)
+    u1 = Tensor.from_package(a)
+    u2 = u1.convert(tensor_format=NamedFormats.CSR)
+    assert u1.nse == 100
+    assert u2.nse == 100
+
+
+def test_torch_cpu_dense2csr():
+    torch = pytest.importorskip("torch")
+    a = torch.ones((10, 10), dtype=torch.float32)
+    u1 = Tensor.from_package(a)
+    u2 = u1.convert(tensor_format=NamedFormats.CSR)
+    assert u1.nse == 100
+    assert u2.nse == 100
+
+
+def test_torch_gpu_dense2csr():
+    torch = pytest.importorskip("torch")
+    a = torch.ones((10, 10), dtype=torch.float32).cuda()
+    u1 = Tensor.from_package(a)
+    u2 = u1.convert(tensor_format=NamedFormats.CSR)
+    assert u1.nse == 100
+    assert u2.nse == 100
+
+
 def test_format_property_repeated_access():
     csr = NamedFormats.CSR
     csc = NamedFormats.CSC
@@ -2144,3 +2649,155 @@ def test_slots():
 
     dim = Dimension(dimension_name="test")
     assert not hasattr(dim, "__dict__")
+
+
+@requires_cusparselt
+def test_binary_24_device_moves():
+    torch = pytest.importorskip("torch")
+
+    fmt = NamedFormats.Structured(2, 4)
+    A = torch.randn(64, 64, dtype=torch.float16, device="cuda")
+    A_u = Tensor.from_package(A).convert(tensor_format=fmt, binary=True)
+    assert A_u._is_binary_24
+
+    # The binary data is tied to its device.
+    with pytest.raises(NotImplementedError, match="binary 2:4"):
+        A_u.to("cpu")
+    cpu_u = Tensor.from_package(torch.zeros(64, 64, dtype=torch.float16)).convert(tensor_format=fmt)
+    with pytest.raises(NotImplementedError, match="binary 2:4"):
+        cpu_u.copy_(A_u)
+
+    # Same device is fine.
+    assert A_u.to(A_u.device_id)._binary_metadata is not None
+
+    # A regular 2:4 UST can be moved.
+    pruned = torch.zeros(64, 64, dtype=torch.float16, device="cuda")
+    pruned[:, ::4] = 1
+    pruned[:, 1::4] = 2
+    regular = Tensor.from_package(pruned).convert(tensor_format=fmt)
+    assert not regular._is_binary_24
+    moved = regular.to("cpu")
+    assert moved.device_id == "cpu"
+    assert torch.equal(moved.convert(tensor_format=NamedFormats.DensedRight(2))._val.tensor.view(64, 64), pruned.cpu())
+
+
+def test_var_jagged():
+    torch = pytest.importorskip("torch")
+
+    # Empty rows (in the middle and at the end) still have a (dummy) start offset. Row 2 has
+    # padding inside its span, so there are more stored elements than rows.
+    a = torch.tensor([[0, 1, 2, 0], [0, 0, 0, 0], [3, 0, 0, 4], [5, 0, 0, 0], [0, 0, 0, 6], [0, 0, 0, 0]], dtype=torch.float64)
+
+    ust = Tensor.from_package(a)
+    ust = ust.convert(tensor_format=NamedFormats.VarJagged(2))
+
+    assert ust.nse == 8
+
+    assert str(ust) == (
+        "---- Sparse Tensor<VAL=float64,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
+        "format   : [i, j] -> (i: <LevelFormat.DENSE>, j: <LevelFormat.VAR_OFFSET>)\n"
+        "device   : cpu\n"
+        "dim      : [6, 4]\n"
+        "lvl      : [6, 4]\n"
+        "nse      : 8\n"
+        "pos[1]   : [0, 2, 2, 6, 7, 8, 8] #7\n"
+        "crd[1]   : [1, 0, 0, 0, 3, 0] #6\n"
+        "values   : [1.0, 2.0, 3.0, 0.0, 0.0, 4.0, 5.0, 6.0] #8\n"
+        "data     : 116 bytes\n"
+        "sparsity : 66.67%\n"
+        "----"
+    )
+
+    for i in range(6):
+        for j in range(4):
+            # The padding inside the span of row 2 is stored explicitly.
+            expected = a[i, j].item() or (0 if (i, j) in ((2, 1), (2, 2)) else None)
+            assert ust.get_value([i, j]) == expected
+
+
+def test_var_jagged_3d():
+    torch = pytest.importorskip("torch")
+
+    # Empty slices, and an empty row inside a non-empty slice.
+    a = torch.zeros(4, 3, 4, dtype=torch.float64)
+    a[0, 0, 1] = 1
+    a[0, 0, 2] = 2
+    a[0, 2, 0] = 3
+    a[2, 1, 3] = 4
+
+    ust = Tensor.from_package(a)
+    ust = ust.convert(tensor_format=NamedFormats.VarJagged(3))
+
+    for i in range(4):
+        for j in range(3):
+            for k in range(4):
+                assert ust.get_value([i, j, k]) == (a[i, j, k].item() or None)
+
+
+def test_to_rejects_cross_device_copy_for_non_torch_storage():
+    cp = pytest.importorskip("cupy")
+    tensor = Tensor.from_package(cp.arange(4, dtype=cp.float32))
+    assert tensor.device_id == 0
+
+    # The check happens before any device access, so a second GPU is not required.
+    with pytest.raises(ValueError, match="supports copying across different devices"):
+        tensor.to(1)
+
+
+@pytest.mark.skipif(not JIT_AVAILABLE, reason="numba is required for this test")
+def test_set_kernel_accepts_precompiled_ltoir():
+    cp = pytest.importorskip("cupy")
+    csp = pytest.importorskip("cupyx.scipy.sparse")
+    from nvmath.sparse.ust._jit import compile_python_function
+
+    def scale(value):
+        return value * 3
+
+    a = csp.csr_matrix(cp.array([[0, 2, 0], [1, 0, 4]], dtype=cp.float32))
+    expected = a.toarray() * 3
+    tensor = Tensor.from_package(a)
+
+    ltoir = compile_python_function(scale, "apply", (tensor.dtype, tensor.dtype))
+    assert isinstance(ltoir, bytes)
+    tensor.set_kernel(ltoir, with_indices=False)
+    tensor.run_kernel()
+
+    cp.testing.assert_array_equal(tensor.to_package().toarray(), expected)
+
+
+def test_cpu_kernel_guards_and_get_value_rank():
+    tensor = Tensor.from_package(np.arange(4, dtype=np.float32))
+    with pytest.raises(ValueError, match="A CUDA kernel cannot be specified for the CPU memory space"):
+        tensor.set_kernel(lambda value: value * 2)
+
+    with pytest.raises(ValueError, match="A kernel has not been set"):
+        tensor.run_kernel()
+
+    with pytest.raises(ValueError, match="doesn't match the number of tensor dimensions 1"):
+        tensor.get_value([0, 1])
+
+
+def test_repr_omits_values_for_empty_sparse_tensor():
+    sparse_matrix = sps.csr_matrix((2, 3), dtype=np.float32)
+
+    # CSR conversion requires dense component buffers with unit stride, including for
+    # zero-length buffers. SciPy's default empty arrays have a zero stride.
+    indices_dtype = sparse_matrix.indices.dtype
+    values_dtype = sparse_matrix.data.dtype
+    indices_storage = np.empty(1, dtype=indices_dtype)
+    values_storage = np.empty(1, dtype=values_dtype)
+    sparse_matrix.indices = np.ndarray((0,), dtype=indices_dtype, buffer=indices_storage, strides=(indices_storage.itemsize,))
+    sparse_matrix.data = np.ndarray((0,), dtype=values_dtype, buffer=values_storage, strides=(values_storage.itemsize,))
+
+    tensor = Tensor.from_package(sparse_matrix)
+
+    representation = repr(tensor)
+
+    assert tensor.nse == 0
+    assert "nse      : 0" in representation
+    assert "values   :" not in representation
+    assert "sparsity : 100.00%" in representation
+
+
+def test_smallest_index_type_overflow():
+    assert ust_tensor._get_smallest_index_type(2**31) == "int64"

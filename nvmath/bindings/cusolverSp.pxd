@@ -2,9 +2,16 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+
+# <<<< PREAMBLE CONTENT >>>>
 
 from libc.stdint cimport intptr_t
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from .cycusolverSp cimport *
 
@@ -14,7 +21,10 @@ from .cycusolverSp cimport *
 ###############################################################################
 
 ctypedef cusolverSpHandle_t Handle
-ctypedef csrqrInfo_t csrqrInfo
+ctypedef csrqrInfo_t CsrqrInfo
+
+# Backward-compatibility aliases for pre-UpperCamelCase opaque type names.
+ctypedef CsrqrInfo csrqrInfo
 
 ctypedef cudaStream_t Stream
 ctypedef cusparseMatDescr_t MatDescr

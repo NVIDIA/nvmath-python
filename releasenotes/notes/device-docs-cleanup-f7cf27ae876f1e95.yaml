@@ -1,0 +1,31 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+#features:
+#  - Non-breaking additions or performance improvements
+dependencies:
+#  - Dependency change announcements
+  - |
+    Using the device APIs with the ``numba-cuda-mlir`` compiler now requires
+    ``numba-cuda-mlir >=0.6.1, <1`` (updated from ``numba-cuda-mlir >=0.4.1, <1``).
+deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+  - |
+    The :attr:`nvmath.device.FFT.extensions` property is deprecated and emits a
+    ``DeprecationWarning``. It was never implemented and always raised
+    ``NotImplementedError``.
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+doc:
+#  - Notable documentation changes
+  - |
+    The device API documentation was cleaned up. Compiler support and supported
+    library versions are now collected in single tables
+    (:ref:`device-api-supported-compilers` and :ref:`device-api-supported-libraries`)
+    instead of per-library notes.

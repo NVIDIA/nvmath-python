@@ -12,7 +12,7 @@ import pytest
 
 import nvmath
 
-from ....helpers import assert_reset_to_none_behavior
+from ....helpers import assert_reset_to_none_behavior, requires_torch
 from .params import ALL_FRAMEWORKS, BATCH_FORMAT_COMBINATIONS
 from .solver_utils import create_solver_operand_pair, create_solver_operands, verify_solution
 
@@ -67,6 +67,8 @@ def test_reset(
     Tests resetting particular operands
     """
     all_operands_reset = reset_a and reset_b
+    if unchecked_reset and release_operands and not all_operands_reset:
+        pytest.skip("Unchecked reset assumes both operands are supplied after release.")
 
     n = 4
 
@@ -91,14 +93,12 @@ def test_reset(
         if release_operands:
             solver.release_operands()
 
-        reset_method = solver.reset_operands_unchecked if unchecked_reset else solver.reset_operands
-
         if release_operands and not all_operands_reset:
-            reset_name = "reset_operands_unchecked" if unchecked_reset else "reset_operands"
-            message = f"After release_operands(), both 'a' and 'b' must be provided to {reset_name}()."
+            message = "After release_operands(), both 'a' and 'b' must be provided to reset_operands()."
             with pytest.raises(ValueError, match=re.escape(message)):
-                reset_method(**reset_kwargs)
+                solver.reset_operands(**reset_kwargs)
         else:
+            reset_method = solver.reset_operands_unchecked if unchecked_reset else solver.reset_operands
             reset_method(**reset_kwargs)
 
             if reset_a:
@@ -111,6 +111,33 @@ def test_reset(
 
 
 # Negative tests: incompatible operands for reset_operands()
+
+
+@requires_torch
+@pytest.mark.parametrize("mismatch_operand", ("lhs", "rhs"))
+def test_reset_operands_rejects_mixed_packages_in_explicit_batch(mismatch_operand):
+    """Replacement batches must reject a different package beyond the first member."""
+    import torch
+
+    a, b = create_solver_operands(
+        "numpy",
+        "float32",
+        4,
+        2,
+        use_cuda=False,
+        batch_shape=(2,),
+        lhs_batch_format="explicit",
+        rhs_batch_format="explicit",
+    )
+    replacement = list(a if mismatch_operand == "lhs" else b)
+    replacement[1] = torch.from_numpy(replacement[1])
+    reset_kwargs = {"a" if mismatch_operand == "lhs" else "b": replacement}
+
+    with (
+        _solver_after_solve(a, b) as solver,
+        pytest.raises(TypeError, match="All tensors must be from the same library package"),
+    ):
+        solver.reset_operands(**reset_kwargs)
 
 
 @pytest.mark.parametrize("mismatch_operand", ("lhs", "rhs"))

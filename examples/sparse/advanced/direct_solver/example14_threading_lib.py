@@ -10,7 +10,8 @@ execution. It also shows how you can provide your own cuDSS library handle.
 You can provide your own threading library implementation that follows the API
 specification described in
 https://docs.nvidia.com/cuda/cudss/advanced_features.html#threading-layer-api-in-cudss
-or use the prebuilt library provided for Linux based on GNU OpenMP libcudss_mtlayer_gomp.so.
+or use the prebuilt library provided for Linux based on GNU OpenMP libcudss_mtlayer_gomp.so,
+which is located automatically if no library is specified.
 """
 
 import cupy as cp
@@ -34,11 +35,13 @@ b = cp.ones((n,))
 h = nvmath.bindings.cudss.create()
 o = {"handle": h}
 
-# Specify the threading library. Here we use the prebuilt library libcudss_mtlayer_gomp.so
-# whose location depends on the installation method. For example, if nvmath-python was
-# installed using `pip`, the location can be obtained using `pip show nvidia-cudss-cu12`
-# and appending `nvidia/cu12/lib/libcudss_mtlayer_gomp.so.0` to the location shown.
-# multithreading_lib = "/path/to/site-packages/nvidia/cu12/lib/libcudss_mtlayer_gomp.so.0"
+# By default, the prebuilt threading library libcudss_mtlayer_gomp.so is located
+# automatically next to the cuDSS library, so no action is needed. To use a different
+# threading library, specify its location explicitly. For example, if nvmath-python was
+# installed using `pip`, the prebuilt library can be found by using `pip show
+# nvidia-cudss-cu12` and appending `nvidia/cu12/lib/libcudss_mtlayer_gomp.so.1` to the
+# location shown.
+# multithreading_lib = "/path/to/site-packages/nvidia/cu12/lib/libcudss_mtlayer_gomp.so.1"
 # o = nvmath.sparse.advanced.DirectSolverOptions(
 #        multithreading_lib=multithreading_lib, handle=h
 # )
@@ -53,6 +56,6 @@ print(x)
 # Destroy the cudss handle.
 nvmath.bindings.cudss.destroy(h)
 
-# Check if the result is numpy array as well.
+# Check if the result is CuPy ndarray as well.
 print(f"Inputs were of types {type(a)} and {type(b)} and the result is of type {type(x)}.")
 assert isinstance(x, cp.ndarray)

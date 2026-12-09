@@ -2,11 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import importlib.metadata
 import importlib.util
 import os
+import re
 import tempfile
+import warnings
 from abc import abstractmethod
 from collections.abc import Sequence
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -33,8 +37,40 @@ def _is_importable(name):
     return True
 
 
-_HAS_NUMBA = importlib.util.find_spec("numba.cuda") is not None
+# Keep in sync with the lower bound of the ``cutedsl`` extra in pyproject.toml.
+_MIN_CUTEDSL_VERSION = (4, 9)
+
+
+def _has_supported_cutedsl() -> bool:
+    """Report whether CuTe DSL is importable and recent enough for the device APIs.
+
+    An older CuTe DSL is ignored with a warning rather than failing the import of
+    nvmath.device, since the other frontends do not need it.
+    """
+    if not _is_importable("cutlass.cute"):
+        return False
+    try:
+        version = importlib.metadata.version("nvidia-cutlass-dsl")
+    except importlib.metadata.PackageNotFoundError:
+        # E.g. a source build without package metadata; assume it is recent enough.
+        return True
+    match = re.match(r"(\d+)\.(\d+)", version)
+    if match is None or tuple(int(v) for v in match.groups()) < _MIN_CUTEDSL_VERSION:
+        min_version = ".".join(map(str, _MIN_CUTEDSL_VERSION))
+        warnings.warn(
+            f"nvidia-cutlass-dsl {version} is installed, but the CuTe DSL support of "
+            f"nvmath.device requires {min_version} or newer; it is disabled.",
+            stacklevel=2,
+        )
+        return False
+    return True
+
+
+_HAS_NUMBA = _is_importable("numba_cuda")
 _HAS_NUMBA_CUDA_MLIR = _is_importable("numba_cuda_mlir.cuda")
+_HAS_CUTEDSL = _has_supported_cutedsl()
+# Sentinel (INT64_MIN) marking a shape/stride dim resolved at runtime by libmathdx.
+_LIBMATHDX_RUNTIME = -9223372036854775808
 
 __all__ = [
     "make_tensor",
@@ -210,10 +246,52 @@ class OpaqueTensor:
         raise RuntimeError("OpaqueTensor should not be called directly outside of a jitted kernel.")
 
 
+class OpaqueLayout(Layout):
+    """
+    A generic tensor layout that can represent arbitrary shapes and strides.
+    It is the same as libmathdx opaque tensor, but without the pointer
+    to data.
+    """
+
+    _dtype: np.number
+    _shape: tuple[int, ...]
+    _strides: tuple[int, ...]
+
+    def __init__(self, shape: tuple[int, ...], strides: tuple[int, ...], dtype: np.number):
+        assert len(shape) == len(strides)
+        self._shape = shape
+        self._strides = strides
+        self._dtype = dtype
+
+    @cached_property
+    def dynamic_strides_size(self) -> int:
+        return self._strides.count(_LIBMATHDX_RUNTIME)
+
+    @cached_property
+    def dynamic_shape_size(self) -> int:
+        return self._shape.count(_LIBMATHDX_RUNTIME)
+
+    @property
+    def dtype(self) -> np.number:
+        return self._dtype
+
+    @property
+    def ndim(self) -> int:
+        return len(self._shape)
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self._shape
+
+    @property
+    def strides(self) -> tuple[int, ...]:
+        return self._strides
+
+
 def make_tensor(array: np.ndarray, layout: Layout) -> OpaqueTensor:
     """
     make_tensor is a helper function for creating
-    :py:class:`nvmath.device.OpaqueTensor` objects.
+    :py:class:`nvmath.device.OpaqueTensor` objects. Can be called only inside a kernel.
 
     Args:
         array (np.ndarray): The input array to be wrapped as an OpaqueTensor.
@@ -229,7 +307,8 @@ def make_tensor(array: np.ndarray, layout: Layout) -> OpaqueTensor:
 def make_fragment_like(tensor: OpaqueTensor, dtype) -> OpaqueTensor:
     """
     make_fragment_like is a helper function for creating register fragments with
-    the same layout as input tensor, but different dtype.
+    the same layout as input tensor, but different dtype. Can be called only inside a
+    kernel.
 
     Args:
         tensor (OpaqueTensor): The input tensor to be used as a template for the fragment.
@@ -243,7 +322,7 @@ def make_fragment_like(tensor: OpaqueTensor, dtype) -> OpaqueTensor:
 
 def axpby(alpha: float, x_tensor: OpaqueTensor, beta: float, y_tensor: OpaqueTensor) -> None:
     """
-    AXPBY operation: y = alpha * x + beta * y
+    AXPBY operation: y = alpha * x + beta * y. Can be called only inside a kernel.
 
     Args:
         alpha (float): Scalar multiplier for x_tensor.
@@ -260,7 +339,8 @@ def axpby(alpha: float, x_tensor: OpaqueTensor, beta: float, y_tensor: OpaqueTen
 
 def copy(src: OpaqueTensor, dst: OpaqueTensor, alignment=None):
     """
-    Copies data from the source tensor to the destination tensor.
+    Copies data from the source tensor to the destination tensor. Can be called only
+    inside a kernel.
 
     Args:
         src (OpaqueTensor): The source tensor to copy from.
@@ -276,7 +356,7 @@ def copy(src: OpaqueTensor, dst: OpaqueTensor, alignment=None):
 def copy_fragment(src: OpaqueTensor, dst: OpaqueTensor, alignment=None):
     """
     A bidirectional copying method to copy data between register fragments and
-    global memory tensors.
+    global memory tensors. Can be called only inside a kernel.
 
     Args:
         src (OpaqueTensor): The source tensor to copy from.
@@ -291,7 +371,8 @@ def copy_fragment(src: OpaqueTensor, dst: OpaqueTensor, alignment=None):
 
 def clear(arr: OpaqueTensor):
     """
-    Clears the contents of the given tensor by setting all elements to zero.
+    Clears the contents of the given tensor by setting all elements to zero. Can be
+    called only inside a kernel.
 
     Args:
         arr (OpaqueTensor): The tensor to be cleared.
@@ -306,7 +387,7 @@ def copy_wait():
     """
     Creates a synchronization point. It has to be called after :py:func:`nvmath.device.copy`
     to ensure that the copy operation has completed before any subsequent
-    operations are executed.
+    operations are executed. Can be called only inside a kernel.
 
     Refer to the cuBLASDx documentation for more details on how to use this function:
     :cublasdx_doc:`api/other_tensors.html#cooperative-global-shared-copying`
@@ -314,18 +395,15 @@ def copy_wait():
     raise RuntimeError("copy_wait should not be called directly outside of a jitted kernel.")
 
 
-def check_positive_integer_sequence(arg, arg_name, min_len, max_len):
+def check_integer_sequence(arg, arg_name, min_len, max_len):
     if not isinstance(arg, Sequence):
         raise ValueError(f'Parameter "{arg_name}" must be a sequence. Got: {type(arg).__name__}.')
 
     for i, x in enumerate(arg):
         if not isinstance(x, (int, np.integer)):
             raise ValueError(
-                f'Parameter "{arg_name}" must be a sequence of positive integers. '
-                + f"Element {arg_name}[{i}] is {type(x).__name__}."
+                f'Parameter "{arg_name}" must be a sequence of integers. ' + f"Element {arg_name}[{i}] is {type(x).__name__}."
             )
-        if x <= 0:
-            raise ValueError(f'Parameter "{arg_name}" values must be positive integers. Got {arg_name}[{i}] = {x}.')
 
     if min_len == max_len:
         if len(arg) != min_len:
@@ -333,3 +411,19 @@ def check_positive_integer_sequence(arg, arg_name, min_len, max_len):
     else:
         if len(arg) > max_len or len(arg) < min_len:
             raise ValueError(f'Parameter "{arg_name}" must define {min_len} to {max_len} values. Got {len(arg)} value(s).')
+
+
+def check_non_negative_integer_sequence(arg, arg_name, min_len, max_len):
+    check_integer_sequence(arg, arg_name, min_len, max_len)
+
+    for i, x in enumerate(arg):
+        if x < 0:
+            raise ValueError(f'Parameter "{arg_name}" values must be non-negative integers. Got {arg_name}[{i}] = {x}.')
+
+
+def check_positive_integer_sequence(arg, arg_name, min_len, max_len):
+    check_integer_sequence(arg, arg_name, min_len, max_len)
+
+    for i, x in enumerate(arg):
+        if x <= 0:
+            raise ValueError(f'Parameter "{arg_name}" values must be positive integers. Got {arg_name}[{i}] = {x}.')

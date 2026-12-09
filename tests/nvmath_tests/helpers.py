@@ -132,7 +132,22 @@ def requires_host_memory(min_memory: int | Callable[[...], int]):
     return decorator
 
 
-requires_cusparselt = pytest.mark.skipif(not _HAS_CUSPARSELT, reason="cuSPARSELt is not available")
+_CUSPARSELT_MIN_COMPUTE_CAPABILITY = (8, 0)
+
+
+def _device_supports_cusparselt() -> bool:
+    try:
+        return tuple(Device().compute_capability) >= _CUSPARSELT_MIN_COMPUTE_CAPABILITY
+    except Exception:  # no usable GPU
+        return False
+
+
+_HAS_CUSPARSELT = _HAS_CUSPARSELT and _device_supports_cusparselt()
+
+requires_cusparselt = pytest.mark.skipif(
+    not _HAS_CUSPARSELT,
+    reason="cuSPARSELt is not available, or the GPU's compute capability is lower than 8.0",
+)
 
 
 def skip_if_insufficient_host_memory(required_memory_bytes: int):
@@ -167,6 +182,43 @@ def skip_if_insufficient_host_memory(required_memory_bytes: int):
     if available_memory < required_memory_bytes:
         pytest.skip(
             f"Test requires at least {required_memory_bytes:.3e} bytes host memory, "
+            f"but only {available_memory:.3e} bytes available."
+        )
+    gc.collect()
+
+
+def skip_if_insufficient_device_memory(required_memory_bytes: int, device_id: int = 0):
+    """
+    Skips the current test if free device memory is less than required.
+
+    The device counterpart of :func:`skip_if_insufficient_host_memory`. Call this function
+    at the beginning of your test to check memory availability.
+
+    Args:
+        required_memory_bytes: Minimum required device memory in bytes.
+        device_id: The device to query.
+
+    Example:
+        ```python
+        def test_large_operation():
+            skip_if_insufficient_device_memory(16 * 1024**3)  # Require 16 GB
+            # ... rest of test
+        ```
+    """
+
+    from cuda.bindings import driver
+
+    from nvmath.internal.utils import device_ctx
+
+    with device_ctx(device_id) as device:
+        device.set_current()
+        status, available_memory, _ = driver.cuMemGetInfo()
+    if status != driver.CUresult.CUDA_SUCCESS:
+        raise RuntimeError(f"cuMemGetInfo failed with {status}.")
+
+    if available_memory < required_memory_bytes:
+        pytest.skip(
+            f"Test requires at least {required_memory_bytes:.3e} bytes device memory, "
             f"but only {available_memory:.3e} bytes available."
         )
     gc.collect()
@@ -328,29 +380,38 @@ def _create_numpy_array(
     native_dtype: type,
     lo: float,
     hi: float,
+    seed: int | None = None,
 ) -> np.ndarray:
     """
     Create a NumPy array with random data.
-    Uses numpy.random.uniform with the global random state.
+    If seed is None, uses numpy.random.uniform with the global random state.
+    Otherwise, uses a private Generator seeded with `seed`, leaving the global
+    random state untouched.
 
     Args:
         shape: Shape of the array to create
         native_dtype: Native NumPy dtype (e.g., np.float32, np.complex64)
         lo: Lower bound for uniform random distribution
         hi: Upper bound for uniform random distribution
+        seed: Optional seed; if given, a private seeded Generator is used
 
     Returns:
         NumPy array with random values in [lo, hi) and the specified dtype
     """
+    if seed is None:
+        uniform = np.random.uniform
+    else:
+        uniform = np.random.default_rng(seed).uniform
+
     if np.dtype(native_dtype).kind == "c":
-        real = np.random.uniform(lo, hi, size=shape)
-        imag = np.random.uniform(lo, hi, size=shape)
+        real = uniform(lo, hi, size=shape)
+        imag = uniform(lo, hi, size=shape)
         a = (real + 1j * imag).astype(native_dtype)
         # Handle scalar case: complex operation converts ndarray to scalar
         if len(shape) == 0:
             a = np.array(a)
     else:
-        a = np.random.uniform(lo, hi, size=shape).astype(native_dtype)
+        a = uniform(lo, hi, size=shape).astype(native_dtype)
 
     return a
 
@@ -360,15 +421,19 @@ def _create_cupy_array(
     native_dtype: type,
     lo: float,
     hi: float,
+    seed: int | None = None,
 ) -> "cupy.ndarray":
     """Create a CuPy array with random data on GPU.
-    Uses cupy.random.uniform with the global random state.
+    If seed is None, uses cupy.random.uniform with the global random state.
+    Otherwise, uses a private Generator seeded with `seed`, leaving the global
+    random state untouched.
 
     Args:
         shape: Shape of the array to create
         native_dtype: Native CuPy dtype (e.g., cupy.float32, cupy.complex64)
         lo: Lower bound for uniform random distribution
         hi: Upper bound for uniform random distribution
+        seed: Optional seed; if given, a private seeded Generator is used
 
     Returns:
         CuPy array with random values in [lo, hi) and the specified dtype
@@ -379,15 +444,20 @@ def _create_cupy_array(
     if cupy is None:
         raise RuntimeError("cupy is not installed")
 
+    if seed is None:
+        uniform = cupy.random.uniform
+    else:
+        uniform = cupy.random.default_rng(seed).uniform
+
     if cupy.dtype(native_dtype).kind == "c":
-        real = cupy.random.uniform(lo, hi, size=shape)
-        imag = cupy.random.uniform(lo, hi, size=shape)
+        real = uniform(lo, hi, size=shape)
+        imag = uniform(lo, hi, size=shape)
         a = (real + 1j * imag).astype(native_dtype)
         # Handle scalar case: complex operation converts ndarray to scalar
         if len(shape) == 0:
             a = cupy.array(a)
     else:
-        a = cupy.random.uniform(lo, hi, size=shape).astype(native_dtype)
+        a = uniform(lo, hi, size=shape).astype(native_dtype)
 
     return a
 
@@ -399,11 +469,14 @@ def _create_torch_tensor(
     lo: float,
     hi: float,
     device_id: int | None,
+    seed: int | None = None,
 ) -> "torch.Tensor":
     """
     Create a PyTorch tensor with random data.
-    Uses torch.rand with a seeded generator for reproducibility. The generator
-    is seeded using numpy's random state to ensure consistency across frameworks.
+    Uses torch.rand with a seeded generator for reproducibility. If seed is None,
+    the generator is seeded using numpy's random state to ensure consistency
+    across frameworks. Otherwise, the generator is seeded with `seed`, leaving
+    the global random state untouched.
 
     Args:
         shape: Shape of the tensor to create
@@ -412,6 +485,7 @@ def _create_torch_tensor(
         lo: Lower bound for uniform random distribution
         hi: Upper bound for uniform random distribution
         device_id: CUDA device ID
+        seed: Optional seed; if given, the generator is seeded with it
 
     Returns:
         PyTorch tensor with random values in [lo, hi) and the specified dtype
@@ -432,7 +506,12 @@ def _create_torch_tensor(
 
     # For torch, we use a generator seeded with numpy's random state
     # to ensure reproducibility across frameworks
-    torch_seed = np.random.randint(0, 2**31 - 1)
+    if seed is None:
+        torch_seed = np.random.randint(0, 2**31 - 1)
+    else:
+        # torch.Generator.manual_seed accepts seeds in [0, 2**63 - 1]
+        assert 0 <= seed <= 2**63 - 1, f"Torch seed must be in [0, 2**63 - 1], got {seed}"
+        torch_seed = seed
     g = torch.Generator(device=device)
     g.manual_seed(torch_seed)
 
@@ -456,13 +535,16 @@ def get_random_input_data(
     mem_backend_enum: Enum,
     get_framework_dtype_func: Callable[[Enum, Enum], type],
     *,
+    seed: int | None = None,
     lo: float = -0.5,
     hi: float = 0.5,
     device_id: int | None = None,
 ) -> Union[np.ndarray, "cupy.ndarray", "torch.Tensor"]:
     """
     Generate random input data for testing.
-    It uses the global random state.
+    It uses the global random state unless a seed is provided, in which case the
+    data is generated with private seeded generators, leaving the global random
+    state of NumPy, CuPy, and PyTorch untouched.
 
     Args:
         framework_enum: Framework enum (numpy, cupy, or torch)
@@ -472,6 +554,8 @@ def get_random_input_data(
         get_framework_dtype_func: Function to convert DType enum to framework dtype
 
     Keyword Args:
+        seed: Optional seed for the random data (default: None, i.e., use the global
+            random state)
         lo: Lower bound for random values (default: -0.5)
         hi: Upper bound for random values (default: 0.5)
         device_id: Device ID (default: None)
@@ -494,25 +578,27 @@ def get_random_input_data(
     )
 
     assert lo < hi, f"Lower bound ({lo}) must be less than upper bound ({hi})"
+    if seed is not None:
+        assert isinstance(seed, int) and seed >= 0, f"seed must be a non-negative int, got {seed!r}"
 
     # Get the native dtype for the framework
     native_dtype = get_framework_dtype_func(framework_enum, dtype_enum)
 
     if framework_enum.name == "numpy":
         assert mem_backend_enum.name == "cpu", f"NumPy framework requires CPU memory backend, got {mem_backend_enum.name}"
-        a = _create_numpy_array(shape, native_dtype, lo, hi)
+        a = _create_numpy_array(shape, native_dtype, lo, hi, seed)
 
     elif framework_enum.name == "cupy":
         assert mem_backend_enum.name == "cuda", f"CuPy framework requires CUDA memory backend, got {mem_backend_enum.name}"
         # Use device context if device_id is specified
         if device_id is not None:
             with get_framework_device_ctx(device_id, framework_enum):
-                a = _create_cupy_array(shape, native_dtype, lo, hi)
+                a = _create_cupy_array(shape, native_dtype, lo, hi, seed)
         else:
-            a = _create_cupy_array(shape, native_dtype, lo, hi)
+            a = _create_cupy_array(shape, native_dtype, lo, hi, seed)
 
     elif framework_enum.name == "torch":
-        a = _create_torch_tensor(shape, native_dtype, mem_backend_enum.name, lo, hi, device_id)
+        a = _create_torch_tensor(shape, native_dtype, mem_backend_enum.name, lo, hi, device_id, seed)
 
     else:
         raise ValueError(f"Unknown framework {framework_enum}")

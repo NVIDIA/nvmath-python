@@ -2,15 +2,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import _cython_3_2_5
+import _cython_3_3_1
 import enum
 from typing import Any, Callable, ClassVar
 
 __pyx_capi__: dict
 __test__: dict
-check_status: _cython_3_2_5.cython_function_or_method
-get_property: _cython_3_2_5.cython_function_or_method
-get_version: _cython_3_2_5.cython_function_or_method
+check_status: _cython_3_3_1.cython_function_or_method
+get_property: _cython_3_3_1.cython_function_or_method
+get_version: _cython_3_3_1.cython_function_or_method
 
 class AlgMode(enum.IntEnum):
     """

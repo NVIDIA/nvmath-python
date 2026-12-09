@@ -496,6 +496,41 @@ ctypedef enum cusolverdxJob "cusolverdxJob":
     CUSOLVERDX_JOB_OVERWRITE_VECTORS "CUSOLVERDX_JOB_OVERWRITE_VECTORS" = 3
     CUSOLVERDX_JOB_SOME_VECTORS "CUSOLVERDX_JOB_SOME_VECTORS" = 4
 
+ctypedef enum nvcompdxAlgorithm "nvcompdxAlgorithm":
+    NVCOMPDX_ALGORITHM_LZ4 "NVCOMPDX_ALGORITHM_LZ4" = 0
+    NVCOMPDX_ALGORITHM_ANS "NVCOMPDX_ALGORITHM_ANS" = 1
+
+ctypedef enum nvcompdxDirection "nvcompdxDirection":
+    NVCOMPDX_DIRECTION_COMPRESS "NVCOMPDX_DIRECTION_COMPRESS" = 0
+    NVCOMPDX_DIRECTION_DECOMPRESS "NVCOMPDX_DIRECTION_DECOMPRESS" = 1
+
+ctypedef enum nvcompdxBlockWarpCompleteness "nvcompdxBlockWarpCompleteness":
+    NVCOMPDX_BLOCK_WARP_INCOMPLETE "NVCOMPDX_BLOCK_WARP_INCOMPLETE" = 0
+    NVCOMPDX_BLOCK_WARP_COMPLETE "NVCOMPDX_BLOCK_WARP_COMPLETE" = 1
+
+ctypedef enum nvcompdxOperatorType "nvcompdxOperatorType":
+    NVCOMPDX_OPERATOR_ALGORITHM "NVCOMPDX_OPERATOR_ALGORITHM" = 0
+    NVCOMPDX_OPERATOR_DIRECTION "NVCOMPDX_OPERATOR_DIRECTION" = 1
+    NVCOMPDX_OPERATOR_DATATYPE "NVCOMPDX_OPERATOR_DATATYPE" = 2
+    NVCOMPDX_OPERATOR_MAX_UNCOMP_CHUNK_SIZE "NVCOMPDX_OPERATOR_MAX_UNCOMP_CHUNK_SIZE" = 3
+    NVCOMPDX_OPERATOR_SM "NVCOMPDX_OPERATOR_SM" = 4
+    NVCOMPDX_OPERATOR_EXECUTION "NVCOMPDX_OPERATOR_EXECUTION" = 5
+    NVCOMPDX_OPERATOR_BLOCK_DIM "NVCOMPDX_OPERATOR_BLOCK_DIM" = 6
+    NVCOMPDX_OPERATOR_BLOCK_WARP "NVCOMPDX_OPERATOR_BLOCK_WARP" = 7
+    NVCOMPDX_OPERATOR_FUNCTION_ABI "NVCOMPDX_OPERATOR_FUNCTION_ABI" = 8
+
+ctypedef enum nvcompdxTraitType "nvcompdxTraitType":
+    NVCOMPDX_TRAIT_SHMEM_SIZE_GROUP "NVCOMPDX_TRAIT_SHMEM_SIZE_GROUP" = 0
+    NVCOMPDX_TRAIT_TMP_SIZE_GROUP "NVCOMPDX_TRAIT_TMP_SIZE_GROUP" = 1
+    NVCOMPDX_TRAIT_MAX_COMP_CHUNK_SIZE "NVCOMPDX_TRAIT_MAX_COMP_CHUNK_SIZE" = 2
+    NVCOMPDX_TRAIT_SHMEM_ALIGNMENT "NVCOMPDX_TRAIT_SHMEM_ALIGNMENT" = 3
+    NVCOMPDX_TRAIT_TMP_ALIGNMENT "NVCOMPDX_TRAIT_TMP_ALIGNMENT" = 4
+    NVCOMPDX_TRAIT_INPUT_ALIGNMENT "NVCOMPDX_TRAIT_INPUT_ALIGNMENT" = 5
+    NVCOMPDX_TRAIT_OUTPUT_ALIGNMENT "NVCOMPDX_TRAIT_OUTPUT_ALIGNMENT" = 6
+    NVCOMPDX_TRAIT_BLOCK_DIM "NVCOMPDX_TRAIT_BLOCK_DIM" = 7
+    NVCOMPDX_TRAIT_SYMBOL_NAME "NVCOMPDX_TRAIT_SYMBOL_NAME" = 8
+    NVCOMPDX_TRAIT_BLOCK_WARP "NVCOMPDX_TRAIT_BLOCK_WARP" = 9
+
 # types
 ctypedef long long int commondxCode 'commondxCode'
 
@@ -512,6 +547,8 @@ ctypedef long long int cufftdxDescriptor 'cufftdxDescriptor'
 ctypedef long long int cusolverdxDescriptor 'cusolverdxDescriptor'
 
 ctypedef long long int curanddxDescriptor 'curanddxDescriptor'
+
+ctypedef long long int nvcompdxDescriptor 'nvcompdxDescriptor'
 
 
 ###############################################################################
@@ -630,3 +667,23 @@ cdef commondxStatusType cublasdxFinalizeCodes(commondxCode code, size_t count, c
 cdef commondxStatusType cufftdxFinalizeCodes(commondxCode code, size_t count, const cufftdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
 cdef commondxStatusType cusolverdxFinalizeCodes(commondxCode code, size_t count, const cusolverdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
 cdef commondxStatusType curanddxFinalizeCodes(commondxCode code, size_t count, const curanddxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetVersion(int* major, int* minor, int* patch) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxCreateDescriptor(nvcompdxDescriptor* handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxSetOperatorInt64(nvcompdxDescriptor handle, nvcompdxOperatorType op, long long int value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxSetOperatorInt64s(nvcompdxDescriptor handle, nvcompdxOperatorType op, size_t count, const long long int* array) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxSetOptionStr(nvcompdxDescriptor handle, commondxOption opt, const char* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetTraitInt64(nvcompdxDescriptor handle, nvcompdxTraitType trait, long long int* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetTraitInt64s(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t count, long long int* values) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetTraitStrSize(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t* size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetTraitStr(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t size, char* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetLTOIRSize(nvcompdxDescriptor handle, size_t* lto_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetLTOIR(nvcompdxDescriptor handle, size_t size, void* lto) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetUniversalFATBINSize(nvcompdxDescriptor handle, size_t* fatbin_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxGetUniversalFATBIN(nvcompdxDescriptor handle, size_t fatbin_size, void* fatbin) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxFinalizeCode(commondxCode code, nvcompdxDescriptor handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxFinalizeCodes(commondxCode code, size_t count, const nvcompdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef commondxStatusType nvcompdxDestroyDescriptor(nvcompdxDescriptor handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil
+cdef const char* nvcompdxOperatorTypeToStr(nvcompdxOperatorType op) except?NULL nogil
+cdef const char* nvcompdxTraitTypeToStr(nvcompdxTraitType trait) except?NULL nogil
+cdef const char* nvcompdxAlgorithmToStr(nvcompdxAlgorithm algo) except?NULL nogil
+cdef const char* nvcompdxDirectionToStr(nvcompdxDirection dir) except?NULL nogil

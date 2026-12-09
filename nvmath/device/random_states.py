@@ -2,17 +2,19 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import operator
+__all__ = [
+    "curandStatesTest",
+    "curandStatesXORWOW",
+    "curandStatesMRG32k3a",
+    "curandStatesSobol32",
+    "curandStatesScrambledSobol32",
+    "curandStatesSobol64",
+    "curandStatesScrambledSobol64",
+    "curandStatesPhilox4_32_10",
+]
 
 import numpy as np
-from llvmlite import ir
-from numba import cuda, types
-from numba.core.typing.templates import AbstractTemplate, signature
-from numba.cuda.cudadecl import register_global
-from numba.cuda.cudaimpl import lower
-from numba.extending import models, register_model, typeof_impl
-
-from nvmath.device import curand_kernel
+from cuda.core import Device
 
 xorwow_dtype = np.dtype(
     [
@@ -75,19 +77,24 @@ NP_DTYPES = {
 }
 
 
-def make_curand_states(name: str):
-    """Create a boxed curand states object to represent an array of curand state.
-    Should invoke after creating the numba types for each curand state.
-    """
+def _device_buffer(nbytes):
+    device = Device()
+    device.set_current()
+    stream = device.default_stream
 
-    curand_state_name = name
+    buffer = device.allocate(nbytes, stream=stream)
+    stream.sync()
 
-    state_ty = getattr(curand_kernel, f"_type_{curand_state_name}")
+    return buffer
+
+
+def make_curand_states(curand_state_name: str):
+    """Create a boxed curand states object to represent an array of curand state."""
 
     curand_states_name = curand_state_name.replace("State", "States")
 
     # cuRAND state type as a NumPy dtype - this mirrors the state defined in
-    # curand_kernel.h. Can be used to inspect the state through the device array
+    # curand_kernel.h. Can be used to inspect the state through the device buffer
     # held by CurandStates.
 
     curandStateDtype = NP_DTYPES[curand_state_name]
@@ -96,92 +103,30 @@ def make_curand_states(name: str):
     # C/C++.
 
     class CurandStates:
+        state_name = curand_state_name
+        dtype = curandStateDtype
+
         def __init__(self, n):
-            self._array = cuda.device_array(n, dtype=curandStateDtype)
+            self._buffer = _device_buffer(n * curandStateDtype.itemsize)
 
         @property
         def data(self):
-            return self._array.__cuda_array_interface__["data"][0]
+            """The device pointer to the states, as an integer."""
+            return int(self._buffer.handle)
 
     CurandStates.__name__ = curand_states_name
+    CurandStates.__qualname__ = curand_states_name
 
-    class CurandStatePointer(types.Type):
-        def __init__(self, name):
-            self.dtype = state_ty
-            super().__init__(name=name)
-
-    curand_state_pointer = CurandStatePointer(curand_states_name + "*")
-
-    @typeof_impl.register(CurandStates)
-    def typeof_curand_states(val, c):
-        return curand_state_pointer
-
-    @register_global(operator.getitem)
-    class CurandStatesPointerGetItem(AbstractTemplate):
-        def generic(self, args, kws):
-            assert not kws
-            [ptr, idx] = args
-            if ptr == curand_state_pointer:
-                return signature(types.CPointer(state_ty), curand_state_pointer, types.int64)
-
-    register_model(CurandStatePointer)(models.PointerModel)
-
-    @lower(operator.getitem, curand_state_pointer, types.int64)
-    def lower_curand_states_getitem(context, builder, sig, args):
-        [ptr, idx] = args
-
-        # Working out my own GEP
-        ptrint = builder.ptrtoint(ptr, ir.IntType(64))
-        itemsize = curandStateDtype.itemsize
-        offset = builder.mul(idx, context.get_constant(types.int64, itemsize))
-        ptrint = builder.add(ptrint, offset)
-        ptr = builder.inttoptr(ptrint, ptr.type)
-        return ptr
-
-    # Argument handling. When a CurandStatePointer is passed into a kernel, we
-    # really only need to pass the pointer to the data, not the whole underlying
-    # array structure. Our handler here transforms these arguments into a uint64
-    # holding the pointer.
-
-    class CurandStateArgHandler:
-        def prepare_args(self, ty, val, **kwargs):
-            if isinstance(val, CurandStates):
-                assert ty == curand_state_pointer
-                return types.uint64, val.data
-            else:
-                return ty, val
-
-    curand_state_arg_handler = CurandStateArgHandler()
-
-    return CurandStates, curand_state_arg_handler
+    return CurandStates
 
 
-curandStates = [
-    "curandStateTest",
-    "curandStateXORWOW",
-    "curandStateMRG32k3a",
-    "curandStateSobol32",
-    "curandStateScrambledSobol32",
-    "curandStateSobol64",
-    "curandStateScrambledSobol64",
-    "curandStatePhilox4_32_10",
-    # Require additional type parsing of mtgp32_params_fast and mtgp32_kernel_params
-    # "curandStateMtgp32",
-]
-
-numpy_curand_states = []
-states_arg_handlers = []
-
-for state in curandStates:
-    states_obj, arg_handler = make_curand_states(state)
-    numpy_curand_states.append(states_obj)
-    states_arg_handlers.append(arg_handler)
-
-
-# Export
-globals().update({s.__name__: s for s in numpy_curand_states})
-globals().update({"states_arg_handlers": states_arg_handlers})
-
-__all__ = list(  # noqa: F822
-    {s.__name__ for s in numpy_curand_states} | {"states_arg_handlers"}
-)
+curandStatesTest = make_curand_states("curandStateTest")
+curandStatesXORWOW = make_curand_states("curandStateXORWOW")
+curandStatesMRG32k3a = make_curand_states("curandStateMRG32k3a")
+curandStatesSobol32 = make_curand_states("curandStateSobol32")
+curandStatesScrambledSobol32 = make_curand_states("curandStateScrambledSobol32")
+curandStatesSobol64 = make_curand_states("curandStateSobol64")
+curandStatesScrambledSobol64 = make_curand_states("curandStateScrambledSobol64")
+curandStatesPhilox4_32_10 = make_curand_states("curandStatePhilox4_32_10")
+# Require additional type parsing of mtgp32_params_fast and mtgp32_kernel_params
+# curandStatesMtgp32 = make_curand_states("curandStateMtgp32")

@@ -8,6 +8,7 @@ Behavior of stride-0 (broadcast) dimensions in matmul operand layouts.
 
 import pytest
 
+from nvmath.linalg._internal.batch import BatchTraits
 from nvmath.linalg.advanced import MatmulOptions as AdvancedMatmulOptions
 from nvmath.linalg.advanced import matmul as advanced_matmul
 from nvmath.linalg.generic import MatmulOptions as GenericMatmulOptions
@@ -24,6 +25,25 @@ parametrize_impl = pytest.mark.parametrize(
     ),
 )
 parametrize_framework = pytest.mark.parametrize("framework", ("torch", "cupy"))
+
+
+def test_batch_traits_equality_checks_type_shape_and_strides():
+    """BatchTraits equality compares the batch shape and strides."""
+    traits = BatchTraits(shape=(2, 3), strides=(3, 1))
+
+    assert traits == BatchTraits(shape=(2, 3), strides=(3, 1))
+    assert traits != BatchTraits(shape=(2, 3), strides=(6, 1))
+    with pytest.raises(TypeError, match="Unsupported operand type"):
+        assert traits == object()
+
+
+def test_batch_traits_multiplication_combines_shape_and_axis_order():
+    """The multiplication shorthand returns the combined batch traits."""
+    traits = BatchTraits(shape=(), strides=())
+
+    combined = traits * ((2, 3), (1, 0))
+
+    assert combined == ((2, 3), (1, 0))
 
 
 def _make_helpers(framework):
@@ -60,25 +80,34 @@ def _make_helpers(framework):
     "pattern",
     (
         "c_batch_broadcast_1d",
+        "c_batch_broadcast_2d",
         "c_m_broadcast",
         "c_n_broadcast",
     ),
 )
-def test_inplace_rejects_broadcast_c(matmul_fn, options_cls, framework, pattern):
-    """Reject ``inplace=True`` when ``C`` has a stride-0 dim of extent > 1:
-    such layouts alias the same memory across distinct logical indices and
-    would cause overlapping writes / undefined behavior on the inplace
-    update."""
+def test_rejects_broadcast_c(matmul_fn, options_cls, framework, pattern):
+    """Reject overlapping C batch samples and inplace writes to broadcast C."""
+    if pattern == "c_batch_broadcast_2d" and matmul_fn is advanced_matmul:
+        pytest.skip("The BatchTraits overlap check is specific to generic matmul")
+
     randn, expand = _make_helpers(framework)
 
     M, K, N = 8, 16, 8
     Nb = 4
+    inplace = True
+    expected_error = "not injective"
 
     if pattern == "c_batch_broadcast_1d":
         # 1-D batch where C is broadcast across the batch dim (stride 0).
         a = randn(Nb, M, K)
         b = randn(Nb, K, N)
         c = expand(randn(1, M, N), (Nb, M, N))
+    elif pattern == "c_batch_broadcast_2d":
+        a = randn(2, 2, M, K)
+        b = randn(2, 2, K, N)
+        c = expand(randn(1, 1, M, N), (2, 2, M, N))
+        inplace = False
+        expected_error = "Only non-overlapping tensors"
     elif pattern == "c_m_broadcast":
         # Non-batched, C's M dim is a stride-0 broadcast to full extent.
         a = randn(M, K)
@@ -93,8 +122,8 @@ def test_inplace_rejects_broadcast_c(matmul_fn, options_cls, framework, pattern)
         b = randn(K, N)
         c = expand(randn(M, 1), (M, N))
 
-    with pytest.raises(ValueError, match="not injective"):
-        matmul_fn(a, b, c=c, beta=1, options=options_cls(inplace=True))
+    with pytest.raises(ValueError, match=expected_error):
+        matmul_fn(a, b, c=c, beta=1, options=options_cls(inplace=inplace))
 
 
 @pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="This test requires cuBLAS")

@@ -2,70 +2,74 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-from .cublas cimport load_library as load_cublas
-from .cusparse cimport load_library as load_cusparse
+# <<<< PREAMBLE CONTENT >>>>
 
-import os
-import site
-import threading
+from cpython cimport (
+    PyMem_Free as _cyb_PyMem_Free,
+    PyUnicode_AsWideCharString as _cyb_PyUnicode_AsWideCharString,
+)
+from libc.stddef cimport wchar_t as _cyb_wchar_t
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uintptr_t,
+)
 
-from .utils import FunctionNotFoundError, NotSupportedError
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-from cuda.pathfinder import load_nvidia_dynamic_lib
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
+cdef extern from "<windows.h>":
+    void* _cyb_LoadLibraryExW "LoadLibraryExW"(const _cyb_wchar_t*, void*, unsigned long) nogil
     ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+    unsigned long _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32 "LOAD_LIBRARY_SEARCH_SYSTEM32"
 
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
+import threading as _cyb_threading
 
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
+cdef int _cyb_get_cuda_version():
     cdef int err, driver_ver = 0
+    cdef _cyb_wchar_t* wpath = _cyb_PyUnicode_AsWideCharString("nvcuda.dll", NULL)
+    cdef uintptr_t handle
 
     # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    with nogil:
+        handle = <uintptr_t>_cyb_LoadLibraryExW(wpath, NULL, _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    _cyb_PyMem_Free(wpath)
     if handle == 0:
         raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
+    cuDriverGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cuDriverGetVersion')
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -74,14 +78,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cusolverDn_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusolverDn_init = False
 
 cdef void* __cusolverDnCreate = NULL
 cdef void* __cusolverDnDestroy = NULL
@@ -476,1226 +488,1246 @@ cdef void* __cusolverDnXstedc_bufferSize = NULL
 cdef void* __cusolverDnXstedc = NULL
 cdef void* __cusolverDnXpolar_bufferSize = NULL
 cdef void* __cusolverDnXpolar = NULL
+cdef void* __cusolverDnXsytrf_bufferSize = NULL
+cdef void* __cusolverDnXsytrf = NULL
+cdef void* __cusolverDnXhetrf_bufferSize = NULL
+cdef void* __cusolverDnXhetrf = NULL
+cdef void* __cusolverDnXhetrs_bufferSize = NULL
+cdef void* __cusolverDnXhetrs = NULL
+cdef void* __cusolverDnXsygvStridedBatched_bufferSize = NULL
+cdef void* __cusolverDnXsygvStridedBatched = NULL
 
+cdef int _init_cusolverDn() except -1 nogil:
+    global _cyb___py_cusolverDn_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusolverDn_init: return 0
 
-
-cdef load_library(const int driver_ver):
-    return load_nvidia_dynamic_lib("cusolver")._handle_uint
-
-
-cdef int _check_or_init_cusolverDn() except -1 nogil:
-    global __py_cusolverDn_init
-    if __py_cusolverDn_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusolverDn_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load library
+        driver_ver = _cyb_get_cuda_version()
         handle = load_library(driver_ver)
-
-        # Load function
         global __cusolverDnCreate
-        __cusolverDnCreate = GetProcAddress(handle, 'cusolverDnCreate')
+        __cusolverDnCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCreate')
 
         global __cusolverDnDestroy
-        __cusolverDnDestroy = GetProcAddress(handle, 'cusolverDnDestroy')
+        __cusolverDnDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDestroy')
 
         global __cusolverDnSetStream
-        __cusolverDnSetStream = GetProcAddress(handle, 'cusolverDnSetStream')
+        __cusolverDnSetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetStream')
 
         global __cusolverDnGetStream
-        __cusolverDnGetStream = GetProcAddress(handle, 'cusolverDnGetStream')
+        __cusolverDnGetStream = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetStream')
 
         global __cusolverDnIRSParamsCreate
-        __cusolverDnIRSParamsCreate = GetProcAddress(handle, 'cusolverDnIRSParamsCreate')
+        __cusolverDnIRSParamsCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsCreate')
 
         global __cusolverDnIRSParamsDestroy
-        __cusolverDnIRSParamsDestroy = GetProcAddress(handle, 'cusolverDnIRSParamsDestroy')
+        __cusolverDnIRSParamsDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsDestroy')
 
         global __cusolverDnIRSParamsSetRefinementSolver
-        __cusolverDnIRSParamsSetRefinementSolver = GetProcAddress(handle, 'cusolverDnIRSParamsSetRefinementSolver')
+        __cusolverDnIRSParamsSetRefinementSolver = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetRefinementSolver')
 
         global __cusolverDnIRSParamsSetSolverMainPrecision
-        __cusolverDnIRSParamsSetSolverMainPrecision = GetProcAddress(handle, 'cusolverDnIRSParamsSetSolverMainPrecision')
+        __cusolverDnIRSParamsSetSolverMainPrecision = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetSolverMainPrecision')
 
         global __cusolverDnIRSParamsSetSolverLowestPrecision
-        __cusolverDnIRSParamsSetSolverLowestPrecision = GetProcAddress(handle, 'cusolverDnIRSParamsSetSolverLowestPrecision')
+        __cusolverDnIRSParamsSetSolverLowestPrecision = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetSolverLowestPrecision')
 
         global __cusolverDnIRSParamsSetSolverPrecisions
-        __cusolverDnIRSParamsSetSolverPrecisions = GetProcAddress(handle, 'cusolverDnIRSParamsSetSolverPrecisions')
+        __cusolverDnIRSParamsSetSolverPrecisions = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetSolverPrecisions')
 
         global __cusolverDnIRSParamsSetTol
-        __cusolverDnIRSParamsSetTol = GetProcAddress(handle, 'cusolverDnIRSParamsSetTol')
+        __cusolverDnIRSParamsSetTol = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetTol')
 
         global __cusolverDnIRSParamsSetTolInner
-        __cusolverDnIRSParamsSetTolInner = GetProcAddress(handle, 'cusolverDnIRSParamsSetTolInner')
+        __cusolverDnIRSParamsSetTolInner = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetTolInner')
 
         global __cusolverDnIRSParamsSetMaxIters
-        __cusolverDnIRSParamsSetMaxIters = GetProcAddress(handle, 'cusolverDnIRSParamsSetMaxIters')
+        __cusolverDnIRSParamsSetMaxIters = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetMaxIters')
 
         global __cusolverDnIRSParamsSetMaxItersInner
-        __cusolverDnIRSParamsSetMaxItersInner = GetProcAddress(handle, 'cusolverDnIRSParamsSetMaxItersInner')
+        __cusolverDnIRSParamsSetMaxItersInner = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsSetMaxItersInner')
 
         global __cusolverDnIRSParamsGetMaxIters
-        __cusolverDnIRSParamsGetMaxIters = GetProcAddress(handle, 'cusolverDnIRSParamsGetMaxIters')
+        __cusolverDnIRSParamsGetMaxIters = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsGetMaxIters')
 
         global __cusolverDnIRSParamsEnableFallback
-        __cusolverDnIRSParamsEnableFallback = GetProcAddress(handle, 'cusolverDnIRSParamsEnableFallback')
+        __cusolverDnIRSParamsEnableFallback = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsEnableFallback')
 
         global __cusolverDnIRSParamsDisableFallback
-        __cusolverDnIRSParamsDisableFallback = GetProcAddress(handle, 'cusolverDnIRSParamsDisableFallback')
+        __cusolverDnIRSParamsDisableFallback = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSParamsDisableFallback')
 
         global __cusolverDnIRSInfosDestroy
-        __cusolverDnIRSInfosDestroy = GetProcAddress(handle, 'cusolverDnIRSInfosDestroy')
+        __cusolverDnIRSInfosDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosDestroy')
 
         global __cusolverDnIRSInfosCreate
-        __cusolverDnIRSInfosCreate = GetProcAddress(handle, 'cusolverDnIRSInfosCreate')
+        __cusolverDnIRSInfosCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosCreate')
 
         global __cusolverDnIRSInfosGetNiters
-        __cusolverDnIRSInfosGetNiters = GetProcAddress(handle, 'cusolverDnIRSInfosGetNiters')
+        __cusolverDnIRSInfosGetNiters = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosGetNiters')
 
         global __cusolverDnIRSInfosGetOuterNiters
-        __cusolverDnIRSInfosGetOuterNiters = GetProcAddress(handle, 'cusolverDnIRSInfosGetOuterNiters')
+        __cusolverDnIRSInfosGetOuterNiters = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosGetOuterNiters')
 
         global __cusolverDnIRSInfosRequestResidual
-        __cusolverDnIRSInfosRequestResidual = GetProcAddress(handle, 'cusolverDnIRSInfosRequestResidual')
+        __cusolverDnIRSInfosRequestResidual = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosRequestResidual')
 
         global __cusolverDnIRSInfosGetResidualHistory
-        __cusolverDnIRSInfosGetResidualHistory = GetProcAddress(handle, 'cusolverDnIRSInfosGetResidualHistory')
+        __cusolverDnIRSInfosGetResidualHistory = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosGetResidualHistory')
 
         global __cusolverDnIRSInfosGetMaxIters
-        __cusolverDnIRSInfosGetMaxIters = GetProcAddress(handle, 'cusolverDnIRSInfosGetMaxIters')
+        __cusolverDnIRSInfosGetMaxIters = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSInfosGetMaxIters')
 
         global __cusolverDnZZgesv
-        __cusolverDnZZgesv = GetProcAddress(handle, 'cusolverDnZZgesv')
+        __cusolverDnZZgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZZgesv')
 
         global __cusolverDnZCgesv
-        __cusolverDnZCgesv = GetProcAddress(handle, 'cusolverDnZCgesv')
+        __cusolverDnZCgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZCgesv')
 
         global __cusolverDnZKgesv
-        __cusolverDnZKgesv = GetProcAddress(handle, 'cusolverDnZKgesv')
+        __cusolverDnZKgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZKgesv')
 
         global __cusolverDnZEgesv
-        __cusolverDnZEgesv = GetProcAddress(handle, 'cusolverDnZEgesv')
+        __cusolverDnZEgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZEgesv')
 
         global __cusolverDnZYgesv
-        __cusolverDnZYgesv = GetProcAddress(handle, 'cusolverDnZYgesv')
+        __cusolverDnZYgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZYgesv')
 
         global __cusolverDnCCgesv
-        __cusolverDnCCgesv = GetProcAddress(handle, 'cusolverDnCCgesv')
+        __cusolverDnCCgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCCgesv')
 
         global __cusolverDnCEgesv
-        __cusolverDnCEgesv = GetProcAddress(handle, 'cusolverDnCEgesv')
+        __cusolverDnCEgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCEgesv')
 
         global __cusolverDnCKgesv
-        __cusolverDnCKgesv = GetProcAddress(handle, 'cusolverDnCKgesv')
+        __cusolverDnCKgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCKgesv')
 
         global __cusolverDnCYgesv
-        __cusolverDnCYgesv = GetProcAddress(handle, 'cusolverDnCYgesv')
+        __cusolverDnCYgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCYgesv')
 
         global __cusolverDnDDgesv
-        __cusolverDnDDgesv = GetProcAddress(handle, 'cusolverDnDDgesv')
+        __cusolverDnDDgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDDgesv')
 
         global __cusolverDnDSgesv
-        __cusolverDnDSgesv = GetProcAddress(handle, 'cusolverDnDSgesv')
+        __cusolverDnDSgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDSgesv')
 
         global __cusolverDnDHgesv
-        __cusolverDnDHgesv = GetProcAddress(handle, 'cusolverDnDHgesv')
+        __cusolverDnDHgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDHgesv')
 
         global __cusolverDnDBgesv
-        __cusolverDnDBgesv = GetProcAddress(handle, 'cusolverDnDBgesv')
+        __cusolverDnDBgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDBgesv')
 
         global __cusolverDnDXgesv
-        __cusolverDnDXgesv = GetProcAddress(handle, 'cusolverDnDXgesv')
+        __cusolverDnDXgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDXgesv')
 
         global __cusolverDnSSgesv
-        __cusolverDnSSgesv = GetProcAddress(handle, 'cusolverDnSSgesv')
+        __cusolverDnSSgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSSgesv')
 
         global __cusolverDnSHgesv
-        __cusolverDnSHgesv = GetProcAddress(handle, 'cusolverDnSHgesv')
+        __cusolverDnSHgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSHgesv')
 
         global __cusolverDnSBgesv
-        __cusolverDnSBgesv = GetProcAddress(handle, 'cusolverDnSBgesv')
+        __cusolverDnSBgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSBgesv')
 
         global __cusolverDnSXgesv
-        __cusolverDnSXgesv = GetProcAddress(handle, 'cusolverDnSXgesv')
+        __cusolverDnSXgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSXgesv')
 
         global __cusolverDnZZgesv_bufferSize
-        __cusolverDnZZgesv_bufferSize = GetProcAddress(handle, 'cusolverDnZZgesv_bufferSize')
+        __cusolverDnZZgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZZgesv_bufferSize')
 
         global __cusolverDnZCgesv_bufferSize
-        __cusolverDnZCgesv_bufferSize = GetProcAddress(handle, 'cusolverDnZCgesv_bufferSize')
+        __cusolverDnZCgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZCgesv_bufferSize')
 
         global __cusolverDnZKgesv_bufferSize
-        __cusolverDnZKgesv_bufferSize = GetProcAddress(handle, 'cusolverDnZKgesv_bufferSize')
+        __cusolverDnZKgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZKgesv_bufferSize')
 
         global __cusolverDnZEgesv_bufferSize
-        __cusolverDnZEgesv_bufferSize = GetProcAddress(handle, 'cusolverDnZEgesv_bufferSize')
+        __cusolverDnZEgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZEgesv_bufferSize')
 
         global __cusolverDnZYgesv_bufferSize
-        __cusolverDnZYgesv_bufferSize = GetProcAddress(handle, 'cusolverDnZYgesv_bufferSize')
+        __cusolverDnZYgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZYgesv_bufferSize')
 
         global __cusolverDnCCgesv_bufferSize
-        __cusolverDnCCgesv_bufferSize = GetProcAddress(handle, 'cusolverDnCCgesv_bufferSize')
+        __cusolverDnCCgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCCgesv_bufferSize')
 
         global __cusolverDnCKgesv_bufferSize
-        __cusolverDnCKgesv_bufferSize = GetProcAddress(handle, 'cusolverDnCKgesv_bufferSize')
+        __cusolverDnCKgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCKgesv_bufferSize')
 
         global __cusolverDnCEgesv_bufferSize
-        __cusolverDnCEgesv_bufferSize = GetProcAddress(handle, 'cusolverDnCEgesv_bufferSize')
+        __cusolverDnCEgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCEgesv_bufferSize')
 
         global __cusolverDnCYgesv_bufferSize
-        __cusolverDnCYgesv_bufferSize = GetProcAddress(handle, 'cusolverDnCYgesv_bufferSize')
+        __cusolverDnCYgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCYgesv_bufferSize')
 
         global __cusolverDnDDgesv_bufferSize
-        __cusolverDnDDgesv_bufferSize = GetProcAddress(handle, 'cusolverDnDDgesv_bufferSize')
+        __cusolverDnDDgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDDgesv_bufferSize')
 
         global __cusolverDnDSgesv_bufferSize
-        __cusolverDnDSgesv_bufferSize = GetProcAddress(handle, 'cusolverDnDSgesv_bufferSize')
+        __cusolverDnDSgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDSgesv_bufferSize')
 
         global __cusolverDnDHgesv_bufferSize
-        __cusolverDnDHgesv_bufferSize = GetProcAddress(handle, 'cusolverDnDHgesv_bufferSize')
+        __cusolverDnDHgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDHgesv_bufferSize')
 
         global __cusolverDnDBgesv_bufferSize
-        __cusolverDnDBgesv_bufferSize = GetProcAddress(handle, 'cusolverDnDBgesv_bufferSize')
+        __cusolverDnDBgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDBgesv_bufferSize')
 
         global __cusolverDnDXgesv_bufferSize
-        __cusolverDnDXgesv_bufferSize = GetProcAddress(handle, 'cusolverDnDXgesv_bufferSize')
+        __cusolverDnDXgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDXgesv_bufferSize')
 
         global __cusolverDnSSgesv_bufferSize
-        __cusolverDnSSgesv_bufferSize = GetProcAddress(handle, 'cusolverDnSSgesv_bufferSize')
+        __cusolverDnSSgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSSgesv_bufferSize')
 
         global __cusolverDnSHgesv_bufferSize
-        __cusolverDnSHgesv_bufferSize = GetProcAddress(handle, 'cusolverDnSHgesv_bufferSize')
+        __cusolverDnSHgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSHgesv_bufferSize')
 
         global __cusolverDnSBgesv_bufferSize
-        __cusolverDnSBgesv_bufferSize = GetProcAddress(handle, 'cusolverDnSBgesv_bufferSize')
+        __cusolverDnSBgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSBgesv_bufferSize')
 
         global __cusolverDnSXgesv_bufferSize
-        __cusolverDnSXgesv_bufferSize = GetProcAddress(handle, 'cusolverDnSXgesv_bufferSize')
+        __cusolverDnSXgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSXgesv_bufferSize')
 
         global __cusolverDnZZgels
-        __cusolverDnZZgels = GetProcAddress(handle, 'cusolverDnZZgels')
+        __cusolverDnZZgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZZgels')
 
         global __cusolverDnZCgels
-        __cusolverDnZCgels = GetProcAddress(handle, 'cusolverDnZCgels')
+        __cusolverDnZCgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZCgels')
 
         global __cusolverDnZKgels
-        __cusolverDnZKgels = GetProcAddress(handle, 'cusolverDnZKgels')
+        __cusolverDnZKgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZKgels')
 
         global __cusolverDnZEgels
-        __cusolverDnZEgels = GetProcAddress(handle, 'cusolverDnZEgels')
+        __cusolverDnZEgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZEgels')
 
         global __cusolverDnZYgels
-        __cusolverDnZYgels = GetProcAddress(handle, 'cusolverDnZYgels')
+        __cusolverDnZYgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZYgels')
 
         global __cusolverDnCCgels
-        __cusolverDnCCgels = GetProcAddress(handle, 'cusolverDnCCgels')
+        __cusolverDnCCgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCCgels')
 
         global __cusolverDnCKgels
-        __cusolverDnCKgels = GetProcAddress(handle, 'cusolverDnCKgels')
+        __cusolverDnCKgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCKgels')
 
         global __cusolverDnCEgels
-        __cusolverDnCEgels = GetProcAddress(handle, 'cusolverDnCEgels')
+        __cusolverDnCEgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCEgels')
 
         global __cusolverDnCYgels
-        __cusolverDnCYgels = GetProcAddress(handle, 'cusolverDnCYgels')
+        __cusolverDnCYgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCYgels')
 
         global __cusolverDnDDgels
-        __cusolverDnDDgels = GetProcAddress(handle, 'cusolverDnDDgels')
+        __cusolverDnDDgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDDgels')
 
         global __cusolverDnDSgels
-        __cusolverDnDSgels = GetProcAddress(handle, 'cusolverDnDSgels')
+        __cusolverDnDSgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDSgels')
 
         global __cusolverDnDHgels
-        __cusolverDnDHgels = GetProcAddress(handle, 'cusolverDnDHgels')
+        __cusolverDnDHgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDHgels')
 
         global __cusolverDnDBgels
-        __cusolverDnDBgels = GetProcAddress(handle, 'cusolverDnDBgels')
+        __cusolverDnDBgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDBgels')
 
         global __cusolverDnDXgels
-        __cusolverDnDXgels = GetProcAddress(handle, 'cusolverDnDXgels')
+        __cusolverDnDXgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDXgels')
 
         global __cusolverDnSSgels
-        __cusolverDnSSgels = GetProcAddress(handle, 'cusolverDnSSgels')
+        __cusolverDnSSgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSSgels')
 
         global __cusolverDnSHgels
-        __cusolverDnSHgels = GetProcAddress(handle, 'cusolverDnSHgels')
+        __cusolverDnSHgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSHgels')
 
         global __cusolverDnSBgels
-        __cusolverDnSBgels = GetProcAddress(handle, 'cusolverDnSBgels')
+        __cusolverDnSBgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSBgels')
 
         global __cusolverDnSXgels
-        __cusolverDnSXgels = GetProcAddress(handle, 'cusolverDnSXgels')
+        __cusolverDnSXgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSXgels')
 
         global __cusolverDnZZgels_bufferSize
-        __cusolverDnZZgels_bufferSize = GetProcAddress(handle, 'cusolverDnZZgels_bufferSize')
+        __cusolverDnZZgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZZgels_bufferSize')
 
         global __cusolverDnZCgels_bufferSize
-        __cusolverDnZCgels_bufferSize = GetProcAddress(handle, 'cusolverDnZCgels_bufferSize')
+        __cusolverDnZCgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZCgels_bufferSize')
 
         global __cusolverDnZKgels_bufferSize
-        __cusolverDnZKgels_bufferSize = GetProcAddress(handle, 'cusolverDnZKgels_bufferSize')
+        __cusolverDnZKgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZKgels_bufferSize')
 
         global __cusolverDnZEgels_bufferSize
-        __cusolverDnZEgels_bufferSize = GetProcAddress(handle, 'cusolverDnZEgels_bufferSize')
+        __cusolverDnZEgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZEgels_bufferSize')
 
         global __cusolverDnZYgels_bufferSize
-        __cusolverDnZYgels_bufferSize = GetProcAddress(handle, 'cusolverDnZYgels_bufferSize')
+        __cusolverDnZYgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZYgels_bufferSize')
 
         global __cusolverDnCCgels_bufferSize
-        __cusolverDnCCgels_bufferSize = GetProcAddress(handle, 'cusolverDnCCgels_bufferSize')
+        __cusolverDnCCgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCCgels_bufferSize')
 
         global __cusolverDnCKgels_bufferSize
-        __cusolverDnCKgels_bufferSize = GetProcAddress(handle, 'cusolverDnCKgels_bufferSize')
+        __cusolverDnCKgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCKgels_bufferSize')
 
         global __cusolverDnCEgels_bufferSize
-        __cusolverDnCEgels_bufferSize = GetProcAddress(handle, 'cusolverDnCEgels_bufferSize')
+        __cusolverDnCEgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCEgels_bufferSize')
 
         global __cusolverDnCYgels_bufferSize
-        __cusolverDnCYgels_bufferSize = GetProcAddress(handle, 'cusolverDnCYgels_bufferSize')
+        __cusolverDnCYgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCYgels_bufferSize')
 
         global __cusolverDnDDgels_bufferSize
-        __cusolverDnDDgels_bufferSize = GetProcAddress(handle, 'cusolverDnDDgels_bufferSize')
+        __cusolverDnDDgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDDgels_bufferSize')
 
         global __cusolverDnDSgels_bufferSize
-        __cusolverDnDSgels_bufferSize = GetProcAddress(handle, 'cusolverDnDSgels_bufferSize')
+        __cusolverDnDSgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDSgels_bufferSize')
 
         global __cusolverDnDHgels_bufferSize
-        __cusolverDnDHgels_bufferSize = GetProcAddress(handle, 'cusolverDnDHgels_bufferSize')
+        __cusolverDnDHgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDHgels_bufferSize')
 
         global __cusolverDnDBgels_bufferSize
-        __cusolverDnDBgels_bufferSize = GetProcAddress(handle, 'cusolverDnDBgels_bufferSize')
+        __cusolverDnDBgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDBgels_bufferSize')
 
         global __cusolverDnDXgels_bufferSize
-        __cusolverDnDXgels_bufferSize = GetProcAddress(handle, 'cusolverDnDXgels_bufferSize')
+        __cusolverDnDXgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDXgels_bufferSize')
 
         global __cusolverDnSSgels_bufferSize
-        __cusolverDnSSgels_bufferSize = GetProcAddress(handle, 'cusolverDnSSgels_bufferSize')
+        __cusolverDnSSgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSSgels_bufferSize')
 
         global __cusolverDnSHgels_bufferSize
-        __cusolverDnSHgels_bufferSize = GetProcAddress(handle, 'cusolverDnSHgels_bufferSize')
+        __cusolverDnSHgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSHgels_bufferSize')
 
         global __cusolverDnSBgels_bufferSize
-        __cusolverDnSBgels_bufferSize = GetProcAddress(handle, 'cusolverDnSBgels_bufferSize')
+        __cusolverDnSBgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSBgels_bufferSize')
 
         global __cusolverDnSXgels_bufferSize
-        __cusolverDnSXgels_bufferSize = GetProcAddress(handle, 'cusolverDnSXgels_bufferSize')
+        __cusolverDnSXgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSXgels_bufferSize')
 
         global __cusolverDnIRSXgesv
-        __cusolverDnIRSXgesv = GetProcAddress(handle, 'cusolverDnIRSXgesv')
+        __cusolverDnIRSXgesv = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSXgesv')
 
         global __cusolverDnIRSXgesv_bufferSize
-        __cusolverDnIRSXgesv_bufferSize = GetProcAddress(handle, 'cusolverDnIRSXgesv_bufferSize')
+        __cusolverDnIRSXgesv_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSXgesv_bufferSize')
 
         global __cusolverDnIRSXgels
-        __cusolverDnIRSXgels = GetProcAddress(handle, 'cusolverDnIRSXgels')
+        __cusolverDnIRSXgels = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSXgels')
 
         global __cusolverDnIRSXgels_bufferSize
-        __cusolverDnIRSXgels_bufferSize = GetProcAddress(handle, 'cusolverDnIRSXgels_bufferSize')
+        __cusolverDnIRSXgels_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnIRSXgels_bufferSize')
 
         global __cusolverDnSpotrf_bufferSize
-        __cusolverDnSpotrf_bufferSize = GetProcAddress(handle, 'cusolverDnSpotrf_bufferSize')
+        __cusolverDnSpotrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotrf_bufferSize')
 
         global __cusolverDnDpotrf_bufferSize
-        __cusolverDnDpotrf_bufferSize = GetProcAddress(handle, 'cusolverDnDpotrf_bufferSize')
+        __cusolverDnDpotrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotrf_bufferSize')
 
         global __cusolverDnCpotrf_bufferSize
-        __cusolverDnCpotrf_bufferSize = GetProcAddress(handle, 'cusolverDnCpotrf_bufferSize')
+        __cusolverDnCpotrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotrf_bufferSize')
 
         global __cusolverDnZpotrf_bufferSize
-        __cusolverDnZpotrf_bufferSize = GetProcAddress(handle, 'cusolverDnZpotrf_bufferSize')
+        __cusolverDnZpotrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotrf_bufferSize')
 
         global __cusolverDnSpotrf
-        __cusolverDnSpotrf = GetProcAddress(handle, 'cusolverDnSpotrf')
+        __cusolverDnSpotrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotrf')
 
         global __cusolverDnDpotrf
-        __cusolverDnDpotrf = GetProcAddress(handle, 'cusolverDnDpotrf')
+        __cusolverDnDpotrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotrf')
 
         global __cusolverDnCpotrf
-        __cusolverDnCpotrf = GetProcAddress(handle, 'cusolverDnCpotrf')
+        __cusolverDnCpotrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotrf')
 
         global __cusolverDnZpotrf
-        __cusolverDnZpotrf = GetProcAddress(handle, 'cusolverDnZpotrf')
+        __cusolverDnZpotrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotrf')
 
         global __cusolverDnSpotrs
-        __cusolverDnSpotrs = GetProcAddress(handle, 'cusolverDnSpotrs')
+        __cusolverDnSpotrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotrs')
 
         global __cusolverDnDpotrs
-        __cusolverDnDpotrs = GetProcAddress(handle, 'cusolverDnDpotrs')
+        __cusolverDnDpotrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotrs')
 
         global __cusolverDnCpotrs
-        __cusolverDnCpotrs = GetProcAddress(handle, 'cusolverDnCpotrs')
+        __cusolverDnCpotrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotrs')
 
         global __cusolverDnZpotrs
-        __cusolverDnZpotrs = GetProcAddress(handle, 'cusolverDnZpotrs')
+        __cusolverDnZpotrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotrs')
 
         global __cusolverDnSpotrfBatched
-        __cusolverDnSpotrfBatched = GetProcAddress(handle, 'cusolverDnSpotrfBatched')
+        __cusolverDnSpotrfBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotrfBatched')
 
         global __cusolverDnDpotrfBatched
-        __cusolverDnDpotrfBatched = GetProcAddress(handle, 'cusolverDnDpotrfBatched')
+        __cusolverDnDpotrfBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotrfBatched')
 
         global __cusolverDnCpotrfBatched
-        __cusolverDnCpotrfBatched = GetProcAddress(handle, 'cusolverDnCpotrfBatched')
+        __cusolverDnCpotrfBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotrfBatched')
 
         global __cusolverDnZpotrfBatched
-        __cusolverDnZpotrfBatched = GetProcAddress(handle, 'cusolverDnZpotrfBatched')
+        __cusolverDnZpotrfBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotrfBatched')
 
         global __cusolverDnSpotrsBatched
-        __cusolverDnSpotrsBatched = GetProcAddress(handle, 'cusolverDnSpotrsBatched')
+        __cusolverDnSpotrsBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotrsBatched')
 
         global __cusolverDnDpotrsBatched
-        __cusolverDnDpotrsBatched = GetProcAddress(handle, 'cusolverDnDpotrsBatched')
+        __cusolverDnDpotrsBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotrsBatched')
 
         global __cusolverDnCpotrsBatched
-        __cusolverDnCpotrsBatched = GetProcAddress(handle, 'cusolverDnCpotrsBatched')
+        __cusolverDnCpotrsBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotrsBatched')
 
         global __cusolverDnZpotrsBatched
-        __cusolverDnZpotrsBatched = GetProcAddress(handle, 'cusolverDnZpotrsBatched')
+        __cusolverDnZpotrsBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotrsBatched')
 
         global __cusolverDnSpotri_bufferSize
-        __cusolverDnSpotri_bufferSize = GetProcAddress(handle, 'cusolverDnSpotri_bufferSize')
+        __cusolverDnSpotri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotri_bufferSize')
 
         global __cusolverDnDpotri_bufferSize
-        __cusolverDnDpotri_bufferSize = GetProcAddress(handle, 'cusolverDnDpotri_bufferSize')
+        __cusolverDnDpotri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotri_bufferSize')
 
         global __cusolverDnCpotri_bufferSize
-        __cusolverDnCpotri_bufferSize = GetProcAddress(handle, 'cusolverDnCpotri_bufferSize')
+        __cusolverDnCpotri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotri_bufferSize')
 
         global __cusolverDnZpotri_bufferSize
-        __cusolverDnZpotri_bufferSize = GetProcAddress(handle, 'cusolverDnZpotri_bufferSize')
+        __cusolverDnZpotri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotri_bufferSize')
 
         global __cusolverDnSpotri
-        __cusolverDnSpotri = GetProcAddress(handle, 'cusolverDnSpotri')
+        __cusolverDnSpotri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSpotri')
 
         global __cusolverDnDpotri
-        __cusolverDnDpotri = GetProcAddress(handle, 'cusolverDnDpotri')
+        __cusolverDnDpotri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDpotri')
 
         global __cusolverDnCpotri
-        __cusolverDnCpotri = GetProcAddress(handle, 'cusolverDnCpotri')
+        __cusolverDnCpotri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCpotri')
 
         global __cusolverDnZpotri
-        __cusolverDnZpotri = GetProcAddress(handle, 'cusolverDnZpotri')
+        __cusolverDnZpotri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZpotri')
 
         global __cusolverDnXtrtri_bufferSize
-        __cusolverDnXtrtri_bufferSize = GetProcAddress(handle, 'cusolverDnXtrtri_bufferSize')
+        __cusolverDnXtrtri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXtrtri_bufferSize')
 
         global __cusolverDnXtrtri
-        __cusolverDnXtrtri = GetProcAddress(handle, 'cusolverDnXtrtri')
+        __cusolverDnXtrtri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXtrtri')
 
         global __cusolverDnSlauum_bufferSize
-        __cusolverDnSlauum_bufferSize = GetProcAddress(handle, 'cusolverDnSlauum_bufferSize')
+        __cusolverDnSlauum_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSlauum_bufferSize')
 
         global __cusolverDnDlauum_bufferSize
-        __cusolverDnDlauum_bufferSize = GetProcAddress(handle, 'cusolverDnDlauum_bufferSize')
+        __cusolverDnDlauum_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDlauum_bufferSize')
 
         global __cusolverDnClauum_bufferSize
-        __cusolverDnClauum_bufferSize = GetProcAddress(handle, 'cusolverDnClauum_bufferSize')
+        __cusolverDnClauum_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnClauum_bufferSize')
 
         global __cusolverDnZlauum_bufferSize
-        __cusolverDnZlauum_bufferSize = GetProcAddress(handle, 'cusolverDnZlauum_bufferSize')
+        __cusolverDnZlauum_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZlauum_bufferSize')
 
         global __cusolverDnSlauum
-        __cusolverDnSlauum = GetProcAddress(handle, 'cusolverDnSlauum')
+        __cusolverDnSlauum = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSlauum')
 
         global __cusolverDnDlauum
-        __cusolverDnDlauum = GetProcAddress(handle, 'cusolverDnDlauum')
+        __cusolverDnDlauum = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDlauum')
 
         global __cusolverDnClauum
-        __cusolverDnClauum = GetProcAddress(handle, 'cusolverDnClauum')
+        __cusolverDnClauum = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnClauum')
 
         global __cusolverDnZlauum
-        __cusolverDnZlauum = GetProcAddress(handle, 'cusolverDnZlauum')
+        __cusolverDnZlauum = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZlauum')
 
         global __cusolverDnSgetrf_bufferSize
-        __cusolverDnSgetrf_bufferSize = GetProcAddress(handle, 'cusolverDnSgetrf_bufferSize')
+        __cusolverDnSgetrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgetrf_bufferSize')
 
         global __cusolverDnDgetrf_bufferSize
-        __cusolverDnDgetrf_bufferSize = GetProcAddress(handle, 'cusolverDnDgetrf_bufferSize')
+        __cusolverDnDgetrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgetrf_bufferSize')
 
         global __cusolverDnCgetrf_bufferSize
-        __cusolverDnCgetrf_bufferSize = GetProcAddress(handle, 'cusolverDnCgetrf_bufferSize')
+        __cusolverDnCgetrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgetrf_bufferSize')
 
         global __cusolverDnZgetrf_bufferSize
-        __cusolverDnZgetrf_bufferSize = GetProcAddress(handle, 'cusolverDnZgetrf_bufferSize')
+        __cusolverDnZgetrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgetrf_bufferSize')
 
         global __cusolverDnSgetrf
-        __cusolverDnSgetrf = GetProcAddress(handle, 'cusolverDnSgetrf')
+        __cusolverDnSgetrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgetrf')
 
         global __cusolverDnDgetrf
-        __cusolverDnDgetrf = GetProcAddress(handle, 'cusolverDnDgetrf')
+        __cusolverDnDgetrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgetrf')
 
         global __cusolverDnCgetrf
-        __cusolverDnCgetrf = GetProcAddress(handle, 'cusolverDnCgetrf')
+        __cusolverDnCgetrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgetrf')
 
         global __cusolverDnZgetrf
-        __cusolverDnZgetrf = GetProcAddress(handle, 'cusolverDnZgetrf')
+        __cusolverDnZgetrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgetrf')
 
         global __cusolverDnSlaswp
-        __cusolverDnSlaswp = GetProcAddress(handle, 'cusolverDnSlaswp')
+        __cusolverDnSlaswp = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSlaswp')
 
         global __cusolverDnDlaswp
-        __cusolverDnDlaswp = GetProcAddress(handle, 'cusolverDnDlaswp')
+        __cusolverDnDlaswp = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDlaswp')
 
         global __cusolverDnClaswp
-        __cusolverDnClaswp = GetProcAddress(handle, 'cusolverDnClaswp')
+        __cusolverDnClaswp = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnClaswp')
 
         global __cusolverDnZlaswp
-        __cusolverDnZlaswp = GetProcAddress(handle, 'cusolverDnZlaswp')
+        __cusolverDnZlaswp = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZlaswp')
 
         global __cusolverDnSgetrs
-        __cusolverDnSgetrs = GetProcAddress(handle, 'cusolverDnSgetrs')
+        __cusolverDnSgetrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgetrs')
 
         global __cusolverDnDgetrs
-        __cusolverDnDgetrs = GetProcAddress(handle, 'cusolverDnDgetrs')
+        __cusolverDnDgetrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgetrs')
 
         global __cusolverDnCgetrs
-        __cusolverDnCgetrs = GetProcAddress(handle, 'cusolverDnCgetrs')
+        __cusolverDnCgetrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgetrs')
 
         global __cusolverDnZgetrs
-        __cusolverDnZgetrs = GetProcAddress(handle, 'cusolverDnZgetrs')
+        __cusolverDnZgetrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgetrs')
 
         global __cusolverDnSgeqrf_bufferSize
-        __cusolverDnSgeqrf_bufferSize = GetProcAddress(handle, 'cusolverDnSgeqrf_bufferSize')
+        __cusolverDnSgeqrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgeqrf_bufferSize')
 
         global __cusolverDnDgeqrf_bufferSize
-        __cusolverDnDgeqrf_bufferSize = GetProcAddress(handle, 'cusolverDnDgeqrf_bufferSize')
+        __cusolverDnDgeqrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgeqrf_bufferSize')
 
         global __cusolverDnCgeqrf_bufferSize
-        __cusolverDnCgeqrf_bufferSize = GetProcAddress(handle, 'cusolverDnCgeqrf_bufferSize')
+        __cusolverDnCgeqrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgeqrf_bufferSize')
 
         global __cusolverDnZgeqrf_bufferSize
-        __cusolverDnZgeqrf_bufferSize = GetProcAddress(handle, 'cusolverDnZgeqrf_bufferSize')
+        __cusolverDnZgeqrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgeqrf_bufferSize')
 
         global __cusolverDnSgeqrf
-        __cusolverDnSgeqrf = GetProcAddress(handle, 'cusolverDnSgeqrf')
+        __cusolverDnSgeqrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgeqrf')
 
         global __cusolverDnDgeqrf
-        __cusolverDnDgeqrf = GetProcAddress(handle, 'cusolverDnDgeqrf')
+        __cusolverDnDgeqrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgeqrf')
 
         global __cusolverDnCgeqrf
-        __cusolverDnCgeqrf = GetProcAddress(handle, 'cusolverDnCgeqrf')
+        __cusolverDnCgeqrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgeqrf')
 
         global __cusolverDnZgeqrf
-        __cusolverDnZgeqrf = GetProcAddress(handle, 'cusolverDnZgeqrf')
+        __cusolverDnZgeqrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgeqrf')
 
         global __cusolverDnSorgqr_bufferSize
-        __cusolverDnSorgqr_bufferSize = GetProcAddress(handle, 'cusolverDnSorgqr_bufferSize')
+        __cusolverDnSorgqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSorgqr_bufferSize')
 
         global __cusolverDnDorgqr_bufferSize
-        __cusolverDnDorgqr_bufferSize = GetProcAddress(handle, 'cusolverDnDorgqr_bufferSize')
+        __cusolverDnDorgqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDorgqr_bufferSize')
 
         global __cusolverDnCungqr_bufferSize
-        __cusolverDnCungqr_bufferSize = GetProcAddress(handle, 'cusolverDnCungqr_bufferSize')
+        __cusolverDnCungqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCungqr_bufferSize')
 
         global __cusolverDnZungqr_bufferSize
-        __cusolverDnZungqr_bufferSize = GetProcAddress(handle, 'cusolverDnZungqr_bufferSize')
+        __cusolverDnZungqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZungqr_bufferSize')
 
         global __cusolverDnSorgqr
-        __cusolverDnSorgqr = GetProcAddress(handle, 'cusolverDnSorgqr')
+        __cusolverDnSorgqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSorgqr')
 
         global __cusolverDnDorgqr
-        __cusolverDnDorgqr = GetProcAddress(handle, 'cusolverDnDorgqr')
+        __cusolverDnDorgqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDorgqr')
 
         global __cusolverDnCungqr
-        __cusolverDnCungqr = GetProcAddress(handle, 'cusolverDnCungqr')
+        __cusolverDnCungqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCungqr')
 
         global __cusolverDnZungqr
-        __cusolverDnZungqr = GetProcAddress(handle, 'cusolverDnZungqr')
+        __cusolverDnZungqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZungqr')
 
         global __cusolverDnSormqr_bufferSize
-        __cusolverDnSormqr_bufferSize = GetProcAddress(handle, 'cusolverDnSormqr_bufferSize')
+        __cusolverDnSormqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSormqr_bufferSize')
 
         global __cusolverDnDormqr_bufferSize
-        __cusolverDnDormqr_bufferSize = GetProcAddress(handle, 'cusolverDnDormqr_bufferSize')
+        __cusolverDnDormqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDormqr_bufferSize')
 
         global __cusolverDnCunmqr_bufferSize
-        __cusolverDnCunmqr_bufferSize = GetProcAddress(handle, 'cusolverDnCunmqr_bufferSize')
+        __cusolverDnCunmqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCunmqr_bufferSize')
 
         global __cusolverDnZunmqr_bufferSize
-        __cusolverDnZunmqr_bufferSize = GetProcAddress(handle, 'cusolverDnZunmqr_bufferSize')
+        __cusolverDnZunmqr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZunmqr_bufferSize')
 
         global __cusolverDnSormqr
-        __cusolverDnSormqr = GetProcAddress(handle, 'cusolverDnSormqr')
+        __cusolverDnSormqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSormqr')
 
         global __cusolverDnDormqr
-        __cusolverDnDormqr = GetProcAddress(handle, 'cusolverDnDormqr')
+        __cusolverDnDormqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDormqr')
 
         global __cusolverDnCunmqr
-        __cusolverDnCunmqr = GetProcAddress(handle, 'cusolverDnCunmqr')
+        __cusolverDnCunmqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCunmqr')
 
         global __cusolverDnZunmqr
-        __cusolverDnZunmqr = GetProcAddress(handle, 'cusolverDnZunmqr')
+        __cusolverDnZunmqr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZunmqr')
 
         global __cusolverDnSsytrf_bufferSize
-        __cusolverDnSsytrf_bufferSize = GetProcAddress(handle, 'cusolverDnSsytrf_bufferSize')
+        __cusolverDnSsytrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsytrf_bufferSize')
 
         global __cusolverDnDsytrf_bufferSize
-        __cusolverDnDsytrf_bufferSize = GetProcAddress(handle, 'cusolverDnDsytrf_bufferSize')
+        __cusolverDnDsytrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsytrf_bufferSize')
 
         global __cusolverDnCsytrf_bufferSize
-        __cusolverDnCsytrf_bufferSize = GetProcAddress(handle, 'cusolverDnCsytrf_bufferSize')
+        __cusolverDnCsytrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCsytrf_bufferSize')
 
         global __cusolverDnZsytrf_bufferSize
-        __cusolverDnZsytrf_bufferSize = GetProcAddress(handle, 'cusolverDnZsytrf_bufferSize')
+        __cusolverDnZsytrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZsytrf_bufferSize')
 
         global __cusolverDnSsytrf
-        __cusolverDnSsytrf = GetProcAddress(handle, 'cusolverDnSsytrf')
+        __cusolverDnSsytrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsytrf')
 
         global __cusolverDnDsytrf
-        __cusolverDnDsytrf = GetProcAddress(handle, 'cusolverDnDsytrf')
+        __cusolverDnDsytrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsytrf')
 
         global __cusolverDnCsytrf
-        __cusolverDnCsytrf = GetProcAddress(handle, 'cusolverDnCsytrf')
+        __cusolverDnCsytrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCsytrf')
 
         global __cusolverDnZsytrf
-        __cusolverDnZsytrf = GetProcAddress(handle, 'cusolverDnZsytrf')
+        __cusolverDnZsytrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZsytrf')
 
         global __cusolverDnXsytrs_bufferSize
-        __cusolverDnXsytrs_bufferSize = GetProcAddress(handle, 'cusolverDnXsytrs_bufferSize')
+        __cusolverDnXsytrs_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsytrs_bufferSize')
 
         global __cusolverDnXsytrs
-        __cusolverDnXsytrs = GetProcAddress(handle, 'cusolverDnXsytrs')
+        __cusolverDnXsytrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsytrs')
 
         global __cusolverDnSsytri_bufferSize
-        __cusolverDnSsytri_bufferSize = GetProcAddress(handle, 'cusolverDnSsytri_bufferSize')
+        __cusolverDnSsytri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsytri_bufferSize')
 
         global __cusolverDnDsytri_bufferSize
-        __cusolverDnDsytri_bufferSize = GetProcAddress(handle, 'cusolverDnDsytri_bufferSize')
+        __cusolverDnDsytri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsytri_bufferSize')
 
         global __cusolverDnCsytri_bufferSize
-        __cusolverDnCsytri_bufferSize = GetProcAddress(handle, 'cusolverDnCsytri_bufferSize')
+        __cusolverDnCsytri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCsytri_bufferSize')
 
         global __cusolverDnZsytri_bufferSize
-        __cusolverDnZsytri_bufferSize = GetProcAddress(handle, 'cusolverDnZsytri_bufferSize')
+        __cusolverDnZsytri_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZsytri_bufferSize')
 
         global __cusolverDnSsytri
-        __cusolverDnSsytri = GetProcAddress(handle, 'cusolverDnSsytri')
+        __cusolverDnSsytri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsytri')
 
         global __cusolverDnDsytri
-        __cusolverDnDsytri = GetProcAddress(handle, 'cusolverDnDsytri')
+        __cusolverDnDsytri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsytri')
 
         global __cusolverDnCsytri
-        __cusolverDnCsytri = GetProcAddress(handle, 'cusolverDnCsytri')
+        __cusolverDnCsytri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCsytri')
 
         global __cusolverDnZsytri
-        __cusolverDnZsytri = GetProcAddress(handle, 'cusolverDnZsytri')
+        __cusolverDnZsytri = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZsytri')
 
         global __cusolverDnSgebrd_bufferSize
-        __cusolverDnSgebrd_bufferSize = GetProcAddress(handle, 'cusolverDnSgebrd_bufferSize')
+        __cusolverDnSgebrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgebrd_bufferSize')
 
         global __cusolverDnDgebrd_bufferSize
-        __cusolverDnDgebrd_bufferSize = GetProcAddress(handle, 'cusolverDnDgebrd_bufferSize')
+        __cusolverDnDgebrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgebrd_bufferSize')
 
         global __cusolverDnCgebrd_bufferSize
-        __cusolverDnCgebrd_bufferSize = GetProcAddress(handle, 'cusolverDnCgebrd_bufferSize')
+        __cusolverDnCgebrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgebrd_bufferSize')
 
         global __cusolverDnZgebrd_bufferSize
-        __cusolverDnZgebrd_bufferSize = GetProcAddress(handle, 'cusolverDnZgebrd_bufferSize')
+        __cusolverDnZgebrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgebrd_bufferSize')
 
         global __cusolverDnSgebrd
-        __cusolverDnSgebrd = GetProcAddress(handle, 'cusolverDnSgebrd')
+        __cusolverDnSgebrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgebrd')
 
         global __cusolverDnDgebrd
-        __cusolverDnDgebrd = GetProcAddress(handle, 'cusolverDnDgebrd')
+        __cusolverDnDgebrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgebrd')
 
         global __cusolverDnCgebrd
-        __cusolverDnCgebrd = GetProcAddress(handle, 'cusolverDnCgebrd')
+        __cusolverDnCgebrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgebrd')
 
         global __cusolverDnZgebrd
-        __cusolverDnZgebrd = GetProcAddress(handle, 'cusolverDnZgebrd')
+        __cusolverDnZgebrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgebrd')
 
         global __cusolverDnSorgbr_bufferSize
-        __cusolverDnSorgbr_bufferSize = GetProcAddress(handle, 'cusolverDnSorgbr_bufferSize')
+        __cusolverDnSorgbr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSorgbr_bufferSize')
 
         global __cusolverDnDorgbr_bufferSize
-        __cusolverDnDorgbr_bufferSize = GetProcAddress(handle, 'cusolverDnDorgbr_bufferSize')
+        __cusolverDnDorgbr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDorgbr_bufferSize')
 
         global __cusolverDnCungbr_bufferSize
-        __cusolverDnCungbr_bufferSize = GetProcAddress(handle, 'cusolverDnCungbr_bufferSize')
+        __cusolverDnCungbr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCungbr_bufferSize')
 
         global __cusolverDnZungbr_bufferSize
-        __cusolverDnZungbr_bufferSize = GetProcAddress(handle, 'cusolverDnZungbr_bufferSize')
+        __cusolverDnZungbr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZungbr_bufferSize')
 
         global __cusolverDnSorgbr
-        __cusolverDnSorgbr = GetProcAddress(handle, 'cusolverDnSorgbr')
+        __cusolverDnSorgbr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSorgbr')
 
         global __cusolverDnDorgbr
-        __cusolverDnDorgbr = GetProcAddress(handle, 'cusolverDnDorgbr')
+        __cusolverDnDorgbr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDorgbr')
 
         global __cusolverDnCungbr
-        __cusolverDnCungbr = GetProcAddress(handle, 'cusolverDnCungbr')
+        __cusolverDnCungbr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCungbr')
 
         global __cusolverDnZungbr
-        __cusolverDnZungbr = GetProcAddress(handle, 'cusolverDnZungbr')
+        __cusolverDnZungbr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZungbr')
 
         global __cusolverDnSsytrd_bufferSize
-        __cusolverDnSsytrd_bufferSize = GetProcAddress(handle, 'cusolverDnSsytrd_bufferSize')
+        __cusolverDnSsytrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsytrd_bufferSize')
 
         global __cusolverDnDsytrd_bufferSize
-        __cusolverDnDsytrd_bufferSize = GetProcAddress(handle, 'cusolverDnDsytrd_bufferSize')
+        __cusolverDnDsytrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsytrd_bufferSize')
 
         global __cusolverDnChetrd_bufferSize
-        __cusolverDnChetrd_bufferSize = GetProcAddress(handle, 'cusolverDnChetrd_bufferSize')
+        __cusolverDnChetrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChetrd_bufferSize')
 
         global __cusolverDnZhetrd_bufferSize
-        __cusolverDnZhetrd_bufferSize = GetProcAddress(handle, 'cusolverDnZhetrd_bufferSize')
+        __cusolverDnZhetrd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhetrd_bufferSize')
 
         global __cusolverDnSsytrd
-        __cusolverDnSsytrd = GetProcAddress(handle, 'cusolverDnSsytrd')
+        __cusolverDnSsytrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsytrd')
 
         global __cusolverDnDsytrd
-        __cusolverDnDsytrd = GetProcAddress(handle, 'cusolverDnDsytrd')
+        __cusolverDnDsytrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsytrd')
 
         global __cusolverDnChetrd
-        __cusolverDnChetrd = GetProcAddress(handle, 'cusolverDnChetrd')
+        __cusolverDnChetrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChetrd')
 
         global __cusolverDnZhetrd
-        __cusolverDnZhetrd = GetProcAddress(handle, 'cusolverDnZhetrd')
+        __cusolverDnZhetrd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhetrd')
 
         global __cusolverDnSorgtr_bufferSize
-        __cusolverDnSorgtr_bufferSize = GetProcAddress(handle, 'cusolverDnSorgtr_bufferSize')
+        __cusolverDnSorgtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSorgtr_bufferSize')
 
         global __cusolverDnDorgtr_bufferSize
-        __cusolverDnDorgtr_bufferSize = GetProcAddress(handle, 'cusolverDnDorgtr_bufferSize')
+        __cusolverDnDorgtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDorgtr_bufferSize')
 
         global __cusolverDnCungtr_bufferSize
-        __cusolverDnCungtr_bufferSize = GetProcAddress(handle, 'cusolverDnCungtr_bufferSize')
+        __cusolverDnCungtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCungtr_bufferSize')
 
         global __cusolverDnZungtr_bufferSize
-        __cusolverDnZungtr_bufferSize = GetProcAddress(handle, 'cusolverDnZungtr_bufferSize')
+        __cusolverDnZungtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZungtr_bufferSize')
 
         global __cusolverDnSorgtr
-        __cusolverDnSorgtr = GetProcAddress(handle, 'cusolverDnSorgtr')
+        __cusolverDnSorgtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSorgtr')
 
         global __cusolverDnDorgtr
-        __cusolverDnDorgtr = GetProcAddress(handle, 'cusolverDnDorgtr')
+        __cusolverDnDorgtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDorgtr')
 
         global __cusolverDnCungtr
-        __cusolverDnCungtr = GetProcAddress(handle, 'cusolverDnCungtr')
+        __cusolverDnCungtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCungtr')
 
         global __cusolverDnZungtr
-        __cusolverDnZungtr = GetProcAddress(handle, 'cusolverDnZungtr')
+        __cusolverDnZungtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZungtr')
 
         global __cusolverDnSormtr_bufferSize
-        __cusolverDnSormtr_bufferSize = GetProcAddress(handle, 'cusolverDnSormtr_bufferSize')
+        __cusolverDnSormtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSormtr_bufferSize')
 
         global __cusolverDnDormtr_bufferSize
-        __cusolverDnDormtr_bufferSize = GetProcAddress(handle, 'cusolverDnDormtr_bufferSize')
+        __cusolverDnDormtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDormtr_bufferSize')
 
         global __cusolverDnCunmtr_bufferSize
-        __cusolverDnCunmtr_bufferSize = GetProcAddress(handle, 'cusolverDnCunmtr_bufferSize')
+        __cusolverDnCunmtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCunmtr_bufferSize')
 
         global __cusolverDnZunmtr_bufferSize
-        __cusolverDnZunmtr_bufferSize = GetProcAddress(handle, 'cusolverDnZunmtr_bufferSize')
+        __cusolverDnZunmtr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZunmtr_bufferSize')
 
         global __cusolverDnSormtr
-        __cusolverDnSormtr = GetProcAddress(handle, 'cusolverDnSormtr')
+        __cusolverDnSormtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSormtr')
 
         global __cusolverDnDormtr
-        __cusolverDnDormtr = GetProcAddress(handle, 'cusolverDnDormtr')
+        __cusolverDnDormtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDormtr')
 
         global __cusolverDnCunmtr
-        __cusolverDnCunmtr = GetProcAddress(handle, 'cusolverDnCunmtr')
+        __cusolverDnCunmtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCunmtr')
 
         global __cusolverDnZunmtr
-        __cusolverDnZunmtr = GetProcAddress(handle, 'cusolverDnZunmtr')
+        __cusolverDnZunmtr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZunmtr')
 
         global __cusolverDnSgesvd_bufferSize
-        __cusolverDnSgesvd_bufferSize = GetProcAddress(handle, 'cusolverDnSgesvd_bufferSize')
+        __cusolverDnSgesvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvd_bufferSize')
 
         global __cusolverDnDgesvd_bufferSize
-        __cusolverDnDgesvd_bufferSize = GetProcAddress(handle, 'cusolverDnDgesvd_bufferSize')
+        __cusolverDnDgesvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvd_bufferSize')
 
         global __cusolverDnCgesvd_bufferSize
-        __cusolverDnCgesvd_bufferSize = GetProcAddress(handle, 'cusolverDnCgesvd_bufferSize')
+        __cusolverDnCgesvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvd_bufferSize')
 
         global __cusolverDnZgesvd_bufferSize
-        __cusolverDnZgesvd_bufferSize = GetProcAddress(handle, 'cusolverDnZgesvd_bufferSize')
+        __cusolverDnZgesvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvd_bufferSize')
 
         global __cusolverDnSgesvd
-        __cusolverDnSgesvd = GetProcAddress(handle, 'cusolverDnSgesvd')
+        __cusolverDnSgesvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvd')
 
         global __cusolverDnDgesvd
-        __cusolverDnDgesvd = GetProcAddress(handle, 'cusolverDnDgesvd')
+        __cusolverDnDgesvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvd')
 
         global __cusolverDnCgesvd
-        __cusolverDnCgesvd = GetProcAddress(handle, 'cusolverDnCgesvd')
+        __cusolverDnCgesvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvd')
 
         global __cusolverDnZgesvd
-        __cusolverDnZgesvd = GetProcAddress(handle, 'cusolverDnZgesvd')
+        __cusolverDnZgesvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvd')
 
         global __cusolverDnSsyevd_bufferSize
-        __cusolverDnSsyevd_bufferSize = GetProcAddress(handle, 'cusolverDnSsyevd_bufferSize')
+        __cusolverDnSsyevd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevd_bufferSize')
 
         global __cusolverDnDsyevd_bufferSize
-        __cusolverDnDsyevd_bufferSize = GetProcAddress(handle, 'cusolverDnDsyevd_bufferSize')
+        __cusolverDnDsyevd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevd_bufferSize')
 
         global __cusolverDnCheevd_bufferSize
-        __cusolverDnCheevd_bufferSize = GetProcAddress(handle, 'cusolverDnCheevd_bufferSize')
+        __cusolverDnCheevd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevd_bufferSize')
 
         global __cusolverDnZheevd_bufferSize
-        __cusolverDnZheevd_bufferSize = GetProcAddress(handle, 'cusolverDnZheevd_bufferSize')
+        __cusolverDnZheevd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevd_bufferSize')
 
         global __cusolverDnSsyevd
-        __cusolverDnSsyevd = GetProcAddress(handle, 'cusolverDnSsyevd')
+        __cusolverDnSsyevd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevd')
 
         global __cusolverDnDsyevd
-        __cusolverDnDsyevd = GetProcAddress(handle, 'cusolverDnDsyevd')
+        __cusolverDnDsyevd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevd')
 
         global __cusolverDnCheevd
-        __cusolverDnCheevd = GetProcAddress(handle, 'cusolverDnCheevd')
+        __cusolverDnCheevd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevd')
 
         global __cusolverDnZheevd
-        __cusolverDnZheevd = GetProcAddress(handle, 'cusolverDnZheevd')
+        __cusolverDnZheevd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevd')
 
         global __cusolverDnSsyevdx_bufferSize
-        __cusolverDnSsyevdx_bufferSize = GetProcAddress(handle, 'cusolverDnSsyevdx_bufferSize')
+        __cusolverDnSsyevdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevdx_bufferSize')
 
         global __cusolverDnDsyevdx_bufferSize
-        __cusolverDnDsyevdx_bufferSize = GetProcAddress(handle, 'cusolverDnDsyevdx_bufferSize')
+        __cusolverDnDsyevdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevdx_bufferSize')
 
         global __cusolverDnCheevdx_bufferSize
-        __cusolverDnCheevdx_bufferSize = GetProcAddress(handle, 'cusolverDnCheevdx_bufferSize')
+        __cusolverDnCheevdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevdx_bufferSize')
 
         global __cusolverDnZheevdx_bufferSize
-        __cusolverDnZheevdx_bufferSize = GetProcAddress(handle, 'cusolverDnZheevdx_bufferSize')
+        __cusolverDnZheevdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevdx_bufferSize')
 
         global __cusolverDnSsyevdx
-        __cusolverDnSsyevdx = GetProcAddress(handle, 'cusolverDnSsyevdx')
+        __cusolverDnSsyevdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevdx')
 
         global __cusolverDnDsyevdx
-        __cusolverDnDsyevdx = GetProcAddress(handle, 'cusolverDnDsyevdx')
+        __cusolverDnDsyevdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevdx')
 
         global __cusolverDnCheevdx
-        __cusolverDnCheevdx = GetProcAddress(handle, 'cusolverDnCheevdx')
+        __cusolverDnCheevdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevdx')
 
         global __cusolverDnZheevdx
-        __cusolverDnZheevdx = GetProcAddress(handle, 'cusolverDnZheevdx')
+        __cusolverDnZheevdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevdx')
 
         global __cusolverDnSsygvdx_bufferSize
-        __cusolverDnSsygvdx_bufferSize = GetProcAddress(handle, 'cusolverDnSsygvdx_bufferSize')
+        __cusolverDnSsygvdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsygvdx_bufferSize')
 
         global __cusolverDnDsygvdx_bufferSize
-        __cusolverDnDsygvdx_bufferSize = GetProcAddress(handle, 'cusolverDnDsygvdx_bufferSize')
+        __cusolverDnDsygvdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsygvdx_bufferSize')
 
         global __cusolverDnChegvdx_bufferSize
-        __cusolverDnChegvdx_bufferSize = GetProcAddress(handle, 'cusolverDnChegvdx_bufferSize')
+        __cusolverDnChegvdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChegvdx_bufferSize')
 
         global __cusolverDnZhegvdx_bufferSize
-        __cusolverDnZhegvdx_bufferSize = GetProcAddress(handle, 'cusolverDnZhegvdx_bufferSize')
+        __cusolverDnZhegvdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhegvdx_bufferSize')
 
         global __cusolverDnSsygvdx
-        __cusolverDnSsygvdx = GetProcAddress(handle, 'cusolverDnSsygvdx')
+        __cusolverDnSsygvdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsygvdx')
 
         global __cusolverDnDsygvdx
-        __cusolverDnDsygvdx = GetProcAddress(handle, 'cusolverDnDsygvdx')
+        __cusolverDnDsygvdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsygvdx')
 
         global __cusolverDnChegvdx
-        __cusolverDnChegvdx = GetProcAddress(handle, 'cusolverDnChegvdx')
+        __cusolverDnChegvdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChegvdx')
 
         global __cusolverDnZhegvdx
-        __cusolverDnZhegvdx = GetProcAddress(handle, 'cusolverDnZhegvdx')
+        __cusolverDnZhegvdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhegvdx')
 
         global __cusolverDnSsygvd_bufferSize
-        __cusolverDnSsygvd_bufferSize = GetProcAddress(handle, 'cusolverDnSsygvd_bufferSize')
+        __cusolverDnSsygvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsygvd_bufferSize')
 
         global __cusolverDnDsygvd_bufferSize
-        __cusolverDnDsygvd_bufferSize = GetProcAddress(handle, 'cusolverDnDsygvd_bufferSize')
+        __cusolverDnDsygvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsygvd_bufferSize')
 
         global __cusolverDnChegvd_bufferSize
-        __cusolverDnChegvd_bufferSize = GetProcAddress(handle, 'cusolverDnChegvd_bufferSize')
+        __cusolverDnChegvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChegvd_bufferSize')
 
         global __cusolverDnZhegvd_bufferSize
-        __cusolverDnZhegvd_bufferSize = GetProcAddress(handle, 'cusolverDnZhegvd_bufferSize')
+        __cusolverDnZhegvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhegvd_bufferSize')
 
         global __cusolverDnSsygvd
-        __cusolverDnSsygvd = GetProcAddress(handle, 'cusolverDnSsygvd')
+        __cusolverDnSsygvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsygvd')
 
         global __cusolverDnDsygvd
-        __cusolverDnDsygvd = GetProcAddress(handle, 'cusolverDnDsygvd')
+        __cusolverDnDsygvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsygvd')
 
         global __cusolverDnChegvd
-        __cusolverDnChegvd = GetProcAddress(handle, 'cusolverDnChegvd')
+        __cusolverDnChegvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChegvd')
 
         global __cusolverDnZhegvd
-        __cusolverDnZhegvd = GetProcAddress(handle, 'cusolverDnZhegvd')
+        __cusolverDnZhegvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhegvd')
 
         global __cusolverDnCreateSyevjInfo
-        __cusolverDnCreateSyevjInfo = GetProcAddress(handle, 'cusolverDnCreateSyevjInfo')
+        __cusolverDnCreateSyevjInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCreateSyevjInfo')
 
         global __cusolverDnDestroySyevjInfo
-        __cusolverDnDestroySyevjInfo = GetProcAddress(handle, 'cusolverDnDestroySyevjInfo')
+        __cusolverDnDestroySyevjInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDestroySyevjInfo')
 
         global __cusolverDnXsyevjSetTolerance
-        __cusolverDnXsyevjSetTolerance = GetProcAddress(handle, 'cusolverDnXsyevjSetTolerance')
+        __cusolverDnXsyevjSetTolerance = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevjSetTolerance')
 
         global __cusolverDnXsyevjSetMaxSweeps
-        __cusolverDnXsyevjSetMaxSweeps = GetProcAddress(handle, 'cusolverDnXsyevjSetMaxSweeps')
+        __cusolverDnXsyevjSetMaxSweeps = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevjSetMaxSweeps')
 
         global __cusolverDnXsyevjSetSortEig
-        __cusolverDnXsyevjSetSortEig = GetProcAddress(handle, 'cusolverDnXsyevjSetSortEig')
+        __cusolverDnXsyevjSetSortEig = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevjSetSortEig')
 
         global __cusolverDnXsyevjGetResidual
-        __cusolverDnXsyevjGetResidual = GetProcAddress(handle, 'cusolverDnXsyevjGetResidual')
+        __cusolverDnXsyevjGetResidual = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevjGetResidual')
 
         global __cusolverDnXsyevjGetSweeps
-        __cusolverDnXsyevjGetSweeps = GetProcAddress(handle, 'cusolverDnXsyevjGetSweeps')
+        __cusolverDnXsyevjGetSweeps = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevjGetSweeps')
 
         global __cusolverDnSsyevjBatched_bufferSize
-        __cusolverDnSsyevjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnSsyevjBatched_bufferSize')
+        __cusolverDnSsyevjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevjBatched_bufferSize')
 
         global __cusolverDnDsyevjBatched_bufferSize
-        __cusolverDnDsyevjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnDsyevjBatched_bufferSize')
+        __cusolverDnDsyevjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevjBatched_bufferSize')
 
         global __cusolverDnCheevjBatched_bufferSize
-        __cusolverDnCheevjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnCheevjBatched_bufferSize')
+        __cusolverDnCheevjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevjBatched_bufferSize')
 
         global __cusolverDnZheevjBatched_bufferSize
-        __cusolverDnZheevjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnZheevjBatched_bufferSize')
+        __cusolverDnZheevjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevjBatched_bufferSize')
 
         global __cusolverDnSsyevjBatched
-        __cusolverDnSsyevjBatched = GetProcAddress(handle, 'cusolverDnSsyevjBatched')
+        __cusolverDnSsyevjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevjBatched')
 
         global __cusolverDnDsyevjBatched
-        __cusolverDnDsyevjBatched = GetProcAddress(handle, 'cusolverDnDsyevjBatched')
+        __cusolverDnDsyevjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevjBatched')
 
         global __cusolverDnCheevjBatched
-        __cusolverDnCheevjBatched = GetProcAddress(handle, 'cusolverDnCheevjBatched')
+        __cusolverDnCheevjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevjBatched')
 
         global __cusolverDnZheevjBatched
-        __cusolverDnZheevjBatched = GetProcAddress(handle, 'cusolverDnZheevjBatched')
+        __cusolverDnZheevjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevjBatched')
 
         global __cusolverDnSsyevj_bufferSize
-        __cusolverDnSsyevj_bufferSize = GetProcAddress(handle, 'cusolverDnSsyevj_bufferSize')
+        __cusolverDnSsyevj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevj_bufferSize')
 
         global __cusolverDnDsyevj_bufferSize
-        __cusolverDnDsyevj_bufferSize = GetProcAddress(handle, 'cusolverDnDsyevj_bufferSize')
+        __cusolverDnDsyevj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevj_bufferSize')
 
         global __cusolverDnCheevj_bufferSize
-        __cusolverDnCheevj_bufferSize = GetProcAddress(handle, 'cusolverDnCheevj_bufferSize')
+        __cusolverDnCheevj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevj_bufferSize')
 
         global __cusolverDnZheevj_bufferSize
-        __cusolverDnZheevj_bufferSize = GetProcAddress(handle, 'cusolverDnZheevj_bufferSize')
+        __cusolverDnZheevj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevj_bufferSize')
 
         global __cusolverDnSsyevj
-        __cusolverDnSsyevj = GetProcAddress(handle, 'cusolverDnSsyevj')
+        __cusolverDnSsyevj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsyevj')
 
         global __cusolverDnDsyevj
-        __cusolverDnDsyevj = GetProcAddress(handle, 'cusolverDnDsyevj')
+        __cusolverDnDsyevj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsyevj')
 
         global __cusolverDnCheevj
-        __cusolverDnCheevj = GetProcAddress(handle, 'cusolverDnCheevj')
+        __cusolverDnCheevj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCheevj')
 
         global __cusolverDnZheevj
-        __cusolverDnZheevj = GetProcAddress(handle, 'cusolverDnZheevj')
+        __cusolverDnZheevj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZheevj')
 
         global __cusolverDnSsygvj_bufferSize
-        __cusolverDnSsygvj_bufferSize = GetProcAddress(handle, 'cusolverDnSsygvj_bufferSize')
+        __cusolverDnSsygvj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsygvj_bufferSize')
 
         global __cusolverDnDsygvj_bufferSize
-        __cusolverDnDsygvj_bufferSize = GetProcAddress(handle, 'cusolverDnDsygvj_bufferSize')
+        __cusolverDnDsygvj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsygvj_bufferSize')
 
         global __cusolverDnChegvj_bufferSize
-        __cusolverDnChegvj_bufferSize = GetProcAddress(handle, 'cusolverDnChegvj_bufferSize')
+        __cusolverDnChegvj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChegvj_bufferSize')
 
         global __cusolverDnZhegvj_bufferSize
-        __cusolverDnZhegvj_bufferSize = GetProcAddress(handle, 'cusolverDnZhegvj_bufferSize')
+        __cusolverDnZhegvj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhegvj_bufferSize')
 
         global __cusolverDnSsygvj
-        __cusolverDnSsygvj = GetProcAddress(handle, 'cusolverDnSsygvj')
+        __cusolverDnSsygvj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSsygvj')
 
         global __cusolverDnDsygvj
-        __cusolverDnDsygvj = GetProcAddress(handle, 'cusolverDnDsygvj')
+        __cusolverDnDsygvj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDsygvj')
 
         global __cusolverDnChegvj
-        __cusolverDnChegvj = GetProcAddress(handle, 'cusolverDnChegvj')
+        __cusolverDnChegvj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnChegvj')
 
         global __cusolverDnZhegvj
-        __cusolverDnZhegvj = GetProcAddress(handle, 'cusolverDnZhegvj')
+        __cusolverDnZhegvj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZhegvj')
 
         global __cusolverDnCreateGesvdjInfo
-        __cusolverDnCreateGesvdjInfo = GetProcAddress(handle, 'cusolverDnCreateGesvdjInfo')
+        __cusolverDnCreateGesvdjInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCreateGesvdjInfo')
 
         global __cusolverDnDestroyGesvdjInfo
-        __cusolverDnDestroyGesvdjInfo = GetProcAddress(handle, 'cusolverDnDestroyGesvdjInfo')
+        __cusolverDnDestroyGesvdjInfo = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDestroyGesvdjInfo')
 
         global __cusolverDnXgesvdjSetTolerance
-        __cusolverDnXgesvdjSetTolerance = GetProcAddress(handle, 'cusolverDnXgesvdjSetTolerance')
+        __cusolverDnXgesvdjSetTolerance = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdjSetTolerance')
 
         global __cusolverDnXgesvdjSetMaxSweeps
-        __cusolverDnXgesvdjSetMaxSweeps = GetProcAddress(handle, 'cusolverDnXgesvdjSetMaxSweeps')
+        __cusolverDnXgesvdjSetMaxSweeps = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdjSetMaxSweeps')
 
         global __cusolverDnXgesvdjSetSortEig
-        __cusolverDnXgesvdjSetSortEig = GetProcAddress(handle, 'cusolverDnXgesvdjSetSortEig')
+        __cusolverDnXgesvdjSetSortEig = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdjSetSortEig')
 
         global __cusolverDnXgesvdjGetResidual
-        __cusolverDnXgesvdjGetResidual = GetProcAddress(handle, 'cusolverDnXgesvdjGetResidual')
+        __cusolverDnXgesvdjGetResidual = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdjGetResidual')
 
         global __cusolverDnXgesvdjGetSweeps
-        __cusolverDnXgesvdjGetSweeps = GetProcAddress(handle, 'cusolverDnXgesvdjGetSweeps')
+        __cusolverDnXgesvdjGetSweeps = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdjGetSweeps')
 
         global __cusolverDnSgesvdjBatched_bufferSize
-        __cusolverDnSgesvdjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnSgesvdjBatched_bufferSize')
+        __cusolverDnSgesvdjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvdjBatched_bufferSize')
 
         global __cusolverDnDgesvdjBatched_bufferSize
-        __cusolverDnDgesvdjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnDgesvdjBatched_bufferSize')
+        __cusolverDnDgesvdjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvdjBatched_bufferSize')
 
         global __cusolverDnCgesvdjBatched_bufferSize
-        __cusolverDnCgesvdjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnCgesvdjBatched_bufferSize')
+        __cusolverDnCgesvdjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvdjBatched_bufferSize')
 
         global __cusolverDnZgesvdjBatched_bufferSize
-        __cusolverDnZgesvdjBatched_bufferSize = GetProcAddress(handle, 'cusolverDnZgesvdjBatched_bufferSize')
+        __cusolverDnZgesvdjBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvdjBatched_bufferSize')
 
         global __cusolverDnSgesvdjBatched
-        __cusolverDnSgesvdjBatched = GetProcAddress(handle, 'cusolverDnSgesvdjBatched')
+        __cusolverDnSgesvdjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvdjBatched')
 
         global __cusolverDnDgesvdjBatched
-        __cusolverDnDgesvdjBatched = GetProcAddress(handle, 'cusolverDnDgesvdjBatched')
+        __cusolverDnDgesvdjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvdjBatched')
 
         global __cusolverDnCgesvdjBatched
-        __cusolverDnCgesvdjBatched = GetProcAddress(handle, 'cusolverDnCgesvdjBatched')
+        __cusolverDnCgesvdjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvdjBatched')
 
         global __cusolverDnZgesvdjBatched
-        __cusolverDnZgesvdjBatched = GetProcAddress(handle, 'cusolverDnZgesvdjBatched')
+        __cusolverDnZgesvdjBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvdjBatched')
 
         global __cusolverDnSgesvdj_bufferSize
-        __cusolverDnSgesvdj_bufferSize = GetProcAddress(handle, 'cusolverDnSgesvdj_bufferSize')
+        __cusolverDnSgesvdj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvdj_bufferSize')
 
         global __cusolverDnDgesvdj_bufferSize
-        __cusolverDnDgesvdj_bufferSize = GetProcAddress(handle, 'cusolverDnDgesvdj_bufferSize')
+        __cusolverDnDgesvdj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvdj_bufferSize')
 
         global __cusolverDnCgesvdj_bufferSize
-        __cusolverDnCgesvdj_bufferSize = GetProcAddress(handle, 'cusolverDnCgesvdj_bufferSize')
+        __cusolverDnCgesvdj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvdj_bufferSize')
 
         global __cusolverDnZgesvdj_bufferSize
-        __cusolverDnZgesvdj_bufferSize = GetProcAddress(handle, 'cusolverDnZgesvdj_bufferSize')
+        __cusolverDnZgesvdj_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvdj_bufferSize')
 
         global __cusolverDnSgesvdj
-        __cusolverDnSgesvdj = GetProcAddress(handle, 'cusolverDnSgesvdj')
+        __cusolverDnSgesvdj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvdj')
 
         global __cusolverDnDgesvdj
-        __cusolverDnDgesvdj = GetProcAddress(handle, 'cusolverDnDgesvdj')
+        __cusolverDnDgesvdj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvdj')
 
         global __cusolverDnCgesvdj
-        __cusolverDnCgesvdj = GetProcAddress(handle, 'cusolverDnCgesvdj')
+        __cusolverDnCgesvdj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvdj')
 
         global __cusolverDnZgesvdj
-        __cusolverDnZgesvdj = GetProcAddress(handle, 'cusolverDnZgesvdj')
+        __cusolverDnZgesvdj = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvdj')
 
         global __cusolverDnSgesvdaStridedBatched_bufferSize
-        __cusolverDnSgesvdaStridedBatched_bufferSize = GetProcAddress(handle, 'cusolverDnSgesvdaStridedBatched_bufferSize')
+        __cusolverDnSgesvdaStridedBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvdaStridedBatched_bufferSize')
 
         global __cusolverDnDgesvdaStridedBatched_bufferSize
-        __cusolverDnDgesvdaStridedBatched_bufferSize = GetProcAddress(handle, 'cusolverDnDgesvdaStridedBatched_bufferSize')
+        __cusolverDnDgesvdaStridedBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvdaStridedBatched_bufferSize')
 
         global __cusolverDnCgesvdaStridedBatched_bufferSize
-        __cusolverDnCgesvdaStridedBatched_bufferSize = GetProcAddress(handle, 'cusolverDnCgesvdaStridedBatched_bufferSize')
+        __cusolverDnCgesvdaStridedBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvdaStridedBatched_bufferSize')
 
         global __cusolverDnZgesvdaStridedBatched_bufferSize
-        __cusolverDnZgesvdaStridedBatched_bufferSize = GetProcAddress(handle, 'cusolverDnZgesvdaStridedBatched_bufferSize')
+        __cusolverDnZgesvdaStridedBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvdaStridedBatched_bufferSize')
 
         global __cusolverDnSgesvdaStridedBatched
-        __cusolverDnSgesvdaStridedBatched = GetProcAddress(handle, 'cusolverDnSgesvdaStridedBatched')
+        __cusolverDnSgesvdaStridedBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSgesvdaStridedBatched')
 
         global __cusolverDnDgesvdaStridedBatched
-        __cusolverDnDgesvdaStridedBatched = GetProcAddress(handle, 'cusolverDnDgesvdaStridedBatched')
+        __cusolverDnDgesvdaStridedBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDgesvdaStridedBatched')
 
         global __cusolverDnCgesvdaStridedBatched
-        __cusolverDnCgesvdaStridedBatched = GetProcAddress(handle, 'cusolverDnCgesvdaStridedBatched')
+        __cusolverDnCgesvdaStridedBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCgesvdaStridedBatched')
 
         global __cusolverDnZgesvdaStridedBatched
-        __cusolverDnZgesvdaStridedBatched = GetProcAddress(handle, 'cusolverDnZgesvdaStridedBatched')
+        __cusolverDnZgesvdaStridedBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnZgesvdaStridedBatched')
 
         global __cusolverDnCreateParams
-        __cusolverDnCreateParams = GetProcAddress(handle, 'cusolverDnCreateParams')
+        __cusolverDnCreateParams = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnCreateParams')
 
         global __cusolverDnDestroyParams
-        __cusolverDnDestroyParams = GetProcAddress(handle, 'cusolverDnDestroyParams')
+        __cusolverDnDestroyParams = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnDestroyParams')
 
         global __cusolverDnSetAdvOptions
-        __cusolverDnSetAdvOptions = GetProcAddress(handle, 'cusolverDnSetAdvOptions')
+        __cusolverDnSetAdvOptions = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetAdvOptions')
 
         global __cusolverDnXpotrf_bufferSize
-        __cusolverDnXpotrf_bufferSize = GetProcAddress(handle, 'cusolverDnXpotrf_bufferSize')
+        __cusolverDnXpotrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXpotrf_bufferSize')
 
         global __cusolverDnXpotrf
-        __cusolverDnXpotrf = GetProcAddress(handle, 'cusolverDnXpotrf')
+        __cusolverDnXpotrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXpotrf')
 
         global __cusolverDnXpotrs
-        __cusolverDnXpotrs = GetProcAddress(handle, 'cusolverDnXpotrs')
+        __cusolverDnXpotrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXpotrs')
 
         global __cusolverDnXgeqrf_bufferSize
-        __cusolverDnXgeqrf_bufferSize = GetProcAddress(handle, 'cusolverDnXgeqrf_bufferSize')
+        __cusolverDnXgeqrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgeqrf_bufferSize')
 
         global __cusolverDnXgeqrf
-        __cusolverDnXgeqrf = GetProcAddress(handle, 'cusolverDnXgeqrf')
+        __cusolverDnXgeqrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgeqrf')
 
         global __cusolverDnXgetrf_bufferSize
-        __cusolverDnXgetrf_bufferSize = GetProcAddress(handle, 'cusolverDnXgetrf_bufferSize')
+        __cusolverDnXgetrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgetrf_bufferSize')
 
         global __cusolverDnXgetrf
-        __cusolverDnXgetrf = GetProcAddress(handle, 'cusolverDnXgetrf')
+        __cusolverDnXgetrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgetrf')
 
         global __cusolverDnXgetrs
-        __cusolverDnXgetrs = GetProcAddress(handle, 'cusolverDnXgetrs')
+        __cusolverDnXgetrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgetrs')
 
         global __cusolverDnXsyevd_bufferSize
-        __cusolverDnXsyevd_bufferSize = GetProcAddress(handle, 'cusolverDnXsyevd_bufferSize')
+        __cusolverDnXsyevd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevd_bufferSize')
 
         global __cusolverDnXsyevd
-        __cusolverDnXsyevd = GetProcAddress(handle, 'cusolverDnXsyevd')
+        __cusolverDnXsyevd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevd')
 
         global __cusolverDnXsyevdx_bufferSize
-        __cusolverDnXsyevdx_bufferSize = GetProcAddress(handle, 'cusolverDnXsyevdx_bufferSize')
+        __cusolverDnXsyevdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevdx_bufferSize')
 
         global __cusolverDnXsyevdx
-        __cusolverDnXsyevdx = GetProcAddress(handle, 'cusolverDnXsyevdx')
+        __cusolverDnXsyevdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevdx')
 
         global __cusolverDnXgesvd_bufferSize
-        __cusolverDnXgesvd_bufferSize = GetProcAddress(handle, 'cusolverDnXgesvd_bufferSize')
+        __cusolverDnXgesvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvd_bufferSize')
 
         global __cusolverDnXgesvd
-        __cusolverDnXgesvd = GetProcAddress(handle, 'cusolverDnXgesvd')
+        __cusolverDnXgesvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvd')
 
         global __cusolverDnXgesvdp_bufferSize
-        __cusolverDnXgesvdp_bufferSize = GetProcAddress(handle, 'cusolverDnXgesvdp_bufferSize')
+        __cusolverDnXgesvdp_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdp_bufferSize')
 
         global __cusolverDnXgesvdp
-        __cusolverDnXgesvdp = GetProcAddress(handle, 'cusolverDnXgesvdp')
+        __cusolverDnXgesvdp = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdp')
 
         global __cusolverDnXgesvdr_bufferSize
-        __cusolverDnXgesvdr_bufferSize = GetProcAddress(handle, 'cusolverDnXgesvdr_bufferSize')
+        __cusolverDnXgesvdr_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdr_bufferSize')
 
         global __cusolverDnXgesvdr
-        __cusolverDnXgesvdr = GetProcAddress(handle, 'cusolverDnXgesvdr')
+        __cusolverDnXgesvdr = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgesvdr')
 
         global __cusolverDnLoggerSetCallback
-        __cusolverDnLoggerSetCallback = GetProcAddress(handle, 'cusolverDnLoggerSetCallback')
+        __cusolverDnLoggerSetCallback = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnLoggerSetCallback')
 
         global __cusolverDnLoggerSetFile
-        __cusolverDnLoggerSetFile = GetProcAddress(handle, 'cusolverDnLoggerSetFile')
+        __cusolverDnLoggerSetFile = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnLoggerSetFile')
 
         global __cusolverDnLoggerOpenFile
-        __cusolverDnLoggerOpenFile = GetProcAddress(handle, 'cusolverDnLoggerOpenFile')
+        __cusolverDnLoggerOpenFile = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnLoggerOpenFile')
 
         global __cusolverDnLoggerSetLevel
-        __cusolverDnLoggerSetLevel = GetProcAddress(handle, 'cusolverDnLoggerSetLevel')
+        __cusolverDnLoggerSetLevel = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnLoggerSetLevel')
 
         global __cusolverDnLoggerSetMask
-        __cusolverDnLoggerSetMask = GetProcAddress(handle, 'cusolverDnLoggerSetMask')
+        __cusolverDnLoggerSetMask = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnLoggerSetMask')
 
         global __cusolverDnLoggerForceDisable
-        __cusolverDnLoggerForceDisable = GetProcAddress(handle, 'cusolverDnLoggerForceDisable')
+        __cusolverDnLoggerForceDisable = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnLoggerForceDisable')
 
         global __cusolverDnSetDeterministicMode
-        __cusolverDnSetDeterministicMode = GetProcAddress(handle, 'cusolverDnSetDeterministicMode')
+        __cusolverDnSetDeterministicMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetDeterministicMode')
 
         global __cusolverDnGetDeterministicMode
-        __cusolverDnGetDeterministicMode = GetProcAddress(handle, 'cusolverDnGetDeterministicMode')
+        __cusolverDnGetDeterministicMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetDeterministicMode')
 
         global __cusolverDnXlarft_bufferSize
-        __cusolverDnXlarft_bufferSize = GetProcAddress(handle, 'cusolverDnXlarft_bufferSize')
+        __cusolverDnXlarft_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXlarft_bufferSize')
 
         global __cusolverDnXlarft
-        __cusolverDnXlarft = GetProcAddress(handle, 'cusolverDnXlarft')
+        __cusolverDnXlarft = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXlarft')
 
         global __cusolverDnXsyevBatched_bufferSize
-        __cusolverDnXsyevBatched_bufferSize = GetProcAddress(handle, 'cusolverDnXsyevBatched_bufferSize')
+        __cusolverDnXsyevBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevBatched_bufferSize')
 
         global __cusolverDnXsyevBatched
-        __cusolverDnXsyevBatched = GetProcAddress(handle, 'cusolverDnXsyevBatched')
+        __cusolverDnXsyevBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsyevBatched')
 
         global __cusolverDnXgeev_bufferSize
-        __cusolverDnXgeev_bufferSize = GetProcAddress(handle, 'cusolverDnXgeev_bufferSize')
+        __cusolverDnXgeev_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgeev_bufferSize')
 
         global __cusolverDnXgeev
-        __cusolverDnXgeev = GetProcAddress(handle, 'cusolverDnXgeev')
+        __cusolverDnXgeev = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXgeev')
 
         global __cusolverDnSetMathMode
-        __cusolverDnSetMathMode = GetProcAddress(handle, 'cusolverDnSetMathMode')
+        __cusolverDnSetMathMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetMathMode')
 
         global __cusolverDnGetMathMode
-        __cusolverDnGetMathMode = GetProcAddress(handle, 'cusolverDnGetMathMode')
+        __cusolverDnGetMathMode = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetMathMode')
 
         global __cusolverDnSetEmulationStrategy
-        __cusolverDnSetEmulationStrategy = GetProcAddress(handle, 'cusolverDnSetEmulationStrategy')
+        __cusolverDnSetEmulationStrategy = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetEmulationStrategy')
 
         global __cusolverDnGetEmulationStrategy
-        __cusolverDnGetEmulationStrategy = GetProcAddress(handle, 'cusolverDnGetEmulationStrategy')
+        __cusolverDnGetEmulationStrategy = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetEmulationStrategy')
 
         global __cusolverDnSetFixedPointEmulationMantissaControl
-        __cusolverDnSetFixedPointEmulationMantissaControl = GetProcAddress(handle, 'cusolverDnSetFixedPointEmulationMantissaControl')
+        __cusolverDnSetFixedPointEmulationMantissaControl = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetFixedPointEmulationMantissaControl')
 
         global __cusolverDnGetFixedPointEmulationMantissaControl
-        __cusolverDnGetFixedPointEmulationMantissaControl = GetProcAddress(handle, 'cusolverDnGetFixedPointEmulationMantissaControl')
+        __cusolverDnGetFixedPointEmulationMantissaControl = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetFixedPointEmulationMantissaControl')
 
         global __cusolverDnSetFixedPointEmulationMaxMantissaBitCount
-        __cusolverDnSetFixedPointEmulationMaxMantissaBitCount = GetProcAddress(handle, 'cusolverDnSetFixedPointEmulationMaxMantissaBitCount')
+        __cusolverDnSetFixedPointEmulationMaxMantissaBitCount = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetFixedPointEmulationMaxMantissaBitCount')
 
         global __cusolverDnGetFixedPointEmulationMaxMantissaBitCount
-        __cusolverDnGetFixedPointEmulationMaxMantissaBitCount = GetProcAddress(handle, 'cusolverDnGetFixedPointEmulationMaxMantissaBitCount')
+        __cusolverDnGetFixedPointEmulationMaxMantissaBitCount = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetFixedPointEmulationMaxMantissaBitCount')
 
         global __cusolverDnSetFixedPointEmulationMantissaBitOffset
-        __cusolverDnSetFixedPointEmulationMantissaBitOffset = GetProcAddress(handle, 'cusolverDnSetFixedPointEmulationMantissaBitOffset')
+        __cusolverDnSetFixedPointEmulationMantissaBitOffset = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetFixedPointEmulationMantissaBitOffset')
 
         global __cusolverDnGetFixedPointEmulationMantissaBitOffset
-        __cusolverDnGetFixedPointEmulationMantissaBitOffset = GetProcAddress(handle, 'cusolverDnGetFixedPointEmulationMantissaBitOffset')
+        __cusolverDnGetFixedPointEmulationMantissaBitOffset = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetFixedPointEmulationMantissaBitOffset')
 
         global __cusolverDnSetEmulationSpecialValuesSupport
-        __cusolverDnSetEmulationSpecialValuesSupport = GetProcAddress(handle, 'cusolverDnSetEmulationSpecialValuesSupport')
+        __cusolverDnSetEmulationSpecialValuesSupport = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnSetEmulationSpecialValuesSupport')
 
         global __cusolverDnGetEmulationSpecialValuesSupport
-        __cusolverDnGetEmulationSpecialValuesSupport = GetProcAddress(handle, 'cusolverDnGetEmulationSpecialValuesSupport')
+        __cusolverDnGetEmulationSpecialValuesSupport = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnGetEmulationSpecialValuesSupport')
 
         global __cusolverDnXsygvd_bufferSize
-        __cusolverDnXsygvd_bufferSize = GetProcAddress(handle, 'cusolverDnXsygvd_bufferSize')
+        __cusolverDnXsygvd_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsygvd_bufferSize')
 
         global __cusolverDnXsygvd
-        __cusolverDnXsygvd = GetProcAddress(handle, 'cusolverDnXsygvd')
+        __cusolverDnXsygvd = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsygvd')
 
         global __cusolverDnXsygvdx_bufferSize
-        __cusolverDnXsygvdx_bufferSize = GetProcAddress(handle, 'cusolverDnXsygvdx_bufferSize')
+        __cusolverDnXsygvdx_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsygvdx_bufferSize')
 
         global __cusolverDnXsygvdx
-        __cusolverDnXsygvdx = GetProcAddress(handle, 'cusolverDnXsygvdx')
+        __cusolverDnXsygvdx = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsygvdx')
 
         global __cusolverDnXstedc_bufferSize
-        __cusolverDnXstedc_bufferSize = GetProcAddress(handle, 'cusolverDnXstedc_bufferSize')
+        __cusolverDnXstedc_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXstedc_bufferSize')
 
         global __cusolverDnXstedc
-        __cusolverDnXstedc = GetProcAddress(handle, 'cusolverDnXstedc')
+        __cusolverDnXstedc = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXstedc')
 
         global __cusolverDnXpolar_bufferSize
-        __cusolverDnXpolar_bufferSize = GetProcAddress(handle, 'cusolverDnXpolar_bufferSize')
+        __cusolverDnXpolar_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXpolar_bufferSize')
 
         global __cusolverDnXpolar
-        __cusolverDnXpolar = GetProcAddress(handle, 'cusolverDnXpolar')
+        __cusolverDnXpolar = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXpolar')
 
-        __py_cusolverDn_init = True
+        global __cusolverDnXsytrf_bufferSize
+        __cusolverDnXsytrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsytrf_bufferSize')
+
+        global __cusolverDnXsytrf
+        __cusolverDnXsytrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsytrf')
+
+        global __cusolverDnXhetrf_bufferSize
+        __cusolverDnXhetrf_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXhetrf_bufferSize')
+
+        global __cusolverDnXhetrf
+        __cusolverDnXhetrf = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXhetrf')
+
+        global __cusolverDnXhetrs_bufferSize
+        __cusolverDnXhetrs_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXhetrs_bufferSize')
+
+        global __cusolverDnXhetrs
+        __cusolverDnXhetrs = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXhetrs')
+
+        global __cusolverDnXsygvStridedBatched_bufferSize
+        __cusolverDnXsygvStridedBatched_bufferSize = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsygvStridedBatched_bufferSize')
+
+        global __cusolverDnXsygvStridedBatched
+        __cusolverDnXsygvStridedBatched = _cyb_GetProcAddress(<HMODULE>handle, 'cusolverDnXsygvStridedBatched')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusolverDn_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusolverDn() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusolverDn_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusolverDn()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusolverDn()
     cdef dict data = {}
-
     global __cusolverDnCreate
     data["__cusolverDnCreate"] = <intptr_t>__cusolverDnCreate
 
@@ -2875,15 +2907,44 @@ cpdef dict _inspect_function_pointers():
     global __cusolverDnXpolar
     data["__cusolverDnXpolar"] = <intptr_t>__cusolverDnXpolar
 
-    func_ptrs = data
+    global __cusolverDnXsytrf_bufferSize
+    data["__cusolverDnXsytrf_bufferSize"] = <intptr_t>__cusolverDnXsytrf_bufferSize
+
+    global __cusolverDnXsytrf
+    data["__cusolverDnXsytrf"] = <intptr_t>__cusolverDnXsytrf
+
+    global __cusolverDnXhetrf_bufferSize
+    data["__cusolverDnXhetrf_bufferSize"] = <intptr_t>__cusolverDnXhetrf_bufferSize
+
+    global __cusolverDnXhetrf
+    data["__cusolverDnXhetrf"] = <intptr_t>__cusolverDnXhetrf
+
+    global __cusolverDnXhetrs_bufferSize
+    data["__cusolverDnXhetrs_bufferSize"] = <intptr_t>__cusolverDnXhetrs_bufferSize
+
+    global __cusolverDnXhetrs
+    data["__cusolverDnXhetrs"] = <intptr_t>__cusolverDnXhetrs
+
+    global __cusolverDnXsygvStridedBatched_bufferSize
+    data["__cusolverDnXsygvStridedBatched_bufferSize"] = <intptr_t>__cusolverDnXsygvStridedBatched_bufferSize
+
+    global __cusolverDnXsygvStridedBatched
+    data["__cusolverDnXsygvStridedBatched"] = <intptr_t>__cusolverDnXsygvStridedBatched
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library(const int driver_ver) except* with gil:
+    return load_nvidia_dynamic_lib("cusolver")._handle_uint
 
 
 ###############################################################################
@@ -6818,3 +6879,83 @@ cdef cusolverStatus_t _cusolverDnXpolar(cusolverDnHandle_t handle, cusolverDnPar
             raise FunctionNotFoundError("function cusolverDnXpolar is not found")
     return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, int64_t, cudaDataType, void*, int64_t, cudaDataType, void*, int64_t, cudaDataType, void*, size_t, void*, size_t, double*, double*, double*, int*) noexcept nogil>__cusolverDnXpolar)(
         handle, params, uplo, M, N, dataTypeA, A, lda, dataTypeH, H, ldh, computeType, bufferOnDevice, workspaceInBytesOnDevice, bufferOnHost, workspaceInBytesOnHost, d_res_nrm, d_A_nrmF, d_rcond, d_info)
+
+
+cdef cusolverStatus_t _cusolverDnXsytrf_bufferSize(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, const void* A, int64_t lda, const int64_t* ipiv, cudaDataType computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXsytrf_bufferSize
+    _check_or_init_cusolverDn()
+    if __cusolverDnXsytrf_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXsytrf_bufferSize is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, cudaDataType, const void*, int64_t, const int64_t*, cudaDataType, size_t*, size_t*) noexcept nogil>__cusolverDnXsytrf_bufferSize)(
+        handle, params, uplo, n, dataTypeA, A, lda, ipiv, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+
+
+cdef cusolverStatus_t _cusolverDnXsytrf(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, void* A, int64_t lda, int64_t* ipiv, cudaDataType computeType, void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXsytrf
+    _check_or_init_cusolverDn()
+    if __cusolverDnXsytrf == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXsytrf is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, cudaDataType, void*, int64_t, int64_t*, cudaDataType, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverDnXsytrf)(
+        handle, params, uplo, n, dataTypeA, A, lda, ipiv, computeType, bufferOnDevice, workspaceInBytesOnDevice, bufferOnHost, workspaceInBytesOnHost, info)
+
+
+cdef cusolverStatus_t _cusolverDnXhetrf_bufferSize(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, const void* A, int64_t lda, const int64_t* ipiv, cudaDataType computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXhetrf_bufferSize
+    _check_or_init_cusolverDn()
+    if __cusolverDnXhetrf_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXhetrf_bufferSize is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, cudaDataType, const void*, int64_t, const int64_t*, cudaDataType, size_t*, size_t*) noexcept nogil>__cusolverDnXhetrf_bufferSize)(
+        handle, params, uplo, n, dataTypeA, A, lda, ipiv, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+
+
+cdef cusolverStatus_t _cusolverDnXhetrf(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, void* A, int64_t lda, int64_t* ipiv, cudaDataType computeType, void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXhetrf
+    _check_or_init_cusolverDn()
+    if __cusolverDnXhetrf == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXhetrf is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, cudaDataType, void*, int64_t, int64_t*, cudaDataType, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverDnXhetrf)(
+        handle, params, uplo, n, dataTypeA, A, lda, ipiv, computeType, bufferOnDevice, workspaceInBytesOnDevice, bufferOnHost, workspaceInBytesOnHost, info)
+
+
+cdef cusolverStatus_t _cusolverDnXhetrs_bufferSize(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, int64_t nrhs, cudaDataType dataTypeA, const void* A, int64_t lda, const int64_t* ipiv, cudaDataType dataTypeB, void* B, int64_t ldb, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXhetrs_bufferSize
+    _check_or_init_cusolverDn()
+    if __cusolverDnXhetrs_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXhetrs_bufferSize is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, int64_t, cudaDataType, const void*, int64_t, const int64_t*, cudaDataType, void*, int64_t, size_t*, size_t*) noexcept nogil>__cusolverDnXhetrs_bufferSize)(
+        handle, params, uplo, n, nrhs, dataTypeA, A, lda, ipiv, dataTypeB, B, ldb, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+
+
+cdef cusolverStatus_t _cusolverDnXhetrs(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, int64_t nrhs, cudaDataType dataTypeA, const void* A, int64_t lda, const int64_t* ipiv, cudaDataType dataTypeB, void* B, int64_t ldb, void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXhetrs
+    _check_or_init_cusolverDn()
+    if __cusolverDnXhetrs == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXhetrs is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cublasFillMode_t, int64_t, int64_t, cudaDataType, const void*, int64_t, const int64_t*, cudaDataType, void*, int64_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverDnXhetrs)(
+        handle, params, uplo, n, nrhs, dataTypeA, A, lda, ipiv, dataTypeB, B, ldb, bufferOnDevice, workspaceInBytesOnDevice, bufferOnHost, workspaceInBytesOnHost, info)
+
+
+cdef cusolverStatus_t _cusolverDnXsygvStridedBatched_bufferSize(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, const void* A, int64_t lda, int64_t strideA, cudaDataType dataTypeB, const void* B, int64_t ldb, int64_t strideB, cudaDataType dataTypeW, const void* W, int64_t strideW, cudaDataType computeType, int64_t batchSize, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXsygvStridedBatched_bufferSize
+    _check_or_init_cusolverDn()
+    if __cusolverDnXsygvStridedBatched_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXsygvStridedBatched_bufferSize is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cusolverEigType_t, cusolverEigMode_t, cublasFillMode_t, int64_t, cudaDataType, const void*, int64_t, int64_t, cudaDataType, const void*, int64_t, int64_t, cudaDataType, const void*, int64_t, cudaDataType, int64_t, size_t*, size_t*) noexcept nogil>__cusolverDnXsygvStridedBatched_bufferSize)(
+        handle, params, itype, jobz, uplo, n, dataTypeA, A, lda, strideA, dataTypeB, B, ldb, strideB, dataTypeW, W, strideW, computeType, batchSize, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+
+
+cdef cusolverStatus_t _cusolverDnXsygvStridedBatched(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, void* A, int64_t lda, int64_t strideA, cudaDataType dataTypeB, void* B, int64_t ldb, int64_t strideB, cudaDataType dataTypeW, void* W, int64_t strideW, cudaDataType computeType, int64_t batchSize, void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverDnXsygvStridedBatched
+    _check_or_init_cusolverDn()
+    if __cusolverDnXsygvStridedBatched == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverDnXsygvStridedBatched is not found")
+    return (<cusolverStatus_t (*)(cusolverDnHandle_t, cusolverDnParams_t, cusolverEigType_t, cusolverEigMode_t, cublasFillMode_t, int64_t, cudaDataType, void*, int64_t, int64_t, cudaDataType, void*, int64_t, int64_t, cudaDataType, void*, int64_t, cudaDataType, int64_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverDnXsygvStridedBatched)(
+        handle, params, itype, jobz, uplo, n, dataTypeA, A, lda, strideA, dataTypeB, B, ldb, strideB, dataTypeW, W, strideW, computeType, batchSize, bufferOnDevice, workspaceInBytesOnDevice, bufferOnHost, workspaceInBytesOnHost, info)

@@ -19,7 +19,7 @@ sys.path.append(str(Path(__file__).resolve().parents[4]))
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import prepare_random_matrix  # type: ignore[misc, import-not-found]
-from common_numba import (  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import (  # type: ignore[misc, import-not-found]
     load_to_shared_strided,
     store_from_shared_strided,
     time_simt_prep_args,

@@ -15,6 +15,7 @@ from typing import Literal
 import numpy as np
 from cuda import pathfinder
 
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 from nvmath._internal.layout import is_contiguous_and_dense
 from nvmath.internal import tensor_wrapper, utils
 from nvmath.sparse._internal.common_utils import sparse_or_dense, wrap_sparse_operand
@@ -43,35 +44,6 @@ def _top_array(value, *, dtype, device_id, dense_tensorholder_type, stream_holde
     a = utils.create_empty_tensor(dense_tensorholder_type, (2,), dtype, device_id, stream_holder, verify_strides=False)
     a.tensor[0], a.tensor[1] = 0, value
     return a
-
-
-def _axis_order_in_memory(shape, strides):
-    """
-    Compute the order in which the axes appear in memory.
-    """
-    # Scalars.
-    if len(shape) == 0:
-        return []
-
-    # The shape is used to resolve cases like (1, 2, 1) : (2, 1, 1) in CuTe notation.
-    # Use numpy's lexsort for better performance (avoids creating intermediate tuples)
-    ndim = len(strides)
-    axis_order = np.lexsort((np.arange(ndim), shape, strides))
-    return tuple(axis_order)
-
-
-def _calculate_strides(shape, axis_order):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    strides = [None] * len(shape)
-
-    stride = 1
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return strides
 
 
 def _dense_ust_axis_order(tensor_format, shape):
@@ -170,9 +142,13 @@ class Tensor:
         # Set wrapped operand.
         self._wrapped_operand = None
 
-        # Kernel.
+        # Kernel fields.
         self._kernel = None
+        self._grid_iter = None
         self._with_indices = False
+
+        # Binary metadata (HW specific UST encoding).
+        self._binary_metadata = None
 
     @classmethod
     def from_file(cls, filename, stream=None):
@@ -233,7 +209,7 @@ class Tensor:
     @classmethod
     def from_package(cls, tensor, stream=None):
         """
-        Create an universal sparse tensor from a sparse package tensor. This is a
+        Create a universal sparse tensor from a sparse package tensor. This is a
         zero-copy operation where the UST shares a view of the sparse data with the
         sparse tensor. A strided tensor (like :class:`numpy.ndarray` or
         :class:`torch.Tensor`) can also be viewed as a UST, with the current limitation
@@ -291,7 +267,7 @@ class Tensor:
         """
         shape = self.extents
         axis_order = _dense_ust_axis_order(self.tensor_format, shape)
-        strides = _calculate_strides(shape, axis_order)
+        strides = compute_strides(shape, axis_order)
 
         wrapped_dense = self._val.memory_buffer_to_tensor(shape, strides)  # unflatten
 
@@ -319,28 +295,46 @@ class Tensor:
 
             return self._wrapped_operand.to_package()
 
-    def convert(self, *, tensor_format=None, index_type=None, dtype=None, copy=None, stream=None):
+    def convert(self, *, tensor_format=None, index_type=None, dtype=None, copy=None, binary=False, stream=None):
         """
         Convert a UST into a new UST with the specified format, index type, and data
         type. The default values of these for the target UST are taken from the
         corresponding ones in the source UST.
 
-        Please note that this is a proof-of-concept implementation that supports
-        converting any UST format into any other UST format. Even though some
-        fast-path solutions are provided, the current general solution in
-        :class:`TensorConverter` has not been optimized for speed yet.
+        .. note::
+
+            This is a proof-of-concept implementation that supports
+            converting any UST format into any other UST format. Even though some
+            fast-path solutions are provided, the current general solution in
+            :class:`TensorConverter` has not been optimized for speed yet.
 
         .. note:: The target shares a source kernel only for trivial conversions.
+
+        The ``binary`` boolean can be used to define a few special-case conversions
+        into a binary format that requires an additional compression that cannot
+        be directly expressed with the UST DSL alone. These consist of:
+
+          * ``DenseRight -> Structured2:4``: first prunes the dense matrix in-place,
+            followed by a compression into a binary representation of the values
+            and bit-indices, swizzled properly for direct TensorCore execution
+            (note that the UST DSL Structured2:4 correctly describes bit-index values,
+            but not the specific compressed binary memory-order required by cuSparseLT).
+          * ``CSR -> Delta<N>``: converts the CSR matrix into a N-bit delta compressed
+            format, as correctly described by the UST DSL, but followed by an actual
+            compression of bit-index values into the lower precision bits (viz. truly
+            using N-bit instead of storing each index as full ``index_type`` integer).
+          * For all other cases, ``binary=True`` raises a ``NotImplementedError`` exception
 
         Args:
             tensor_format: {tensor_format}
             index_type: {index_type}
             dtype: {dtype}
-            copy: for the case where the target tensor format, data and index
-                types match those of the source object, return the same object if
-                ``copy=None`` or return a copy if ``copy=True``. In the complementary
-                case (where any of tensor format, data or index types don't match)
-                a copy is always made.
+            copy: if the target tensor format, data and index types match those
+                of the source object, return the same object if ``copy=None`` or
+                return a copy if ``copy=True``. When any of tensor format, data
+                or index types don't match, a copy is always made.
+            binary: whether to use binary conversion.
+            stream: {stream}
 
         Returns:
             A UST in the specified format, with the specified index and data types.
@@ -353,7 +347,12 @@ class Tensor:
             dtype = self.dtype
 
         # Fast path.
-        if self.tensor_format.name == tensor_format.name and self.index_type == index_type and self.dtype == dtype:
+        if (
+            self.tensor_format.name == tensor_format.name
+            and self.index_type == index_type
+            and self.dtype == dtype
+            and not binary
+        ):
             return self.clone(stream=stream) if copy else self
 
         target = Tensor(
@@ -363,7 +362,7 @@ class Tensor:
             dtype=dtype,
             stream=stream,
         )
-        TensorConverter(self, target).run(stream=stream)
+        TensorConverter(self, target).run(binary, stream)
 
         # Set wrapped operand.
         if target._is_dense_format():
@@ -372,6 +371,20 @@ class Tensor:
             target._wrapped_operand = wrap_sparse_operand(target)
 
         return target
+
+    @property
+    def _is_binary_24(self) -> bool:
+        """
+        .. note:: For internal use only.
+
+        Whether this UST holds the cuSPARSELt-compressed 2:4 data created by
+        ``convert(Structured(2, 4), binary=True)``. For a binary structured 2:4 UST,
+        the pos, crd, and val arrays are empty and the entire data is captured in
+        ``_binary_metadata``, which is only usable on the device where it was created.
+        The other binary formats such as Delta also set ``_binary_metadata`` but keep
+        the component arrays pos, crd, and val.
+        """
+        return self.tensor_format.name == "Structured2:4" and self._binary_metadata is not None
 
     def to(self, device_id: int | Literal["cpu"], stream=None):
         """Copy the UST to a different device (contents only).
@@ -411,6 +424,8 @@ a UST backed by PyTorch storage."
         return self._to(device_id, stream_holder)
 
     def _to(self, device_id: int | Literal["cpu"], stream_holder):
+        if self._is_binary_24 and device_id != self.device_id:
+            raise NotImplementedError("A binary 2:4 structured UST cannot be moved to a different device.")
         target = Tensor(
             self.extents,
             tensor_format=self.tensor_format,
@@ -426,6 +441,7 @@ a UST backed by PyTorch storage."
         target._crd = self._crd.to(device_id, stream_holder)
         assert self._val is not None, "Internal error: UST is only partially constructed."
         target._val = self._val.to(device_id, stream_holder)
+        target._binary_metadata = self._binary_metadata
 
         # Set wrapped operand.
         if target._is_dense_format():
@@ -442,7 +458,7 @@ a UST backed by PyTorch storage."
         type as this one.
 
         .. note:: Any kernel associated with the source is not copied over to target, and
-            any kernel that was associated with this one is reset to None.
+            any kernel that was associated with this one is discarded.
 
         Args:
             src: The source UST (:class:`nvmath.sparse.ust.Tensor`) that will be
@@ -462,6 +478,9 @@ a UST backed by PyTorch storage."
         if self.dtype != src.dtype:
             raise ValueError(f"The source {src.dtype} and target {self.dtype} dtypes are not compatible.")
 
+        if src._is_binary_24 and src.device_id != self.device_id:
+            raise NotImplementedError("A binary 2:4 structured UST cannot be copied to a different device.")
+
         stream_holder = resolve_stream(stream, src, self.device_id)
 
         # Copy the UST data.
@@ -469,14 +488,16 @@ a UST backed by PyTorch storage."
         self._crd.copy_(src._crd, stream_holder)
         assert self._val is not None, "Internal error: UST is only partially constructed."
         self._val.copy_(src._val, stream_holder)
+        self._binary_metadata = src._binary_metadata  # not copied
 
+        # Kernel fields.
         self._kernel = None
+        self._grid_iter = None
         self._with_indices = False
 
     def clone(self, stream=None):
         """
-        Clone the UST. The sparse representation of the UST is copied to the target, while
-        any associated kernel is shared between source and target.
+        Clone the UST. The sparse representation of the UST is copied to the target.
 
         .. note:: Any kernel associated with the source is shared with the target.
 
@@ -509,8 +530,11 @@ a UST backed by PyTorch storage."
         target._pos.copy_(self._pos, stream_holder)
         target._crd.copy_(self._crd, stream_holder)
         target._val.copy_(self._val, stream_holder)
+        target._binary_metadata = self._binary_metadata  # not copied
 
-        target._kernel = self._kernel  # not deeply cloned
+        # Kernel fields (shared with the source, not deeply cloned).
+        target._kernel = self._kernel
+        target._grid_iter = self._grid_iter
         target._with_indices = self._with_indices
 
         # Set wrapped operand.
@@ -535,10 +559,13 @@ a UST backed by PyTorch storage."
                representing the original value if ``with_indices`` is ``False``, otherwise
                it takes the original value followed by the coordinate for that value, as a
                sequence. The original value must be representable in the data type of the
-               UST, while the indices must be integers.
+               UST, while the indices must be integers. See
+               :ref:`compiling-python-functions`.
 
             with_indices: A flag to choose between the value-only or value-with-indices
                 signatures.
+
+            arch: The target architecture for compilation.
 
         .. tip:: If the indices (coordinate) are not needed for the user-defined
             transformation, it is much more efficient to set ``with_indices=False``.
@@ -564,6 +591,7 @@ a UST backed by PyTorch storage."
         }
         linker_options = {"link_time_optimization": True}
 
+        # Kernel fields.
         self._kernel = compile_cpp_and_link(
             src_code=driver_src,
             object_code=user_code,
@@ -578,7 +606,7 @@ a UST backed by PyTorch storage."
         """
         Check if a kernel has been set.
         """
-        if not self._kernel:
+        if not self._kernel or not self._grid_iter:
             raise ValueError("A kernel has not been set using `set_kernel`.")
 
     @utils.precondition(_check_valid_kernel)
@@ -617,6 +645,8 @@ a UST backed by PyTorch storage."
                 f"The number of indices specified {indices} doesn't match the number of \
 tensor dimensions {self.num_dimensions}."
             )
+        if self._binary_metadata is not None:
+            raise NotImplementedError("Unsupported binary metadata")
         stream_holder = resolve_stream(stream, self)
         with stream_context(stream_holder):
             p = self._locate(list(self.tensor_format.levels.values()), self.tensor_format.dim2lvl(indices), 0, 0)
@@ -919,8 +949,12 @@ tensor dimensions {self.num_dimensions}."
         else:
             fmt, prop = v, None
         # Handle level format.
-        if fmt == LevelFormat.DENSE or fmt == LevelFormat.BATCH or fmt == LevelFormat.RANGE:
+        if fmt in (LevelFormat.DENSE, LevelFormat.BATCH):
             return self._locate(formats, lvls, level + 1, p * self.levels[level] + lvls[level])
+        elif fmt == LevelFormat.RANGE:
+            # Padded: full diagonals. Unpadded: pos holds the base of each diagonal.
+            base = p * self.levels[level] if prop else int(self._pos[level].tensor[p])
+            return self._locate(formats, lvls, level + 1, base + lvls[level])
         elif fmt == LevelFormat.COMPRESSED:
             unique = is_unique(prop)
             pos = self._pos[level].tensor
@@ -952,7 +986,7 @@ tensor dimensions {self.num_dimensions}."
             if crd[p].item() == lvls[level]:
                 return self._locate(formats, lvls, level + 1, p)
         elif fmt == LevelFormat.DELTA:
-            assert is_unique(prop)
+            assert is_unique(prop)  # bits in the property
             pos = self._pos[level].tensor
             crd = self._crd[level].tensor
             assert pos.ndim == 1 and crd.ndim == 1
@@ -965,7 +999,7 @@ tensor dimensions {self.num_dimensions}."
                     return self._locate(formats, lvls, level + 1, i)
                 corig += 1
         elif fmt == LevelFormat.STRUCTURED:
-            assert isinstance(prop, int)  # n is the property
+            assert isinstance(prop, int)  # n in the property
             crd = self._crd[level].tensor
             assert crd.ndim == 1
             lo = p * prop
@@ -973,6 +1007,20 @@ tensor dimensions {self.num_dimensions}."
             for i in range(lo, hi):
                 if crd[i] == lvls[level]:
                     return self._locate(formats, lvls, level + 1, i)
+        elif fmt in (LevelFormat.CONST_OFFSET, LevelFormat.VAR_OFFSET):
+            pos = self._pos[level].tensor
+            if fmt == LevelFormat.CONST_OFFSET:
+                assert isinstance(prop, int)  # offset in the property
+                off = prop
+            else:
+                crd = self._crd[level].tensor
+                off = crd[p].item()
+            lo = pos[p].item()
+            hi = pos[p + 1].item()
+            for i in range(lo, hi):
+                if off == lvls[level]:
+                    return self._locate(formats, lvls, level + 1, i)
+                off += 1
         else:
             raise AssertionError(f"Unsupported: {fmt}")
         return None
@@ -986,7 +1034,7 @@ tensor dimensions {self.num_dimensions}."
             raise NotImplementedError("A UST cannot be currently created from strided tensors with holes (that is, not dense).")
 
         # Axis order, to determine UST dense format.
-        axis_order = _axis_order_in_memory(operand.shape, operand.strides)
+        axis_order = compute_axis_order(operand.strides, operand.shape)
         num_dimensions = len(axis_order)
         dimensions = [Dimension(dimension_name=f"{chr(ord('i') + d)}") for d in range(num_dimensions)]
         levels = {dimensions[d]: LevelFormat.DENSE for d in reversed(axis_order)}

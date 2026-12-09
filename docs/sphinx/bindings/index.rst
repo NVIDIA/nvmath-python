@@ -50,6 +50,8 @@ follows:
      - :mod:`nvmath.bindings.cusparseLt`
    * - cuTENSOR
      - :mod:`nvmath.bindings.cutensor`
+   * - cuTENSORMp
+     - :mod:`nvmath.bindings.cutensorMp`
    * - NVPL BLAS
      - :mod:`nvmath.bindings.nvpl.blas`
    * - NVPL FFT
@@ -69,6 +71,9 @@ different compatibility expectations:
   :mod:`nvmath.bindings.cublas`), provide the ergonomic, `PEP 8`_-style interface
   described below. This layer is **experimental** and its surface may change across
   nvmath-python releases, independently of the underlying NVIDIA Math library.
+  Prefer positional arguments where the function signature allows them. Python
+  parameter names may change across releases, including when the corresponding
+  C parameter names change.
 
 * The **Cython bindings**, exposed as ``nvmath.bindings.cy<library>`` (for example,
   ``nvmath.bindings.cycublas``) and meant to be ``cimport``-ed, are thin declarations
@@ -236,6 +241,7 @@ This reference describes all nvmath-python's math primitives.
    cusparse
    cusparseLt
    cutensor
+   cutensorMp
    curand
    nvpl.blas
    nvpl.fft

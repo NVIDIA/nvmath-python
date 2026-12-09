@@ -2,11 +2,22 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
-
-from enum import IntEnum as _IntEnum
 
 import numpy as _numpy
 
@@ -15,7 +26,7 @@ import numpy as _numpy
 # Enum
 ###############################################################################
 
-class Status(_IntEnum):
+class Status(_cyb_IntEnum):
     """
     See `cusparseStatus_t`.
     """
@@ -32,21 +43,21 @@ class Status(_IntEnum):
     NOT_SUPPORTED = CUSPARSE_STATUS_NOT_SUPPORTED
     INSUFFICIENT_RESOURCES = CUSPARSE_STATUS_INSUFFICIENT_RESOURCES
 
-class PointerMode(_IntEnum):
+class PointerMode(_cyb_IntEnum):
     """
     See `cusparsePointerMode_t`.
     """
     HOST = CUSPARSE_POINTER_MODE_HOST
     DEVICE = CUSPARSE_POINTER_MODE_DEVICE
 
-class Action(_IntEnum):
+class Action(_cyb_IntEnum):
     """
     See `cusparseAction_t`.
     """
     SYMBOLIC = CUSPARSE_ACTION_SYMBOLIC
     NUMERIC = CUSPARSE_ACTION_NUMERIC
 
-class MatrixType(_IntEnum):
+class MatrixType(_cyb_IntEnum):
     """
     See `cusparseMatrixType_t`.
     """
@@ -55,28 +66,28 @@ class MatrixType(_IntEnum):
     HERMITIAN = CUSPARSE_MATRIX_TYPE_HERMITIAN
     TRIANGULAR = CUSPARSE_MATRIX_TYPE_TRIANGULAR
 
-class FillMode(_IntEnum):
+class FillMode(_cyb_IntEnum):
     """
     See `cusparseFillMode_t`.
     """
     LOWER = CUSPARSE_FILL_MODE_LOWER
     UPPER = CUSPARSE_FILL_MODE_UPPER
 
-class DiagType(_IntEnum):
+class DiagType(_cyb_IntEnum):
     """
     See `cusparseDiagType_t`.
     """
     NON_UNIT = CUSPARSE_DIAG_TYPE_NON_UNIT
     UNIT = CUSPARSE_DIAG_TYPE_UNIT
 
-class IndexBase(_IntEnum):
+class IndexBase(_cyb_IntEnum):
     """
     See `cusparseIndexBase_t`.
     """
     ZERO = CUSPARSE_INDEX_BASE_ZERO
     ONE = CUSPARSE_INDEX_BASE_ONE
 
-class Operation(_IntEnum):
+class Operation(_cyb_IntEnum):
     """
     See `cusparseOperation_t`.
     """
@@ -84,35 +95,35 @@ class Operation(_IntEnum):
     TRANSPOSE = CUSPARSE_OPERATION_TRANSPOSE
     CONJUGATE_TRANSPOSE = CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE
 
-class Direction(_IntEnum):
+class Direction(_cyb_IntEnum):
     """
     See `cusparseDirection_t`.
     """
     ROW = CUSPARSE_DIRECTION_ROW
     COLUMN = CUSPARSE_DIRECTION_COLUMN
 
-class SolvePolicy(_IntEnum):
+class SolvePolicy(_cyb_IntEnum):
     """
     See `cusparseSolvePolicy_t`.
     """
     NO_LEVEL = CUSPARSE_SOLVE_POLICY_NO_LEVEL
     USE_LEVEL = CUSPARSE_SOLVE_POLICY_USE_LEVEL
 
-class ColorAlg(_IntEnum):
+class ColorAlg(_cyb_IntEnum):
     """
     See `cusparseColorAlg_t`.
     """
     COLOR_ALG0 = CUSPARSE_COLOR_ALG0
     COLOR_ALG1 = CUSPARSE_COLOR_ALG1
 
-class Csr2CscAlg(_IntEnum):
+class Csr2CscAlg(_cyb_IntEnum):
     """
     See `cusparseCsr2CscAlg_t`.
     """
     DEFAULT = CUSPARSE_CSR2CSC_ALG_DEFAULT
     ALG1 = CUSPARSE_CSR2CSC_ALG1
 
-class Format(_IntEnum):
+class Format(_cyb_IntEnum):
     """
     See `cusparseFormat_t`.
     """
@@ -123,14 +134,14 @@ class Format(_IntEnum):
     BSR = CUSPARSE_FORMAT_BSR
     SLICED_ELLPACK = CUSPARSE_FORMAT_SLICED_ELLPACK
 
-class Order(_IntEnum):
+class Order(_cyb_IntEnum):
     """
     See `cusparseOrder_t`.
     """
     COL = CUSPARSE_ORDER_COL
     ROW = CUSPARSE_ORDER_ROW
 
-class IndexType(_IntEnum):
+class IndexType(_cyb_IntEnum):
     """
     See `cusparseIndexType_t`.
     """
@@ -138,26 +149,28 @@ class IndexType(_IntEnum):
     INDEX_32I = CUSPARSE_INDEX_32I
     INDEX_64I = CUSPARSE_INDEX_64I
 
-class SpMatAttribute(_IntEnum):
+class SpMatAttribute(_cyb_IntEnum):
     """
     See `cusparseSpMatAttribute_t`.
     """
     FILL_MODE = CUSPARSE_SPMAT_FILL_MODE
     DIAG_TYPE = CUSPARSE_SPMAT_DIAG_TYPE
+    STORAGE = CUSPARSE_SPMAT_STORAGE
+    SYMMETRY_TYPE = CUSPARSE_SPMAT_SYMMETRY_TYPE
 
-class SparseToDenseAlg(_IntEnum):
+class SparseToDenseAlg(_cyb_IntEnum):
     """
     See `cusparseSparseToDenseAlg_t`.
     """
     DEFAULT = CUSPARSE_SPARSETODENSE_ALG_DEFAULT
 
-class DenseToSparseAlg(_IntEnum):
+class DenseToSparseAlg(_cyb_IntEnum):
     """
     See `cusparseDenseToSparseAlg_t`.
     """
     DEFAULT = CUSPARSE_DENSETOSPARSE_ALG_DEFAULT
 
-class SpMVAlg(_IntEnum):
+class SpMVAlg(_cyb_IntEnum):
     """
     See `cusparseSpMVAlg_t`.
     """
@@ -169,19 +182,21 @@ class SpMVAlg(_IntEnum):
     SELL_ALG1 = CUSPARSE_SPMV_SELL_ALG1
     BSR_ALG1 = CUSPARSE_SPMV_BSR_ALG1
 
-class SpSVAlg(_IntEnum):
+class SpSVAlg(_cyb_IntEnum):
     """
     See `cusparseSpSVAlg_t`.
     """
     DEFAULT = CUSPARSE_SPSV_ALG_DEFAULT
+    ALG1 = CUSPARSE_SPSV_ALG1
+    ALG2 = CUSPARSE_SPSV_ALG2
 
-class SpSMAlg(_IntEnum):
+class SpSMAlg(_cyb_IntEnum):
     """
     See `cusparseSpSMAlg_t`.
     """
     DEFAULT = CUSPARSE_SPSM_ALG_DEFAULT
 
-class SpMMAlg(_IntEnum):
+class SpMMAlg(_cyb_IntEnum):
     """
     See `cusparseSpMMAlg_t`.
     """
@@ -196,7 +211,7 @@ class SpMMAlg(_IntEnum):
     BLOCKED_ELL_ALG1 = CUSPARSE_SPMM_BLOCKED_ELL_ALG1
     BSR_ALG1 = CUSPARSE_SPMM_BSR_ALG1
 
-class SpGEMMAlg(_IntEnum):
+class SpGEMMAlg(_cyb_IntEnum):
     """
     See `cusparseSpGEMMAlg_t`.
     """
@@ -207,31 +222,76 @@ class SpGEMMAlg(_IntEnum):
     ALG2 = CUSPARSE_SPGEMM_ALG2
     ALG3 = CUSPARSE_SPGEMM_ALG3
 
-class SDDMMAlg(_IntEnum):
+class SDDMMAlg(_cyb_IntEnum):
     """
     See `cusparseSDDMMAlg_t`.
     """
     DEFAULT = CUSPARSE_SDDMM_ALG_DEFAULT
 
-class SpMMOpAlg(_IntEnum):
+class SpMMOpAlg(_cyb_IntEnum):
     """
     See `cusparseSpMMOpAlg_t`.
     """
     DEFAULT = CUSPARSE_SPMM_OP_ALG_DEFAULT
 
-class SpSVUpdate(_IntEnum):
+class SpSVUpdate(_cyb_IntEnum):
     """
     See `cusparseSpSVUpdate_t`.
     """
     GENERAL = CUSPARSE_SPSV_UPDATE_GENERAL
     DIAGONAL = CUSPARSE_SPSV_UPDATE_DIAGONAL
 
-class SpSMUpdate(_IntEnum):
+class SpSMUpdate(_cyb_IntEnum):
     """
     See `cusparseSpSMUpdate_t`.
     """
     UPDATE_GENERAL = CUSPARSE_SPSM_UPDATE_GENERAL
     UPDATE_DIAGONAL = CUSPARSE_SPSM_UPDATE_DIAGONAL
+
+class SpMatStorage(_cyb_IntEnum):
+    """
+    See `cusparseSpMatStorage_t`.
+    """
+    STORE_FULL = CUSPARSE_STORE_FULL
+    STORE_LOWER = CUSPARSE_STORE_LOWER
+    STORE_UPPER = CUSPARSE_STORE_UPPER
+
+class SymmetryType(_cyb_IntEnum):
+    """
+    See `cusparseSymmetryType_t`.
+    """
+    GENERAL = CUSPARSE_GENERAL
+    SYMMETRIC = CUSPARSE_SYMMETRIC
+    HERMITIAN = CUSPARSE_HERMITIAN
+
+class ApiParam(_cyb_IntEnum):
+    """
+    See `cusparseApiParam_t`.
+    """
+    OP = CUSPARSE_PARAM_OP
+    ALG = CUSPARSE_PARAM_ALG
+    BUFFER = CUSPARSE_PARAM_BUFFER
+
+class SpMVOpAlg(_cyb_IntEnum):
+    """
+    See `cusparseSpMVOpAlg_t`.
+    """
+    DEFAULT = CUSPARSE_SPMVOP_ALG_DEFAULT
+    ALG1 = CUSPARSE_SPMVOP_ALG1
+    ALG2 = CUSPARSE_SPMVOP_ALG2
+
+class SpMatConvertAlg(_cyb_IntEnum):
+    """
+    See `cusparseSpMatConvertAlg_t`.
+    """
+    DEFAULT = CUSPARSE_SPMAT_CONVERT_ALG_DEFAULT
+
+class SpGEAMAlg(_cyb_IntEnum):
+    """
+    See `cusparseSpGEAMAlg_t`.
+    """
+    DEFAULT = CUSPARSE_SPGEAM_ALG_DEFAULT
+    ALG1 = CUSPARSE_SPGEAM_ALG1
 
 
 ###############################################################################
@@ -369,15 +429,21 @@ cpdef int get_property(int type) except? -1:
 
 cpdef str get_error_name(int status):
     """See `cusparseGetErrorName`."""
+    cdef const char *_output_cstr_
     cdef bytes _output_
-    _output_ = cusparseGetErrorName(<_Status>status)
+    with nogil:
+        _output_cstr_ = cusparseGetErrorName(<_Status>status)
+    _output_ = _output_cstr_
     return _output_.decode()
 
 
 cpdef str get_error_string(int status):
     """See `cusparseGetErrorString`."""
+    cdef const char *_output_cstr_
     cdef bytes _output_
-    _output_ = cusparseGetErrorString(<_Status>status)
+    with nogil:
+        _output_cstr_ = cusparseGetErrorString(<_Status>status)
+    _output_ = _output_cstr_
     return _output_.decode()
 
 
@@ -470,7 +536,10 @@ cpdef set_mat_type(intptr_t descr_a, int type):
 
 cpdef int get_mat_type(intptr_t descr_a) except? -1:
     """See `cusparseGetMatType`."""
-    return <int>cusparseGetMatType(<const MatDescr>descr_a)
+    cdef int ret
+    with nogil:
+        ret = <int>cusparseGetMatType(<const MatDescr>descr_a)
+    return ret
 
 
 cpdef set_mat_fill_mode(intptr_t descr_a, int fill_mode):
@@ -482,7 +551,10 @@ cpdef set_mat_fill_mode(intptr_t descr_a, int fill_mode):
 
 cpdef int get_mat_fill_mode(intptr_t descr_a) except? -1:
     """See `cusparseGetMatFillMode`."""
-    return <int>cusparseGetMatFillMode(<const MatDescr>descr_a)
+    cdef int ret
+    with nogil:
+        ret = <int>cusparseGetMatFillMode(<const MatDescr>descr_a)
+    return ret
 
 
 cpdef set_mat_diag_type(intptr_t descr_a, int diag_type):
@@ -494,7 +566,10 @@ cpdef set_mat_diag_type(intptr_t descr_a, int diag_type):
 
 cpdef int get_mat_diag_type(intptr_t descr_a) except? -1:
     """See `cusparseGetMatDiagType`."""
-    return <int>cusparseGetMatDiagType(<const MatDescr>descr_a)
+    cdef int ret
+    with nogil:
+        ret = <int>cusparseGetMatDiagType(<const MatDescr>descr_a)
+    return ret
 
 
 cpdef set_mat_index_base(intptr_t descr_a, int base):
@@ -506,7 +581,10 @@ cpdef set_mat_index_base(intptr_t descr_a, int base):
 
 cpdef int get_mat_index_base(intptr_t descr_a) except? -1:
     """See `cusparseGetMatIndexBase`."""
-    return <int>cusparseGetMatIndexBase(<const MatDescr>descr_a)
+    cdef int ret
+    with nogil:
+        ret = <int>cusparseGetMatIndexBase(<const MatDescr>descr_a)
+    return ret
 
 
 cpdef intptr_t create_csric02_info() except? 0:
@@ -3232,13 +3310,15 @@ cpdef csr_set_strided_batch(intptr_t sp_mat_descr, int batch_count, int64_t offs
 cdef dict sp_mat_attribute_sizes = {
     CUSPARSE_SPMAT_FILL_MODE: _numpy.int32,
     CUSPARSE_SPMAT_DIAG_TYPE: _numpy.int32,
+    CUSPARSE_SPMAT_STORAGE: _numpy.int32,
+    CUSPARSE_SPMAT_SYMMETRY_TYPE: _numpy.int32,
 }
 
 cpdef get_sp_mat_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding SpMatAttribute attribute.
+    """Get the Python data type of the corresponding :class:`SpMatAttribute` attribute.
 
     Args:
-        attr (SpMatAttribute): The attribute to query.
+        attr (:class:`SpMatAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -3985,11 +4065,11 @@ cpdef sp_sm_update_matrix(intptr_t handle, intptr_t spsm_descr, intptr_t new_val
     check_status(__status__)
 
 
-cpdef intptr_t sp_mv_op_create_descr(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t buffer) except? 0:
+cpdef intptr_t sp_mv_op_create_descr(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type, int alg, intptr_t buffer) except? 0:
     """See `cusparseSpMVOp_createDescr`."""
     cdef SpMVOpDescr desc
     with nogil:
-        __status__ = cusparseSpMVOp_createDescr(<Handle>handle, &desc, <_Operation>op_a, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <DnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, <void*>buffer)
+        __status__ = cusparseSpMVOp_createDescr(<Handle>handle, &desc, <_Operation>op_a, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <DnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, <_SpMVOpAlg>alg, <void*>buffer)
     check_status(__status__)
     return <intptr_t>desc
 
@@ -4031,10 +4111,187 @@ cpdef sp_mv_op(intptr_t handle, intptr_t plan, intptr_t alpha, intptr_t beta, in
     check_status(__status__)
 
 
-cpdef size_t sp_mv_op_buffer_size(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type) except? 0:
+cpdef size_t sp_mv_op_buffer_size(intptr_t handle, int op_a, intptr_t mat_a, intptr_t vec_x, intptr_t vec_y, intptr_t vec_z, int compute_type, int alg) except? 0:
     """See `cusparseSpMVOp_bufferSize`."""
     cdef size_t buffer_size
     with nogil:
-        __status__ = cusparseSpMVOp_bufferSize(<Handle>handle, <_Operation>op_a, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <DnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, &buffer_size)
+        __status__ = cusparseSpMVOp_bufferSize(<Handle>handle, <_Operation>op_a, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <DnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, <_SpMVOpAlg>alg, &buffer_size)
     check_status(__status__)
     return buffer_size
+
+
+cpdef intptr_t sp_mv_create_descr() except? 0:
+    """See `cusparseSpMV_createDescr`."""
+    cdef SpMVDescr descr
+    with nogil:
+        __status__ = cusparseSpMV_createDescr(&descr)
+    check_status(__status__)
+    return <intptr_t>descr
+
+
+cpdef sp_mv_destroy_descr(intptr_t descr):
+    """See `cusparseSpMV_destroyDescr`."""
+    with nogil:
+        __status__ = cusparseSpMV_destroyDescr(<SpMVDescr>descr)
+    check_status(__status__)
+
+
+######################### Python specific utility #########################
+
+cdef dict api_param_sizes = {
+    CUSPARSE_PARAM_OP: _numpy.int32,
+    CUSPARSE_PARAM_ALG: _numpy.int32,
+    CUSPARSE_PARAM_BUFFER: _numpy.intp,
+}
+
+cpdef get_api_param_dtype(int attr):
+    """Get the Python data type of the corresponding :class:`ApiParam` attribute.
+
+    Args:
+        attr (:class:`ApiParam`): The attribute to query.
+
+    Returns:
+        The data type of the queried attribute.
+
+    .. note:: This API has no C counterpart and is a convenient helper for
+        allocating memory for :func:`sp_mv_descr_get_param`, :func:`sp_mv_descr_set_param`.
+    """
+    return api_param_sizes[attr]
+
+###########################################################################
+
+cpdef sp_mv_descr_set_param(intptr_t descr, int param, intptr_t data, size_t data_size):
+    """See `cusparseSpMVDescrSetParam`."""
+    with nogil:
+        __status__ = cusparseSpMVDescrSetParam(<SpMVDescr>descr, <_ApiParam>param, <void*>data, data_size)
+    check_status(__status__)
+
+
+cpdef sp_mv_descr_get_param(intptr_t descr, int param, intptr_t data, size_t data_size):
+    """See `cusparseSpMVDescrGetParam`."""
+    with nogil:
+        __status__ = cusparseSpMVDescrGetParam(<SpMVDescr>descr, <_ApiParam>param, <void*>data, data_size)
+    check_status(__status__)
+
+
+cpdef sp_mv_generic(intptr_t handle, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t descr):
+    """See `cusparseSpMVGeneric`."""
+    with nogil:
+        __status__ = cusparseSpMVGeneric(<Handle>handle, <const void*>alpha, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <const void*>beta, <ConstDnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, <SpMVDescr>descr)
+    check_status(__status__)
+
+
+cpdef size_t sp_mv_generic_buffer_size(intptr_t handle, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t descr) except? 0:
+    """See `cusparseSpMVGeneric_bufferSize`."""
+    cdef size_t buffer_size
+    with nogil:
+        __status__ = cusparseSpMVGeneric_bufferSize(<Handle>handle, <const void*>alpha, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <const void*>beta, <ConstDnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, <SpMVDescr>descr, &buffer_size)
+    check_status(__status__)
+    return buffer_size
+
+
+cpdef sp_mv_generic_preprocess(intptr_t handle, intptr_t alpha, intptr_t mat_a, intptr_t vec_x, intptr_t beta, intptr_t vec_y, intptr_t vec_z, int compute_type, intptr_t descr):
+    """See `cusparseSpMVGeneric_preprocess`."""
+    with nogil:
+        __status__ = cusparseSpMVGeneric_preprocess(<Handle>handle, <const void*>alpha, <ConstSpMatDescr>mat_a, <ConstDnVecDescr>vec_x, <const void*>beta, <ConstDnVecDescr>vec_y, <DnVecDescr>vec_z, <DataType>compute_type, <SpMVDescr>descr)
+    check_status(__status__)
+
+
+cpdef sp_mat_get_sizes(intptr_t sp_mat_descr, intptr_t sizes):
+    """See `cusparseSpMatGetSizes`."""
+    with nogil:
+        __status__ = cusparseSpMatGetSizes(<ConstSpMatDescr>sp_mat_descr, <cusparseSpMatSizes_t*>sizes)
+    check_status(__status__)
+
+
+cpdef sp_mat_set_pointers(intptr_t sp_mat_descr, intptr_t pointers):
+    """See `cusparseSpMatSetPointers`."""
+    with nogil:
+        __status__ = cusparseSpMatSetPointers(<SpMatDescr>sp_mat_descr, <const cusparseSpMatPointers_t*>pointers)
+    check_status(__status__)
+
+
+cpdef sp_mat_get_pointers(intptr_t sp_mat_descr, intptr_t pointers):
+    """See `cusparseSpMatGetPointers`."""
+    with nogil:
+        __status__ = cusparseSpMatGetPointers(<SpMatDescr>sp_mat_descr, <cusparseSpMatPointers_t*>pointers)
+    check_status(__status__)
+
+
+cpdef intptr_t sp_mat_convert_descr_create() except? 0:
+    """See `cusparseSpMatConvertDescrCreate`."""
+    cdef SpMatConvertDescr descr
+    with nogil:
+        __status__ = cusparseSpMatConvertDescrCreate(&descr)
+    check_status(__status__)
+    return <intptr_t>descr
+
+
+cpdef sp_mat_convert_descr_destroy(intptr_t descr):
+    """See `cusparseSpMatConvertDescrDestroy`."""
+    with nogil:
+        __status__ = cusparseSpMatConvertDescrDestroy(<SpMatConvertDescr>descr)
+    check_status(__status__)
+
+
+cpdef size_t sp_mat_convert_buffer_size(intptr_t handle, int op_a, intptr_t source_descr, intptr_t target_descr, int copy_values, int alg, intptr_t convert_descr) except? 0:
+    """See `cusparseSpMatConvert_bufferSize`."""
+    cdef size_t buffer_size
+    with nogil:
+        __status__ = cusparseSpMatConvert_bufferSize(<Handle>handle, <_Operation>op_a, <ConstSpMatDescr>source_descr, <SpMatDescr>target_descr, <_Action>copy_values, <_SpMatConvertAlg>alg, <SpMatConvertDescr>convert_descr, &buffer_size)
+    check_status(__status__)
+    return buffer_size
+
+
+cpdef sp_mat_convert_analysis(intptr_t handle, int op_a, intptr_t source_descr, intptr_t target_descr, int copy_values, int alg, intptr_t convert_descr, intptr_t external_buffer):
+    """See `cusparseSpMatConvert_analysis`."""
+    with nogil:
+        __status__ = cusparseSpMatConvert_analysis(<Handle>handle, <_Operation>op_a, <ConstSpMatDescr>source_descr, <SpMatDescr>target_descr, <_Action>copy_values, <_SpMatConvertAlg>alg, <SpMatConvertDescr>convert_descr, <void*>external_buffer)
+    check_status(__status__)
+
+
+cpdef sp_mat_convert(intptr_t handle, int op_a, intptr_t source_descr, intptr_t target_descr, int copy_values, int alg, intptr_t convert_descr, intptr_t external_buffer):
+    """See `cusparseSpMatConvert`."""
+    with nogil:
+        __status__ = cusparseSpMatConvert(<Handle>handle, <_Operation>op_a, <ConstSpMatDescr>source_descr, <SpMatDescr>target_descr, <_Action>copy_values, <_SpMatConvertAlg>alg, <SpMatConvertDescr>convert_descr, <void*>external_buffer)
+    check_status(__status__)
+
+
+cpdef intptr_t sp_geam_create_descr() except? 0:
+    """See `cusparseSpGEAM_createDescr`."""
+    cdef SpGEAMDescr descr
+    with nogil:
+        __status__ = cusparseSpGEAM_createDescr(&descr)
+    check_status(__status__)
+    return <intptr_t>descr
+
+
+cpdef sp_geam_destroy_descr(intptr_t descr):
+    """See `cusparseSpGEAM_destroyDescr`."""
+    with nogil:
+        __status__ = cusparseSpGEAM_destroyDescr(<SpGEAMDescr>descr)
+    check_status(__status__)
+
+
+cpdef size_t sp_geam_buffer_size(intptr_t handle, int op_a, int op_b, intptr_t alpha, intptr_t mat_a, intptr_t beta, intptr_t mat_b, intptr_t mat_c, int compute_type, int alg, intptr_t spgeam_descr) except? 0:
+    """See `cusparseSpGEAM_bufferSize`."""
+    cdef size_t buffer_size
+    with nogil:
+        __status__ = cusparseSpGEAM_bufferSize(<Handle>handle, <_Operation>op_a, <_Operation>op_b, <const void*>alpha, <SpMatDescr>mat_a, <const void*>beta, <SpMatDescr>mat_b, <SpMatDescr>mat_c, <DataType>compute_type, <_SpGEAMAlg>alg, <SpGEAMDescr>spgeam_descr, &buffer_size)
+    check_status(__status__)
+    return buffer_size
+
+
+cpdef sp_geam_nnz(intptr_t handle, int op_a, int op_b, intptr_t alpha, intptr_t mat_a, intptr_t beta, intptr_t mat_b, intptr_t mat_c, int compute_type, int alg, intptr_t spgeam_descr, intptr_t external_buffer):
+    """See `cusparseSpGEAM_nnz`."""
+    with nogil:
+        __status__ = cusparseSpGEAM_nnz(<Handle>handle, <_Operation>op_a, <_Operation>op_b, <const void*>alpha, <SpMatDescr>mat_a, <const void*>beta, <SpMatDescr>mat_b, <SpMatDescr>mat_c, <DataType>compute_type, <_SpGEAMAlg>alg, <SpGEAMDescr>spgeam_descr, <void*>external_buffer)
+    check_status(__status__)
+
+
+cpdef sp_geam(intptr_t handle, int op_a, int op_b, intptr_t alpha, intptr_t mat_a, intptr_t beta, intptr_t mat_b, intptr_t mat_c, int compute_type, int alg, intptr_t spgeam_descr, intptr_t external_buffer):
+    """See `cusparseSpGEAM`."""
+    with nogil:
+        __status__ = cusparseSpGEAM(<Handle>handle, <_Operation>op_a, <_Operation>op_b, <const void*>alpha, <SpMatDescr>mat_a, <const void*>beta, <SpMatDescr>mat_b, <SpMatDescr>mat_c, <DataType>compute_type, <_SpGEAMAlg>alg, <SpGEAMDescr>spgeam_descr, <void*>external_buffer)
+    check_status(__status__)
+del _cyb_IntEnum

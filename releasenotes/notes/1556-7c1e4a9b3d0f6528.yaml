@@ -1,0 +1,12 @@
+---
+features:
+  - >
+    ``nvmath.linalg.SymmetricMatrixQualifier`` and
+    ``nvmath.linalg.HermitianMatrixQualifier`` accept a new
+    ``positive_definite`` keyword, which records the user-supplied guarantee in
+    the new ``properties`` field of ``nvmath.linalg.matrix_qualifiers_dtype``.
+  - >
+    ``nvmath.linalg.matrix_qualifiers_dtype`` gained a ``properties`` field
+    carrying the value guarantees asserted through a qualifier's keyword
+    arguments. Its default asserts nothing, so qualifiers built without the new
+    keyword behave exactly as before.

@@ -23,10 +23,7 @@ try:
 except ImportError:
     torch = None
 
-import contextlib
-
 import nvmath  # noqa: E402
-from nvmath.internal import utils
 
 from .utils.axes_utils import (  # noqa: E402
     framework_dtype,
@@ -47,6 +44,7 @@ from .utils.check_helpers import (  # noqa: E402
     get_fft_ref,
     get_ifft_c2r_options,
     get_scaled,
+    intercept_blocking_syncs,
     intercept_device_id,
     unfold,
     use_stream,
@@ -410,21 +408,7 @@ def test_fft_ifft_overlap(
     ],
 )
 def test_ifft_fft_blocking(seeder, monkeypatch, framework, exec_backend, mem_backend, dtype, blocking, shape_kind, shape):
-    synchronization_num = 0
-
-    original_cuda_call_ctx = utils.cuda_call_ctx
-
-    @contextlib.contextmanager
-    def mock_cuda_call_ctx(stream_holder, blocking=True, timing=True):
-        nonlocal synchronization_num
-
-        with original_cuda_call_ctx(stream_holder, blocking, timing) as (end, time):
-            yield end, time
-
-        if blocking:
-            synchronization_num += 1
-
-    monkeypatch.setattr(utils, "cuda_call_ctx", mock_cuda_call_ctx)
+    syncs = intercept_blocking_syncs(monkeypatch)
 
     sample = get_random_input_data(framework, (shape,), dtype, mem_backend)
     sample_fft_ref = get_fft_ref(sample)
@@ -464,12 +448,15 @@ def test_ifft_fft_blocking(seeder, monkeypatch, framework, exec_backend, mem_bac
             exec_backend=exec_backend,
         )
 
+    # One plan and one execution per fft/ifft call above; both follow the blocking option.
+    num_ffts = 1 + is_complex(dtype)
+    # CPU memory forces blocking no matter what the option says.
     if mem_backend == MemBackend.cpu or blocking == OptFftBlocking.true:
-        # 2x for plan creation and fft execution
-        expected_syncs = (1 + is_complex(dtype)) * 2
+        expected_syncs = num_ffts
     else:
-        expected_syncs = 1 + is_complex(dtype)  # 2x for plan creation only
-    assert_eq(synchronization_num, expected_syncs)
+        expected_syncs = 0
+    assert_eq(syncs["plan"], expected_syncs)
+    assert_eq(syncs["execute"], expected_syncs)
 
 
 @pytest.mark.parametrize(

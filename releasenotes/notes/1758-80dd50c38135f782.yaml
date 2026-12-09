@@ -1,0 +1,23 @@
+---
+features:
+  - |
+    :class:`nvmath.sparse.Matmul` has a new :attr:`~nvmath.sparse.Matmul.backend`
+    property that reports the backend selected by the latest
+    :meth:`~nvmath.sparse.Matmul.plan` call as a :class:`nvmath.sparse.MatmulBackend`
+    value: code generation, cuSPARSE, or cuSPARSELt.
+fixes:
+  - |
+    Fixed :meth:`nvmath.sparse.Matmul.reset_operands` handling of changes to the
+    number of stored elements in sparse operand ``a``. Previously, resetting ``a``
+    before :meth:`~nvmath.sparse.Matmul.plan` could reject a valid operand or accept
+    one with the wrong number of stored elements, and resetting a host operand ``a``
+    with a different number of stored elements before planning or when using code
+    generation could fail. With cuSPARSE or cuSPARSELt, a new ``a`` must match the
+    number of stored elements used when planning; before planning or with code
+    generation, a different number of stored elements is accepted for both host and
+    device operands.
+  - |
+    Executing a :class:`nvmath.sparse.Matmul` could use operands from an earlier plan, or
+    fail, if it was planned again after switching from code generation back to library
+    dispatch, or after a failed :meth:`~nvmath.sparse.Matmul.plan` call. It now uses the
+    current operands.

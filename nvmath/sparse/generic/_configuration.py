@@ -7,6 +7,7 @@ __all__ = [
     "MatmulOptions",
     "matrix_qualifiers_dtype",
     "ComputeType",
+    "MatmulBackend",
 ]
 
 import dataclasses
@@ -17,9 +18,10 @@ from typing import Literal
 import numpy as _np
 
 from nvmath._internal import templates
+from nvmath._internal.workspace import WorkspaceAllocator
 from nvmath._utils import CudaDataType
+from nvmath.internal import utils
 from nvmath.internal.mem_limit import check_memory_str
-from nvmath.memory import BaseCUDAMemoryManager, BaseCUDAMemoryManagerAsync
 
 
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
@@ -55,6 +57,7 @@ class ExecutionCPU(templates.ExecutionCPU):
     pass
 
 
+@utils.docstring_decorator(utils.COMMON_SHARED_DOC_MAP, skip_missing=True)
 @dataclasses.dataclass
 class MatmulOptions:
     """A data class for providing options to the :class:`Matmul` object and the wrapper
@@ -83,10 +86,7 @@ class MatmulOptions:
             to ensure that the user doesn't inadvertently use the result before it becomes
             available. The default is ``"auto"``.
 
-        allocator: An object that supports the :class:`BaseCUDAMemoryManager` protocol, used
-            to draw device memory. If an allocator is not provided, a memory allocator from
-            the library package will be used (:func:`torch.cuda.caching_allocator_alloc` for
-            PyTorch operands, :func:`cupy.cuda.alloc` otherwise).
+        allocator: {allocator}
 
     .. seealso::
        :class:`Matmul`, :func:`matmul`
@@ -97,7 +97,7 @@ class MatmulOptions:
     logger: Logger | None = None
     memory_limit: int | str | None = r"80%"
     blocking: Literal[True, "auto"] = "auto"
-    allocator: BaseCUDAMemoryManager | None = None
+    allocator: WorkspaceAllocator | None = None
 
     def __post_init__(self):
         #  Defer computing the memory limit till we know the device the operands are on.
@@ -113,8 +113,11 @@ class MatmulOptions:
         if self.blocking not in (True, "auto"):
             raise ValueError("The value specified for blocking must be either True or 'auto'.")
 
-        if self.allocator is not None and not isinstance(self.allocator, BaseCUDAMemoryManager | BaseCUDAMemoryManagerAsync):
-            raise TypeError("The allocator must be an object of type that fulfills the BaseCUDAMemoryManager protocol.")
+        if self.allocator is not None and not isinstance(self.allocator, WorkspaceAllocator):
+            raise TypeError(
+                "The allocator must be an object of type that fulfills the BaseCUDAMemoryManager protocol, "
+                "or a cuda.core.MemoryResource."
+            )
 
 
 matrix_qualifiers_dtype = _np.dtype([("is_transpose", "<i4"), ("is_conjugate", "<i4")])
@@ -127,3 +130,19 @@ class ComputeType(IntEnum):
     CUDA_C_32F = CudaDataType.CUDA_C_32F
     CUDA_R_64F = CudaDataType.CUDA_R_64F
     CUDA_C_64F = CudaDataType.CUDA_C_64F
+
+
+class MatmulBackend(IntEnum):
+    """The backend that executes a planned :class:`Matmul`, as reported by
+    :attr:`Matmul.backend`.
+
+    .. seealso::
+       :attr:`Matmul.backend`, :meth:`Matmul.plan`, :meth:`Matmul.reset_operands`
+    """
+
+    #: A kernel generated for the operands and compiled just-in-time.
+    CODEGEN = 0
+    #: The cuSPARSE library.
+    CUSPARSE = 1
+    #: The cuSPARSELt library, used for binary structured 2:4 operands.
+    CUSPARSELT = 2

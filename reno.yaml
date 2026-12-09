@@ -33,6 +33,7 @@ sections:
   - [features, New Features]
   - [fixes, Bugs Fixed]
   - [api, Breaking Changes]
+  - [experimental, Breaking Changes in Experimental Python APIs]
   - [doc, Documentation Changes]
   - [dependencies, Dependency Changes]
   - [deprecations, Deprecations]
@@ -43,21 +44,23 @@ sections:
 # `issues` is intentionally excluded — known issues should not drive a bump.
 semver_major: [api]
 semver_minor: [features, deprecations]
-semver_patch: [fixes, security, doc]
+semver_patch: [fixes, security, dependencies]
 
 prelude_section_name: release_summary
 template: |
   ---
   # Uncomment a section header and replace with your own note.
-  #release_summary:
+  #release_summary: Summarize release here; only one summary is allowed.
   #api:
   #  - Backward incompatible changes
+  #experimental:
+  #  - Backward incompatible changes in experimental APIs
   #features:
   #  - Non-breaking additions or performance improvements
   #dependencies:
   #  - Dependency change announcements
   #deprecations:
-  #  - Announcements of deprecations
+  #  - Announcements of deprecations (breaks in a future version)
   #fixes:
   #  - Bug fixes only
   #issues:

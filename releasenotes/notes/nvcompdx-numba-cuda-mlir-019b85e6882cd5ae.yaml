@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    The nvCOMPDx device functions (:class:`nvmath.device.Compressor`) can be called from
+    ``numba-cuda-mlir`` kernels with
+    ``Compressor.execute(input, output, input_size, output_size, shmem, tmp)``. The
+    compressor traits are also available inside kernels. New examples, mirroring the
+    nvCOMPDx samples in CUDALibrarySamples, cover warp-level LZ4, LZ4 interoperability
+    with the CPU, block-level ANS, and fused ANS decompression with a reduction.

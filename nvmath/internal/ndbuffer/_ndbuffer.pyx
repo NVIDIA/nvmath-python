@@ -14,6 +14,7 @@ from ..memory cimport (
 )
 from .._bindings cimport memcpy_async, memset_async, stream_sync
 from ._copy_kernel cimport launch_copy_kernel
+from nvmath._internal._numpy_utils cimport get_numpy_ndarray_ptr
 
 import threading
 
@@ -735,7 +736,7 @@ cdef NDBuffer view_of_numpy(object array):
     cdef StridedLayout layout = StridedLayout.__new__(StridedLayout)
     layout.init_from_tuple(array.itemsize, array.shape, array.strides, divide_strides=True)
     cdef NDBuffer out = NDBuffer.__new__(NDBuffer)
-    out.init_from_data(layout, array, array.ctypes.data, _dtype_to_name(array.dtype), NDBUFFER_CPU_DEVICE_ID)
+    out.init_from_data(layout, array, get_numpy_ndarray_ptr(array), _dtype_to_name(array.dtype), NDBUFFER_CPU_DEVICE_ID)
     out.numpy_view = array
     out.has_supported_dtype = True
     return out
@@ -856,7 +857,7 @@ cdef object get_item(NDBuffer ndbuf, object stream=None):
     if layout.get_volume() != 1:
         raise ValueError("Only tensors of volume 1 can be converted to a Python scalar.")
     cdef np_scalar = _numpy.empty((), dtype=_name_to_dtype(ndbuf.dtype_name))
-    memcpy_async(np_scalar.ctypes.data, ndbuf.data_ptr, layout.base.itemsize, stream_ptr)
+    memcpy_async(get_numpy_ndarray_ptr(np_scalar), ndbuf.data_ptr, layout.base.itemsize, stream_ptr)
     stream_sync(stream_ptr)
     return np_scalar.item()
 
@@ -1319,7 +1320,7 @@ cdef object _allocate_data(intptr_t &out_data_ptr, int device_id, int64_t size, 
     if memory_resource is None:
         if device_id == NDBUFFER_CPU_DEVICE_ID:
             data = _empty_numpy_data(size)
-            out_data_ptr = data.ctypes.data
+            out_data_ptr = get_numpy_ndarray_ptr(data)
             return data
         memory_resource = get_device_memory_resource(device_id)
     data = allocate_from_mr(memory_resource, size, _get_stream_obj(stream), device_id, logger)

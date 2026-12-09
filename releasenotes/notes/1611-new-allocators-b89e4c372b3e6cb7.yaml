@@ -1,0 +1,21 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+features:
+  - :class:`cuda.core.MemoryResource` is now accepted for Stateful APIs as allocator.
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+doc:
+  - :class:`~nvmath.BaseCUDAMemoryManagerAsync` is now documented as an accepted protocol for
+    Stateful API allocators; it was previously accepted, but undocumented.

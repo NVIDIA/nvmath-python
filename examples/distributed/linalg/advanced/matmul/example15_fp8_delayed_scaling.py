@@ -99,7 +99,8 @@ with nvmath.distributed.linalg.advanced.Matmul(
                 f"amax={amax:.2f}, {clamped_percent:.02f}% of values were clamped to the max value."
             )
 
-        torch.cuda.default_stream().synchronize()
+        with torch.cuda.device(device_id):
+            torch.cuda.default_stream().synchronize()
 
         # Update 'd' scale for the next iteration
         dscale[:] = max_representable_value / amax

@@ -3,6 +3,8 @@
 
 # <<<< PREAMBLE CONTENT >>>>
 
+from libc.stdint cimport intptr_t
+
 cdef extern from * nogil:
     """
     #if defined(_MSC_VER) && !defined(__clang__)
@@ -38,8 +40,6 @@ cdef extern from * nogil:
 cdef extern from "<dlfcn.h>":
     void* _cyb_dlsym "dlsym"(void*, const char*) nogil
     const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
-
-from libc.stdint cimport intptr_t
 
 import threading as _cyb_threading
 
@@ -172,6 +172,26 @@ cdef void* __cublasdxFinalizeCodes = NULL
 cdef void* __cufftdxFinalizeCodes = NULL
 cdef void* __cusolverdxFinalizeCodes = NULL
 cdef void* __curanddxFinalizeCodes = NULL
+cdef void* __nvcompdxGetVersion = NULL
+cdef void* __nvcompdxCreateDescriptor = NULL
+cdef void* __nvcompdxSetOperatorInt64 = NULL
+cdef void* __nvcompdxSetOperatorInt64s = NULL
+cdef void* __nvcompdxSetOptionStr = NULL
+cdef void* __nvcompdxGetTraitInt64 = NULL
+cdef void* __nvcompdxGetTraitInt64s = NULL
+cdef void* __nvcompdxGetTraitStrSize = NULL
+cdef void* __nvcompdxGetTraitStr = NULL
+cdef void* __nvcompdxGetLTOIRSize = NULL
+cdef void* __nvcompdxGetLTOIR = NULL
+cdef void* __nvcompdxGetUniversalFATBINSize = NULL
+cdef void* __nvcompdxGetUniversalFATBIN = NULL
+cdef void* __nvcompdxFinalizeCode = NULL
+cdef void* __nvcompdxFinalizeCodes = NULL
+cdef void* __nvcompdxDestroyDescriptor = NULL
+cdef void* __nvcompdxOperatorTypeToStr = NULL
+cdef void* __nvcompdxTraitTypeToStr = NULL
+cdef void* __nvcompdxAlgorithmToStr = NULL
+cdef void* __nvcompdxDirectionToStr = NULL
 
 cdef int _init_mathdx() except -1 nogil:
     global _cyb___py_mathdx_init
@@ -963,6 +983,146 @@ cdef int _init_mathdx() except -1 nogil:
                 handle = load_library()
             __curanddxFinalizeCodes = _cyb_dlsym(handle, 'curanddxFinalizeCodes')
 
+        global __nvcompdxGetVersion
+        __nvcompdxGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetVersion')
+        if __nvcompdxGetVersion == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetVersion = _cyb_dlsym(handle, 'nvcompdxGetVersion')
+
+        global __nvcompdxCreateDescriptor
+        __nvcompdxCreateDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxCreateDescriptor')
+        if __nvcompdxCreateDescriptor == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxCreateDescriptor = _cyb_dlsym(handle, 'nvcompdxCreateDescriptor')
+
+        global __nvcompdxSetOperatorInt64
+        __nvcompdxSetOperatorInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxSetOperatorInt64')
+        if __nvcompdxSetOperatorInt64 == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxSetOperatorInt64 = _cyb_dlsym(handle, 'nvcompdxSetOperatorInt64')
+
+        global __nvcompdxSetOperatorInt64s
+        __nvcompdxSetOperatorInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxSetOperatorInt64s')
+        if __nvcompdxSetOperatorInt64s == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxSetOperatorInt64s = _cyb_dlsym(handle, 'nvcompdxSetOperatorInt64s')
+
+        global __nvcompdxSetOptionStr
+        __nvcompdxSetOptionStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxSetOptionStr')
+        if __nvcompdxSetOptionStr == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxSetOptionStr = _cyb_dlsym(handle, 'nvcompdxSetOptionStr')
+
+        global __nvcompdxGetTraitInt64
+        __nvcompdxGetTraitInt64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetTraitInt64')
+        if __nvcompdxGetTraitInt64 == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetTraitInt64 = _cyb_dlsym(handle, 'nvcompdxGetTraitInt64')
+
+        global __nvcompdxGetTraitInt64s
+        __nvcompdxGetTraitInt64s = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetTraitInt64s')
+        if __nvcompdxGetTraitInt64s == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetTraitInt64s = _cyb_dlsym(handle, 'nvcompdxGetTraitInt64s')
+
+        global __nvcompdxGetTraitStrSize
+        __nvcompdxGetTraitStrSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetTraitStrSize')
+        if __nvcompdxGetTraitStrSize == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetTraitStrSize = _cyb_dlsym(handle, 'nvcompdxGetTraitStrSize')
+
+        global __nvcompdxGetTraitStr
+        __nvcompdxGetTraitStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetTraitStr')
+        if __nvcompdxGetTraitStr == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetTraitStr = _cyb_dlsym(handle, 'nvcompdxGetTraitStr')
+
+        global __nvcompdxGetLTOIRSize
+        __nvcompdxGetLTOIRSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetLTOIRSize')
+        if __nvcompdxGetLTOIRSize == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetLTOIRSize = _cyb_dlsym(handle, 'nvcompdxGetLTOIRSize')
+
+        global __nvcompdxGetLTOIR
+        __nvcompdxGetLTOIR = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetLTOIR')
+        if __nvcompdxGetLTOIR == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetLTOIR = _cyb_dlsym(handle, 'nvcompdxGetLTOIR')
+
+        global __nvcompdxGetUniversalFATBINSize
+        __nvcompdxGetUniversalFATBINSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetUniversalFATBINSize')
+        if __nvcompdxGetUniversalFATBINSize == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetUniversalFATBINSize = _cyb_dlsym(handle, 'nvcompdxGetUniversalFATBINSize')
+
+        global __nvcompdxGetUniversalFATBIN
+        __nvcompdxGetUniversalFATBIN = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxGetUniversalFATBIN')
+        if __nvcompdxGetUniversalFATBIN == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxGetUniversalFATBIN = _cyb_dlsym(handle, 'nvcompdxGetUniversalFATBIN')
+
+        global __nvcompdxFinalizeCode
+        __nvcompdxFinalizeCode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxFinalizeCode')
+        if __nvcompdxFinalizeCode == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxFinalizeCode = _cyb_dlsym(handle, 'nvcompdxFinalizeCode')
+
+        global __nvcompdxFinalizeCodes
+        __nvcompdxFinalizeCodes = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxFinalizeCodes')
+        if __nvcompdxFinalizeCodes == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxFinalizeCodes = _cyb_dlsym(handle, 'nvcompdxFinalizeCodes')
+
+        global __nvcompdxDestroyDescriptor
+        __nvcompdxDestroyDescriptor = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxDestroyDescriptor')
+        if __nvcompdxDestroyDescriptor == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxDestroyDescriptor = _cyb_dlsym(handle, 'nvcompdxDestroyDescriptor')
+
+        global __nvcompdxOperatorTypeToStr
+        __nvcompdxOperatorTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxOperatorTypeToStr')
+        if __nvcompdxOperatorTypeToStr == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxOperatorTypeToStr = _cyb_dlsym(handle, 'nvcompdxOperatorTypeToStr')
+
+        global __nvcompdxTraitTypeToStr
+        __nvcompdxTraitTypeToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxTraitTypeToStr')
+        if __nvcompdxTraitTypeToStr == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxTraitTypeToStr = _cyb_dlsym(handle, 'nvcompdxTraitTypeToStr')
+
+        global __nvcompdxAlgorithmToStr
+        __nvcompdxAlgorithmToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxAlgorithmToStr')
+        if __nvcompdxAlgorithmToStr == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxAlgorithmToStr = _cyb_dlsym(handle, 'nvcompdxAlgorithmToStr')
+
+        global __nvcompdxDirectionToStr
+        __nvcompdxDirectionToStr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'nvcompdxDirectionToStr')
+        if __nvcompdxDirectionToStr == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __nvcompdxDirectionToStr = _cyb_dlsym(handle, 'nvcompdxDirectionToStr')
+
         _cyb_atomic_int_store(<int *>&_cyb___py_mathdx_init, 1)
         return 0
 
@@ -1315,6 +1475,66 @@ cpdef dict _inspect_function_pointers():
 
     global __curanddxFinalizeCodes
     data["__curanddxFinalizeCodes"] = <intptr_t>__curanddxFinalizeCodes
+
+    global __nvcompdxGetVersion
+    data["__nvcompdxGetVersion"] = <intptr_t>__nvcompdxGetVersion
+
+    global __nvcompdxCreateDescriptor
+    data["__nvcompdxCreateDescriptor"] = <intptr_t>__nvcompdxCreateDescriptor
+
+    global __nvcompdxSetOperatorInt64
+    data["__nvcompdxSetOperatorInt64"] = <intptr_t>__nvcompdxSetOperatorInt64
+
+    global __nvcompdxSetOperatorInt64s
+    data["__nvcompdxSetOperatorInt64s"] = <intptr_t>__nvcompdxSetOperatorInt64s
+
+    global __nvcompdxSetOptionStr
+    data["__nvcompdxSetOptionStr"] = <intptr_t>__nvcompdxSetOptionStr
+
+    global __nvcompdxGetTraitInt64
+    data["__nvcompdxGetTraitInt64"] = <intptr_t>__nvcompdxGetTraitInt64
+
+    global __nvcompdxGetTraitInt64s
+    data["__nvcompdxGetTraitInt64s"] = <intptr_t>__nvcompdxGetTraitInt64s
+
+    global __nvcompdxGetTraitStrSize
+    data["__nvcompdxGetTraitStrSize"] = <intptr_t>__nvcompdxGetTraitStrSize
+
+    global __nvcompdxGetTraitStr
+    data["__nvcompdxGetTraitStr"] = <intptr_t>__nvcompdxGetTraitStr
+
+    global __nvcompdxGetLTOIRSize
+    data["__nvcompdxGetLTOIRSize"] = <intptr_t>__nvcompdxGetLTOIRSize
+
+    global __nvcompdxGetLTOIR
+    data["__nvcompdxGetLTOIR"] = <intptr_t>__nvcompdxGetLTOIR
+
+    global __nvcompdxGetUniversalFATBINSize
+    data["__nvcompdxGetUniversalFATBINSize"] = <intptr_t>__nvcompdxGetUniversalFATBINSize
+
+    global __nvcompdxGetUniversalFATBIN
+    data["__nvcompdxGetUniversalFATBIN"] = <intptr_t>__nvcompdxGetUniversalFATBIN
+
+    global __nvcompdxFinalizeCode
+    data["__nvcompdxFinalizeCode"] = <intptr_t>__nvcompdxFinalizeCode
+
+    global __nvcompdxFinalizeCodes
+    data["__nvcompdxFinalizeCodes"] = <intptr_t>__nvcompdxFinalizeCodes
+
+    global __nvcompdxDestroyDescriptor
+    data["__nvcompdxDestroyDescriptor"] = <intptr_t>__nvcompdxDestroyDescriptor
+
+    global __nvcompdxOperatorTypeToStr
+    data["__nvcompdxOperatorTypeToStr"] = <intptr_t>__nvcompdxOperatorTypeToStr
+
+    global __nvcompdxTraitTypeToStr
+    data["__nvcompdxTraitTypeToStr"] = <intptr_t>__nvcompdxTraitTypeToStr
+
+    global __nvcompdxAlgorithmToStr
+    data["__nvcompdxAlgorithmToStr"] = <intptr_t>__nvcompdxAlgorithmToStr
+
+    global __nvcompdxDirectionToStr
+    data["__nvcompdxDirectionToStr"] = <intptr_t>__nvcompdxDirectionToStr
     _cyb_func_ptrs = data
     return data
 
@@ -2456,3 +2676,203 @@ cdef commondxStatusType _curanddxFinalizeCodes(commondxCode code, size_t count, 
             raise FunctionNotFoundError("function curanddxFinalizeCodes is not found")
     return (<commondxStatusType (*)(commondxCode, size_t, const curanddxDescriptor*) noexcept nogil>__curanddxFinalizeCodes)(
         code, count, handles)
+
+
+cdef commondxStatusType _nvcompdxGetVersion(int* major, int* minor, int* patch) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetVersion
+    _check_or_init_mathdx()
+    if __nvcompdxGetVersion == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetVersion is not found")
+    return (<commondxStatusType (*)(int*, int*, int*) noexcept nogil>__nvcompdxGetVersion)(
+        major, minor, patch)
+
+
+cdef commondxStatusType _nvcompdxCreateDescriptor(nvcompdxDescriptor* handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxCreateDescriptor
+    _check_or_init_mathdx()
+    if __nvcompdxCreateDescriptor == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxCreateDescriptor is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor*) noexcept nogil>__nvcompdxCreateDescriptor)(
+        handle)
+
+
+cdef commondxStatusType _nvcompdxSetOperatorInt64(nvcompdxDescriptor handle, nvcompdxOperatorType op, long long int value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxSetOperatorInt64
+    _check_or_init_mathdx()
+    if __nvcompdxSetOperatorInt64 == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxSetOperatorInt64 is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, nvcompdxOperatorType, long long int) noexcept nogil>__nvcompdxSetOperatorInt64)(
+        handle, op, value)
+
+
+cdef commondxStatusType _nvcompdxSetOperatorInt64s(nvcompdxDescriptor handle, nvcompdxOperatorType op, size_t count, const long long int* array) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxSetOperatorInt64s
+    _check_or_init_mathdx()
+    if __nvcompdxSetOperatorInt64s == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxSetOperatorInt64s is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, nvcompdxOperatorType, size_t, const long long int*) noexcept nogil>__nvcompdxSetOperatorInt64s)(
+        handle, op, count, array)
+
+
+cdef commondxStatusType _nvcompdxSetOptionStr(nvcompdxDescriptor handle, commondxOption opt, const char* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxSetOptionStr
+    _check_or_init_mathdx()
+    if __nvcompdxSetOptionStr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxSetOptionStr is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, commondxOption, const char*) noexcept nogil>__nvcompdxSetOptionStr)(
+        handle, opt, value)
+
+
+cdef commondxStatusType _nvcompdxGetTraitInt64(nvcompdxDescriptor handle, nvcompdxTraitType trait, long long int* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetTraitInt64
+    _check_or_init_mathdx()
+    if __nvcompdxGetTraitInt64 == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetTraitInt64 is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, nvcompdxTraitType, long long int*) noexcept nogil>__nvcompdxGetTraitInt64)(
+        handle, trait, value)
+
+
+cdef commondxStatusType _nvcompdxGetTraitInt64s(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t count, long long int* values) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetTraitInt64s
+    _check_or_init_mathdx()
+    if __nvcompdxGetTraitInt64s == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetTraitInt64s is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, nvcompdxTraitType, size_t, long long int*) noexcept nogil>__nvcompdxGetTraitInt64s)(
+        handle, trait, count, values)
+
+
+cdef commondxStatusType _nvcompdxGetTraitStrSize(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t* size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetTraitStrSize
+    _check_or_init_mathdx()
+    if __nvcompdxGetTraitStrSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetTraitStrSize is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, nvcompdxTraitType, size_t*) noexcept nogil>__nvcompdxGetTraitStrSize)(
+        handle, trait, size)
+
+
+cdef commondxStatusType _nvcompdxGetTraitStr(nvcompdxDescriptor handle, nvcompdxTraitType trait, size_t size, char* value) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetTraitStr
+    _check_or_init_mathdx()
+    if __nvcompdxGetTraitStr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetTraitStr is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, nvcompdxTraitType, size_t, char*) noexcept nogil>__nvcompdxGetTraitStr)(
+        handle, trait, size, value)
+
+
+cdef commondxStatusType _nvcompdxGetLTOIRSize(nvcompdxDescriptor handle, size_t* lto_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetLTOIRSize
+    _check_or_init_mathdx()
+    if __nvcompdxGetLTOIRSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetLTOIRSize is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, size_t*) noexcept nogil>__nvcompdxGetLTOIRSize)(
+        handle, lto_size)
+
+
+cdef commondxStatusType _nvcompdxGetLTOIR(nvcompdxDescriptor handle, size_t size, void* lto) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetLTOIR
+    _check_or_init_mathdx()
+    if __nvcompdxGetLTOIR == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetLTOIR is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, size_t, void*) noexcept nogil>__nvcompdxGetLTOIR)(
+        handle, size, lto)
+
+
+cdef commondxStatusType _nvcompdxGetUniversalFATBINSize(nvcompdxDescriptor handle, size_t* fatbin_size) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetUniversalFATBINSize
+    _check_or_init_mathdx()
+    if __nvcompdxGetUniversalFATBINSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetUniversalFATBINSize is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, size_t*) noexcept nogil>__nvcompdxGetUniversalFATBINSize)(
+        handle, fatbin_size)
+
+
+cdef commondxStatusType _nvcompdxGetUniversalFATBIN(nvcompdxDescriptor handle, size_t fatbin_size, void* fatbin) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxGetUniversalFATBIN
+    _check_or_init_mathdx()
+    if __nvcompdxGetUniversalFATBIN == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxGetUniversalFATBIN is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor, size_t, void*) noexcept nogil>__nvcompdxGetUniversalFATBIN)(
+        handle, fatbin_size, fatbin)
+
+
+cdef commondxStatusType _nvcompdxFinalizeCode(commondxCode code, nvcompdxDescriptor handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxFinalizeCode
+    _check_or_init_mathdx()
+    if __nvcompdxFinalizeCode == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxFinalizeCode is not found")
+    return (<commondxStatusType (*)(commondxCode, nvcompdxDescriptor) noexcept nogil>__nvcompdxFinalizeCode)(
+        code, handle)
+
+
+cdef commondxStatusType _nvcompdxFinalizeCodes(commondxCode code, size_t count, const nvcompdxDescriptor* handles) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxFinalizeCodes
+    _check_or_init_mathdx()
+    if __nvcompdxFinalizeCodes == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxFinalizeCodes is not found")
+    return (<commondxStatusType (*)(commondxCode, size_t, const nvcompdxDescriptor*) noexcept nogil>__nvcompdxFinalizeCodes)(
+        code, count, handles)
+
+
+cdef commondxStatusType _nvcompdxDestroyDescriptor(nvcompdxDescriptor handle) except?_COMMONDXSTATUSTYPE_INTERNAL_LOADING_ERROR nogil:
+    global __nvcompdxDestroyDescriptor
+    _check_or_init_mathdx()
+    if __nvcompdxDestroyDescriptor == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxDestroyDescriptor is not found")
+    return (<commondxStatusType (*)(nvcompdxDescriptor) noexcept nogil>__nvcompdxDestroyDescriptor)(
+        handle)
+
+
+cdef const char* _nvcompdxOperatorTypeToStr(nvcompdxOperatorType op) except?NULL nogil:
+    global __nvcompdxOperatorTypeToStr
+    _check_or_init_mathdx()
+    if __nvcompdxOperatorTypeToStr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxOperatorTypeToStr is not found")
+    return (<const char* (*)(nvcompdxOperatorType) noexcept nogil>__nvcompdxOperatorTypeToStr)(
+        op)
+
+
+cdef const char* _nvcompdxTraitTypeToStr(nvcompdxTraitType trait) except?NULL nogil:
+    global __nvcompdxTraitTypeToStr
+    _check_or_init_mathdx()
+    if __nvcompdxTraitTypeToStr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxTraitTypeToStr is not found")
+    return (<const char* (*)(nvcompdxTraitType) noexcept nogil>__nvcompdxTraitTypeToStr)(
+        trait)
+
+
+cdef const char* _nvcompdxAlgorithmToStr(nvcompdxAlgorithm algo) except?NULL nogil:
+    global __nvcompdxAlgorithmToStr
+    _check_or_init_mathdx()
+    if __nvcompdxAlgorithmToStr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxAlgorithmToStr is not found")
+    return (<const char* (*)(nvcompdxAlgorithm) noexcept nogil>__nvcompdxAlgorithmToStr)(
+        algo)
+
+
+cdef const char* _nvcompdxDirectionToStr(nvcompdxDirection dir) except?NULL nogil:
+    global __nvcompdxDirectionToStr
+    _check_or_init_mathdx()
+    if __nvcompdxDirectionToStr == NULL:
+        with gil:
+            raise FunctionNotFoundError("function nvcompdxDirectionToStr is not found")
+    return (<const char* (*)(nvcompdxDirection) noexcept nogil>__nvcompdxDirectionToStr)(
+        dir)

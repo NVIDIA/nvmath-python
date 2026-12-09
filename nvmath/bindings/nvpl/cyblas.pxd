@@ -2,16 +2,26 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 25.5 to 26.5, generator version 0.3.1.dev1723+geb5f29ab4. Do not modify it directly.
+# This code was automatically generated across versions from 25.5 to 26.5. Do not modify it directly.
 # This layer exposes the C header to Cython as-is.
 
-from libc.stdint cimport int64_t, int32_t
 
 ###############################################################################
 # Types (structs, enums, ...)
 ###############################################################################
 
 # enums
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
 ctypedef enum CBLAS_ORDER "CBLAS_ORDER":
     CblasRowMajor "CblasRowMajor" = 101
     CblasColMajor "CblasColMajor" = 102

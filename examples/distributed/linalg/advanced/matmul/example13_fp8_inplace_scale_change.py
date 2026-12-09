@@ -75,7 +75,8 @@ with nvmath.distributed.linalg.advanced.Matmul(
 
     # Execute the multiplication and print the result
     result = mm.execute()
-    torch.cuda.default_stream().synchronize()
+    with torch.cuda.device(device_id):
+        torch.cuda.default_stream().synchronize()
     if rank == 0:
         print(
             f"\n'a' (scale: {scales['a'].item()}) @ 'b' (scale: {scales['b'].item()}) = "
@@ -88,7 +89,8 @@ with nvmath.distributed.linalg.advanced.Matmul(
 
     # Execute the multiplication again with the new quantization scales and print the result
     result2 = mm.execute()
-    torch.cuda.default_stream().synchronize()
+    with torch.cuda.device(device_id):
+        torch.cuda.default_stream().synchronize()
     if rank == 0:
         print(
             f"\n'a' (scale: {scales['a'].item()}) @ 'b' (scale: {scales['b'].item()}) = "

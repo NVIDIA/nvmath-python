@@ -7,7 +7,7 @@ from typing import NamedTuple, NoReturn
 
 from numba_cuda_mlir import cuda
 from numba_cuda_mlir.compiler import declare_device
-from numba_cuda_mlir.extending import lowering_registry, overload_attribute, overload_method, typing_registry
+from numba_cuda_mlir.extending import overload_method, typing_registry
 from numba_cuda_mlir.lowering_utilities.type_conversions import to_numba_type
 from numba_cuda_mlir.numba_cuda import types
 from numba_cuda_mlir.numba_cuda.cudadrv.linkable_code import LTOIR, Fatbin
@@ -157,7 +157,7 @@ def _compile_device_function(solver_type: SolverNumbaType, signature: _Signature
         execution_api=signature.api,
     )
 
-    fatbin = Fatbin(get_universal_fatbin().data)
+    fatbin = get_universal_fatbin(Fatbin)
 
     numba_args = [_get_libmathdx_type(_convert_to_ir_type(arg_spec.arg_type, solver_type)) for arg_spec in signature.args]
     sig = types.void(*numba_args)
@@ -193,11 +193,22 @@ def _raise_overload_resolution_error(solver_type: SolverNumbaType, args: list[ty
 
 
 @overload_method(SolverNumbaType, "execute", strict=False, inline="always", typing_registry=typing_registry)
-def _overload_execute(solver_type: SolverNumbaType, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
+def _overload_execute(
+    solver_type: SolverNumbaType,
+    arg0,
+    arg1,
+    arg2=None,
+    arg3=None,
+    arg4=None,
+    arg5=None,
+    arg6=None,
+    arg7=None,
+    arg8=None,
+):
     if not isinstance(solver_type, SolverNumbaType):
         return
 
-    args = [arg0, arg1, arg2, arg3, arg4, arg5]
+    args = [arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8]
     overload = _find_overload(args, solver_type)
 
     if overload is None:
@@ -219,50 +230,25 @@ def _overload_execute(solver_type: SolverNumbaType, arg0, arg1, arg2=None, arg3=
     intrinsic3 = prepare_arg_intrinsic(arg3)
     intrinsic4 = prepare_arg_intrinsic(arg4)
     intrinsic5 = prepare_arg_intrinsic(arg5)
+    intrinsic6 = prepare_arg_intrinsic(arg6)
+    intrinsic7 = prepare_arg_intrinsic(arg7)
+    intrinsic8 = prepare_arg_intrinsic(arg8)
 
     num_args = len(overload.args)
 
-    # TODO: no lowering for tuple slicing
-    if num_args == 2:
-
-        def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
-            device_func(intrinsic0(arg0), intrinsic1(arg1))
-
-    elif num_args == 3:
-
-        def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
-            device_func(intrinsic0(arg0), intrinsic1(arg1), intrinsic2(arg2))
-
-    elif num_args == 4:
-
-        def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
-            device_func(intrinsic0(arg0), intrinsic1(arg1), intrinsic2(arg2), intrinsic3(arg3))
-
-    elif num_args == 5:
-
-        def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
-            device_func(
-                intrinsic0(arg0),
-                intrinsic1(arg1),
-                intrinsic2(arg2),
-                intrinsic3(arg3),
-                intrinsic4(arg4),
-            )
-
-    elif num_args == 6:
-
-        def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None):
-            device_func(
-                intrinsic0(arg0),
-                intrinsic1(arg1),
-                intrinsic2(arg2),
-                intrinsic3(arg3),
-                intrinsic4(arg4),
-                intrinsic5(arg5),
-            )
-
-    else:
-        raise AssertionError(f"unsupported cusolverdx execute arity: num_args={num_args}")
+    def execute_impl(_, arg0, arg1, arg2=None, arg3=None, arg4=None, arg5=None, arg6=None, arg7=None, arg8=None):
+        converted_args = (
+            intrinsic0(arg0),
+            intrinsic1(arg1),
+            intrinsic2(arg2),
+            intrinsic3(arg3),
+            intrinsic4(arg4),
+            intrinsic5(arg5),
+            intrinsic6(arg6),
+            intrinsic7(arg7),
+            intrinsic8(arg8),
+        )
+        device_func(*converted_args[:num_args])
 
     return execute_impl
 
@@ -273,8 +259,8 @@ def _overload_execute(solver_type: SolverNumbaType, arg0, arg1, arg2=None, arg3=
 
 
 @cuda.jit(device=True, forceinline=True)
-def _calculate_strides(shape: tuple[int, int], ld: int, is_col_major: bool) -> tuple[int, int, int]:
-    if is_col_major:
+def _calculate_strides(shape: tuple[int, int], ld: int, arrangement: str) -> tuple[int, int, int]:
+    if arrangement == "col_major":
         return (ld * shape[1], 1, ld)
     return (ld * shape[0], ld, 1)
 
@@ -300,14 +286,11 @@ class _MethodImpls(NamedTuple):
     ld_kwarg_name: str
 
 
-# TODO(numba-cuda-mlir) extremely long compilation times when using string comparison
-
-
 def _a_strides_impl_plain(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb=None, ldc=None):
     return _calculate_strides(
         (solver.a_shape[1], solver.a_shape[2]),
         solver.lda,
-        solver._a_is_col_major,
+        solver.a_arrangement,
     )
 
 
@@ -315,7 +298,7 @@ def _a_strides_impl_with_lda(solver, arg0=None, arg1=None, arg2=None, lda=None, 
     return _calculate_strides(
         (solver.a_shape[1], solver.a_shape[2]),
         lda,
-        solver._a_is_col_major,
+        solver.a_arrangement,
     )
 
 
@@ -323,7 +306,7 @@ def _b_strides_impl_plain(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb
     return _calculate_strides(
         (solver.b_shape[1], solver.b_shape[2]),
         solver.ldb,
-        solver._b_is_col_major,
+        solver.b_arrangement,
     )
 
 
@@ -331,7 +314,7 @@ def _b_strides_impl_with_ldb(solver, arg0=None, arg1=None, arg2=None, lda=None, 
     return _calculate_strides(
         (solver.b_shape[1], solver.b_shape[2]),
         ldb,
-        solver._b_is_col_major,
+        solver.b_arrangement,
     )
 
 
@@ -339,7 +322,7 @@ def _c_strides_impl_plain(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb
     return _calculate_strides(
         (solver.c_shape[1], solver.c_shape[2]),
         solver.ldb,
-        solver._b_is_col_major,
+        solver.b_arrangement,
     )
 
 
@@ -347,7 +330,7 @@ def _c_strides_impl_with_ldc(solver, arg0=None, arg1=None, arg2=None, lda=None, 
     return _calculate_strides(
         (solver.c_shape[1], solver.c_shape[2]),
         ldc,
-        solver._b_is_col_major,
+        solver.b_arrangement,
     )
 
 
@@ -355,7 +338,7 @@ def _bx_strides_impl_plain(solver, arg0=None, arg1=None, arg2=None, lda=None, ld
     return _calculate_strides(
         (max(solver.m, solver.n), solver.k),
         solver.ldb,
-        solver._b_is_col_major,
+        solver.b_arrangement,
     )
 
 
@@ -363,7 +346,7 @@ def _bx_strides_impl_with_ldb(solver, arg0=None, arg1=None, arg2=None, lda=None,
     return _calculate_strides(
         (max(solver.m, solver.n), solver.k),
         ldb,
-        solver._b_is_col_major,
+        solver.b_arrangement,
     )
 
 
@@ -392,11 +375,11 @@ def _c_size_impl_with_ldc(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb
 
 
 def _bx_size_impl_plain(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb=None, ldc=None):
-    return solver.bx_strides()[0] * solver.batches_per_block
+    return solver.bx_strides()[0] * solver.b_shape[0]
 
 
 def _bx_size_impl_with_ldb(solver, arg0=None, arg1=None, arg2=None, lda=None, ldb=None, ldc=None):
-    return solver.bx_strides(ldb=ldb)[0] * solver.batches_per_block
+    return solver.bx_strides(ldb=ldb)[0] * solver.b_shape[0]
 
 
 # ==========================
@@ -563,16 +546,6 @@ def _create_device_method_overload(numba_type, method: _UserApiDeviceMethod):
     return overload_user_api_method
 
 
-# TODO(numba-cuda-mlir) extremely long compilation times when using string comparison
-def _overload_is_col_major(numba_type, attribute: str, arrangement_attr: str) -> None:
-    @overload_attribute(
-        numba_type, attribute, inline="always", typing_registry=typing_registry, lowering_registry=lowering_registry
-    )
-    def ol_is_col_major(user_api):
-        is_col_major = getattr(user_api.host_descriptor, arrangement_attr) == "col_major"
-        return lambda user_api: is_col_major
-
-
 def _register_user_api_dispatch(user_api_spec: _UserApiSpec):
     class UserApiNumbaType(HostDescriptorBase):
         def __init__(self, solver) -> None:
@@ -583,9 +556,6 @@ def _register_user_api_dispatch(user_api_spec: _UserApiSpec):
         user_api_spec.user_api_class,
         user_api_spec.definition_args + user_api_spec.helpers_prop,
     )
-
-    _overload_is_col_major(UserApiNumbaType, "_a_is_col_major", "a_arrangement")
-    _overload_is_col_major(UserApiNumbaType, "_b_is_col_major", "b_arrangement")
 
     for solver_dispath_method in user_api_spec.solver_dispath_methods:
         _create_solver_dispatch_overload(

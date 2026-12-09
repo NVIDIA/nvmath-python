@@ -1,0 +1,20 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+features:
+  - Add support for cutensorMp bindings in :mod:`nvmath.bindings.cutensorMp`.
+dependencies:
+  - |
+    ``nvmath-python`` now requires ``cuda-pathfinder >=1.8.4, <2.0``.
+#deprecations:
+#  - Announcements of deprecations
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

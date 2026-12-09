@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    The cuRAND device APIs in :mod:`nvmath.device.random` now support the
+    ``numba-cuda-mlir`` compiler in addition to ``numba-cuda``. See
+    :ref:`device-api-supported-compilers` for details.

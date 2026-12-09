@@ -26,8 +26,16 @@ cimport cython
 from cython.operator cimport dereference as deref
 
 from libc.stdint cimport intptr_t, uint64_t, int64_t, int32_t
-from libc.stdlib cimport llabs as c_abs
 from libcpp cimport vector
+from nvmath._internal._strides_helpers cimport (
+    axis_t,
+    axis_vec_t,
+    fill_byte_strides,
+    fill_contiguous_strides,
+    fill_dense_strides,
+    fill_element_strides,
+    fill_stride_order,
+)
 
 
 ctypedef fused integer_t:
@@ -40,17 +48,16 @@ cdef extern from "../include/_layout.hpp" namespace "nvmath_strided_layout":
     ctypedef uint64_t axes_mask_t
     ctypedef int64_t extent_t
     ctypedef int64_t stride_t
-    ctypedef int32_t axis_t
+    ctypedef uint64_t ustride_t
     ctypedef vector.vector[stride_t] extents_strides_mem_t
-    ctypedef vector.vector[axis_t] axis_vec_t
 
     int _popcount(axes_mask_t x) nogil
-    void _order_from_strides(axis_vec_t& indices, extent_t* extents, stride_t* strides, int ndim) except + nogil
     void _swap(extents_strides_mem_t &a, extents_strides_mem_t &b) noexcept nogil
     void _swap(int64_t*& a, int64_t*& b) noexcept nogil
     void _swap(extent_t& a, extent_t& b) noexcept nogil
     void _swap(int& a, int& b) noexcept nogil
     void _swap(axis_vec_t &a, axis_vec_t &b) noexcept nogil
+    ustride_t _uabs(stride_t a) noexcept nogil
 
 
 cdef extern from "../include/_layout.hpp":
@@ -85,6 +92,7 @@ cdef extern from "../include/_layout_properties.hpp" namespace "nvmath_strided_l
         IS_UNIQUE
         IS_EXHAUSTIVE
         HAS_NO_NEGATIVE_STRIDE
+        HAS_ONLY_POSITIVE_STRIDE
 
     enum Property:
         OFFSET_BOUNDS
@@ -264,11 +272,8 @@ cdef class StridedLayout:
         return self._py_strides
 
     cdef inline int get_strides_in_bytes(StridedLayout self, extents_strides_mem_t& strides_in_bytes) except -1 nogil:
-        cdef const stride_t* strides = self.base.strides
         strides_in_bytes.resize(self.base.ndim)
-        for i in range(self.base.ndim):
-            strides_in_bytes[i] = _overflow_checked_mul(strides[i], self.base.itemsize)
-        return 0
+        return fill_byte_strides(self.base.strides, self.base.ndim, self.base.itemsize, strides_in_bytes.data())
 
     cdef inline tuple get_strides_in_bytes_tuple(StridedLayout self):
         if has_valid_property(self, STRIDES_IN_BYTES):
@@ -291,8 +296,7 @@ cdef class StridedLayout:
         return self.base.shape[0]
 
     cdef inline int get_stride_order(StridedLayout self, axis_vec_t& stride_order) except -1 nogil:
-        _order_from_strides(stride_order, self.base.shape, self.base.strides, self.base.ndim)
-        return 0
+        return fill_stride_order(self.base.shape, self.base.strides, self.base.ndim, stride_order)
 
     cdef inline tuple get_stride_order_tuple(StridedLayout self):
         if has_valid_property(self, STRIDE_ORDER):
@@ -368,6 +372,11 @@ cdef class StridedLayout:
         if has_valid_property(self, HAS_NO_NEGATIVE_STRIDE):
             return boolean_property(self, HAS_NO_NEGATIVE_STRIDE)
         return set_boolean_property(self, HAS_NO_NEGATIVE_STRIDE, base_has_no_negative_stride(self.get_volume(), self.base))
+
+    cdef inline bint get_has_only_positive_stride(StridedLayout self) except -1 nogil:
+        if has_valid_property(self, HAS_ONLY_POSITIVE_STRIDE):
+            return boolean_property(self, HAS_ONLY_POSITIVE_STRIDE)
+        return set_boolean_property(self, HAS_ONLY_POSITIVE_STRIDE, base_has_only_positive_stride(self.get_volume(), self.base))
 
     cdef inline stride_t get_min_stride(StridedLayout self) except? -1 nogil:
         """
@@ -563,6 +572,8 @@ cdef class StridedLayout:
     cdef int pack_into(StridedLayout self, StridedLayout out_layout, int itemsize, intptr_t data_ptr, int axis=*, bint keep_dim=*) except -1 nogil
     cdef StridedLayout get_unpacked(StridedLayout self, int itemsize, int axis=*, bint add_dim=*)
     cdef int unpack_into(StridedLayout self, StridedLayout out_layout, int itemsize, int axis=*, bint add_dim=*) except -1 nogil
+    cdef StridedLayout get_embedding(StridedLayout self)
+    cdef int embedding_into(StridedLayout self, StridedLayout out_layout) except -1 nogil
 
 
 cdef class SlicedLayout:
@@ -798,14 +809,7 @@ cdef inline int64_t base_volume(BaseLayout& base) except? -1 nogil:
 
 
 cdef inline int divide_base_strides(BaseLayout& base) except -1 nogil:
-    cdef stride_t stride
-    cdef stride_t itemsize = base.itemsize
-    for i in range(base.ndim):
-        stride = base.strides[i] // itemsize
-        if stride * itemsize != base.strides[i]:
-            raise ValueError("strides must be divisible by itemsize")
-        base.strides[i] = stride
-    return 0
+    return fill_element_strides(base.strides, base.ndim, base.itemsize, base.strides)
 
 
 cdef inline void zero_out_base_strides(BaseLayout& base) noexcept nogil:
@@ -813,35 +817,22 @@ cdef inline void zero_out_base_strides(BaseLayout& base) noexcept nogil:
         base.strides[i] = 0
 
 
-cdef inline stride_t _set_base_dense_strides(IterAxisType& axis_iter, BaseLayout& base) except? -1 nogil:
-    cdef stride_t stride = 1
-    cdef int i = base.ndim - 1
-    while i >= 0:
-        axis = _get_axis(axis_iter, i)
-        base.strides[axis] = stride
-        stride = _overflow_checked_mul(stride, base.shape[axis])
-        i -= 1
-    if stride == 0:
-        zero_out_base_strides(base)
-    return stride
-
-
 cdef inline stride_t set_base_dense_strides(BaseLayout& base, OrderFlag order_flag, axis_vec_t* stride_order) except? -1 nogil:
     cdef IterAxisHelper axis_iter
     _setup_axis_iter(axis_iter, base.ndim, order_flag, stride_order)
     if order_flag == ORDER_C:
-        return _set_base_dense_strides(axis_iter.c, base)
+        return fill_contiguous_strides(base.shape, base.ndim, b'C', base.strides)
     elif order_flag == ORDER_F:
-        return _set_base_dense_strides(axis_iter.f, base)
+        return fill_contiguous_strides(base.shape, base.ndim, b'F', base.strides)
     elif order_flag == ORDER_PERM:
-        return _set_base_dense_strides(axis_iter.perm, base)
+        return fill_dense_strides(base.shape, base.ndim, axis_iter.perm.axis_order, base.strides)
     else:
         raise ValueError(f"Invalid order flag: {order_flag}")
 
 
 cdef inline bint _base_is_dense(IterAxisType& axis_iter, BaseLayout& base, bint allow_negative_strides, bint allow_leading_dim_stride) except -1 nogil:
     cdef int j = base.ndim - 1
-    cdef stride_t expected_stride = 1
+    cdef ustride_t expected_ustride = 1
     cdef stride_t current_stride
     cdef extent_t extent
     cdef axis_t axis
@@ -850,26 +841,22 @@ cdef inline bint _base_is_dense(IterAxisType& axis_iter, BaseLayout& base, bint 
         while j >= 0:
             axis = _get_axis(axis_iter, j)
             if base.shape[axis] != 1:
-                expected_stride = base.strides[axis]
+                current_stride = base.strides[axis]
+                if current_stride == 0 or (current_stride < 0 and not allow_negative_strides):
+                    return False
+                expected_ustride = _uabs(current_stride)
                 break
             j -= 1
-        if expected_stride == 0:
-            return False
-        elif expected_stride < 0:
-            if allow_negative_strides:
-                expected_stride = -expected_stride
-            else:
-                return False
     while j >= 0:
         axis = _get_axis(axis_iter, j)
         extent = base.shape[axis]
         if extent != 1:
             current_stride = base.strides[axis]
-            if allow_negative_strides:
-                current_stride = c_abs(current_stride)
-            if current_stride != expected_stride:
+            if current_stride < 0 and not allow_negative_strides:
                 return False
-            expected_stride *= extent
+            if _uabs(current_stride) != expected_ustride:
+                return False
+            expected_ustride = _uoverflow_checked_mul(expected_ustride, extent)
         j -= 1
     return True
 
@@ -895,6 +882,15 @@ cdef inline bint base_has_no_negative_stride(int64_t volume, BaseLayout& base) e
         return True
     for i in range(base.ndim):
         if base.shape[i] != 1 and base.strides[i] < 0:
+            return False
+    return True
+
+
+cdef inline bint base_has_only_positive_stride(int64_t volume, BaseLayout& base) except -1 nogil:
+    if volume == 0:
+        return True
+    for i in range(base.ndim):
+        if base.shape[i] != 1 and base.strides[i] <= 0:
             return False
     return True
 
@@ -930,9 +926,9 @@ cdef inline int base_layout_min_max_stride(int64_t volume, BaseLayout& base, str
         extent = base.shape[i]
         if extent != 1:
             stride = base.strides[i]
-            if c_abs(stride) < c_abs(min_stride):
+            if _uabs(stride) < _uabs(min_stride):
                 min_stride = stride
-            if c_abs(stride) > c_abs(max_stride):
+            if _uabs(stride) > _uabs(max_stride):
                 max_stride = stride
         i += 1
     return 0
@@ -949,19 +945,19 @@ cdef inline axes_mask_t base_unit_extents_mask(BaseLayout& base) except -1 nogil
 
 
 cdef inline bint _base_has_stride_order(IterAxisType& axis_iter, BaseLayout& base) except -1 nogil:
-    cdef stride_t prev_stride = 0
+    cdef ustride_t prev_ustride = 0
     cdef extent_t extent
-    cdef stride_t stride
+    cdef ustride_t ustride
     cdef int i = base.ndim - 1
     cdef axis_t axis
     while i >= 0:
         axis = _get_axis(axis_iter, i)
         extent = base.shape[axis]
         if extent != 1:
-            stride = c_abs(base.strides[axis])
-            if stride < prev_stride:
+            ustride = _uabs(base.strides[axis])
+            if ustride < prev_ustride:
                 return False
-            prev_stride = stride
+            prev_ustride = ustride
         i -= 1
     return True
 
@@ -1004,19 +1000,19 @@ cdef inline bint base_is_unique(int64_t volume, BaseLayout& base, axis_vec_t& st
     """
     if volume == 0:
         return True
-    cdef int64_t cur_range = 0
+    cdef uint64_t cur_range = 0
     cdef int i = base.ndim - 1
-    cdef int64_t stride
+    cdef ustride_t ustride
     cdef axis_t axis
     cdef extent_t extent
     while i >= 0:
         axis = stride_order[i]
         extent = base.shape[axis]
         if extent != 1:
-            stride = c_abs(base.strides[axis])
-            if stride <= cur_range:
+            ustride = _uabs(base.strides[axis])
+            if ustride <= cur_range:
                 return False
-            cur_range = _overflow_checked_sum(cur_range, _overflow_checked_mul(stride, (extent - 1)))
+            cur_range = _uoverflow_checked_sum(cur_range, _uoverflow_checked_mul(ustride, (extent - 1)))
         i -= 1
     return True
 
@@ -1045,19 +1041,19 @@ cdef inline bint base_is_exhaustive(int64_t volume, BaseLayout& base, axis_vec_t
     """
     if volume == 0:
         return True
-    cdef int64_t cur_range = 1
+    cdef uint64_t cur_range = 1
     cdef int i = base.ndim - 1
-    cdef int64_t stride
+    cdef ustride_t ustride
     cdef axis_t axis
     cdef extent_t extent
     while i >= 0:
         axis = stride_order[i]
         extent = base.shape[axis]
         if extent != 1:
-            stride = c_abs(base.strides[axis])
-            if stride > cur_range:
+            ustride = _uabs(base.strides[axis])
+            if ustride > cur_range:
                 return False
-            cur_range = _overflow_checked_sum(cur_range, _overflow_checked_mul(stride, (extent - 1)))
+            cur_range = _uoverflow_checked_sum(cur_range, _uoverflow_checked_mul(ustride, (extent - 1)))
         i -= 1
     return True
 
@@ -1121,6 +1117,7 @@ cdef inline dict get_boolean_flags(StridedLayout self):
         "IS_UNIQUE": IS_UNIQUE,
         "IS_EXHAUSTIVE": IS_EXHAUSTIVE,
         "HAS_NO_NEGATIVE_STRIDE": HAS_NO_NEGATIVE_STRIDE,
+        "HAS_ONLY_POSITIVE_STRIDE": HAS_ONLY_POSITIVE_STRIDE,
     }
 
     return {name: boolean_property(self, prop) for name, prop in properties.items() if has_valid_property(self, prop)}
@@ -1271,12 +1268,27 @@ cdef inline int64_t _overflow_checked_mul(int64_t a, int64_t b) except? -1 nogil
 
 
 @cython.overflowcheck(True)
+cdef inline uint64_t _uoverflow_checked_mul(uint64_t a, uint64_t b) except? -1 nogil:
+    return a * b
+
+
+@cython.overflowcheck(True)
 cdef inline int64_t _overflow_checked_diff(int64_t a, int64_t b) except? -1 nogil:
     return a - b
 
 
 @cython.overflowcheck(True)
+cdef inline uint64_t _uoverflow_checked_diff(uint64_t a, uint64_t b) except? -1 nogil:
+    return a - b
+
+
+@cython.overflowcheck(True)
 cdef inline int64_t _overflow_checked_sum(int64_t a, int64_t b) except? -1 nogil:
+    return a + b
+
+
+@cython.overflowcheck(True)
+cdef inline uint64_t _uoverflow_checked_sum(uint64_t a, uint64_t b) except? -1 nogil:
     return a + b
 
 
@@ -1301,3 +1313,74 @@ cdef inline tuple _carray_integer_t_to_tuple(const integer_t *ptr, int length):
     for i in range(length):
         _PyTuple_SET_ITEM(result, i, _PyLong_FromLongLong(ptr[i]))
     return result
+
+
+# These inline defs live in the .pxd (not the .pyx) so their bodies are visible
+# to and can be inlined by other Cython modules.
+ctypedef fused FlattenOutputType:
+    BaseLayout
+    axes_mask_t
+
+
+cdef inline int base_layout_flatten_in_c_order(FlattenOutputType& out_layout, BaseLayout& in_layout, int64_t volume, axes_mask_t axis_mask) except -1 nogil:
+    cdef int ndim = in_layout.ndim
+    cdef int itemsize = in_layout.itemsize
+    if FlattenOutputType is axes_mask_t:
+        out_layout = 0
+    else:
+        assert FlattenOutputType is BaseLayout
+        if ndim == 0:
+            init_base_layout(out_layout, 1, itemsize)
+            out_layout.shape[0] = 1
+            out_layout.strides[0] = 1
+            return 1
+        init_base_layout(out_layout, ndim, itemsize)
+    cdef int group_start = 0
+    cdef int group_end = 0
+    cdef int64_t group_vol
+    cdef int64_t group_stride
+    cdef int out_i = 0
+    cdef extent_t* in_shape = in_layout.shape
+    cdef stride_t* in_strides = in_layout.strides
+    cdef extent_t extent
+    cdef stride_t stride
+    # each iteration merges [group_start, group_end) extents
+    # inv: group_start extent cannot be merged with its left neighbor
+    while group_start < ndim:
+        # initialize group consisting of a single extent
+        group_vol = in_shape[group_start]
+        if volume == 0:
+            # set all strides to 0 if volume is 0, just compute volumes
+            # of the groups according to the axis_mask
+            group_stride = 0
+        elif group_vol == 1:
+            # as long as group_vol is 1 (meaning there are only unit extents
+            # in the group) we don't use the strides from the group
+            group_stride = 1
+        else:
+            group_stride = in_strides[group_start]
+        group_end = group_start + 1
+        while group_end < ndim and (axis_mask & _axis2mask(group_end)):
+            extent = in_shape[group_end]
+            stride = in_strides[group_end]
+            if volume != 0 and extent != 1:
+                # only compare group_stride with stride if both correspond
+                # to non-unit extents (we checked extent != 1 above, and group_vol != 1 here)
+                if group_vol != 1 and group_stride != _overflow_checked_mul(stride, extent):
+                    break
+                group_stride = stride
+            group_vol = _overflow_checked_mul(group_vol, extent)
+            if FlattenOutputType is axes_mask_t:
+                out_layout |= _axis2mask(group_end)
+            group_end += 1
+        if FlattenOutputType is BaseLayout:
+            out_layout.shape[out_i] = group_vol
+            out_layout.strides[out_i] = group_stride
+        out_i += 1
+        group_start = group_end
+    if FlattenOutputType is BaseLayout and out_i != ndim:
+        trim_base_layout(out_layout, out_i)
+    return out_i
+
+
+cdef bint base_layout_embedding(BaseLayout& out_layout, BaseLayout& in_layout, axes_mask_t unit_extents_mask) except? -1 nogil

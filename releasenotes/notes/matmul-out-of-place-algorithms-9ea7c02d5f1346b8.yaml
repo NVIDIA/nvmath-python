@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fixed :class:`nvmath.linalg.advanced.Matmul` selecting algorithms that only support
+    in-place output for out-of-place operations, which could cause
+    ``CUBLAS_STATUS_NOT_SUPPORTED`` during execution. Planning now filters these algorithms
+    and raises ``RuntimeError`` if no suitable candidates remain.

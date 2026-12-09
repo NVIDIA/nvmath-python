@@ -2,63 +2,70 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 0.8.0, generator version 0.3.1.dev1303+g031f1197f. Do not modify it directly.
+# This code was automatically generated with version 0.8.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import threading
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_cublasMp_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
 
 from .utils import FunctionNotFoundError, NotSupportedError
-
 from cuda.pathfinder import load_nvidia_dynamic_lib
-
-
-###############################################################################
-# Extern
-###############################################################################
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
-
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
-
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
-
-cdef int get_cuda_version():
-    cdef void* handle = NULL
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
-    if handle == NULL:
-        err_msg = dlerror()
-        raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cublasMp_init = False
 
 cdef void* __cublasMpCreate = NULL
 cdef void* __cublasMpDestroy = NULL
@@ -100,312 +107,302 @@ cdef void* __cublasMpTradd = NULL
 cdef void* __cublasMpMalloc = NULL
 cdef void* __cublasMpFree = NULL
 
-
-cdef void* load_library() except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cublasmp")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cublasMp() except -1 nogil:
-    global __py_cublasMp_init
-    if __py_cublasMp_init:
-        return 0
-
+cdef int _init_cublasMp() except -1 nogil:
+    global _cyb___py_cublasMp_init
     cdef void* handle = NULL
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cublasMp_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cublasMp_init:
-            return 0
-
-        # Load function
         global __cublasMpCreate
-        __cublasMpCreate = dlsym(RTLD_DEFAULT, 'cublasMpCreate')
+        __cublasMpCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpCreate')
         if __cublasMpCreate == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpCreate = dlsym(handle, 'cublasMpCreate')
+            __cublasMpCreate = _cyb_dlsym(handle, 'cublasMpCreate')
 
         global __cublasMpDestroy
-        __cublasMpDestroy = dlsym(RTLD_DEFAULT, 'cublasMpDestroy')
+        __cublasMpDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpDestroy')
         if __cublasMpDestroy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpDestroy = dlsym(handle, 'cublasMpDestroy')
+            __cublasMpDestroy = _cyb_dlsym(handle, 'cublasMpDestroy')
 
         global __cublasMpSetStream
-        __cublasMpSetStream = dlsym(RTLD_DEFAULT, 'cublasMpSetStream')
+        __cublasMpSetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpSetStream')
         if __cublasMpSetStream == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpSetStream = dlsym(handle, 'cublasMpSetStream')
+            __cublasMpSetStream = _cyb_dlsym(handle, 'cublasMpSetStream')
 
         global __cublasMpGetStream
-        __cublasMpGetStream = dlsym(RTLD_DEFAULT, 'cublasMpGetStream')
+        __cublasMpGetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGetStream')
         if __cublasMpGetStream == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGetStream = dlsym(handle, 'cublasMpGetStream')
+            __cublasMpGetStream = _cyb_dlsym(handle, 'cublasMpGetStream')
 
         global __cublasMpSetEmulationStrategy
-        __cublasMpSetEmulationStrategy = dlsym(RTLD_DEFAULT, 'cublasMpSetEmulationStrategy')
+        __cublasMpSetEmulationStrategy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpSetEmulationStrategy')
         if __cublasMpSetEmulationStrategy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpSetEmulationStrategy = dlsym(handle, 'cublasMpSetEmulationStrategy')
+            __cublasMpSetEmulationStrategy = _cyb_dlsym(handle, 'cublasMpSetEmulationStrategy')
 
         global __cublasMpGetEmulationStrategy
-        __cublasMpGetEmulationStrategy = dlsym(RTLD_DEFAULT, 'cublasMpGetEmulationStrategy')
+        __cublasMpGetEmulationStrategy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGetEmulationStrategy')
         if __cublasMpGetEmulationStrategy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGetEmulationStrategy = dlsym(handle, 'cublasMpGetEmulationStrategy')
+            __cublasMpGetEmulationStrategy = _cyb_dlsym(handle, 'cublasMpGetEmulationStrategy')
 
         global __cublasMpGetVersion
-        __cublasMpGetVersion = dlsym(RTLD_DEFAULT, 'cublasMpGetVersion')
+        __cublasMpGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGetVersion')
         if __cublasMpGetVersion == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGetVersion = dlsym(handle, 'cublasMpGetVersion')
+            __cublasMpGetVersion = _cyb_dlsym(handle, 'cublasMpGetVersion')
 
         global __cublasMpGridCreate
-        __cublasMpGridCreate = dlsym(RTLD_DEFAULT, 'cublasMpGridCreate')
+        __cublasMpGridCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGridCreate')
         if __cublasMpGridCreate == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGridCreate = dlsym(handle, 'cublasMpGridCreate')
+            __cublasMpGridCreate = _cyb_dlsym(handle, 'cublasMpGridCreate')
 
         global __cublasMpGridDestroy
-        __cublasMpGridDestroy = dlsym(RTLD_DEFAULT, 'cublasMpGridDestroy')
+        __cublasMpGridDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGridDestroy')
         if __cublasMpGridDestroy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGridDestroy = dlsym(handle, 'cublasMpGridDestroy')
+            __cublasMpGridDestroy = _cyb_dlsym(handle, 'cublasMpGridDestroy')
 
         global __cublasMpBufferRegister
-        __cublasMpBufferRegister = dlsym(RTLD_DEFAULT, 'cublasMpBufferRegister')
+        __cublasMpBufferRegister = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpBufferRegister')
         if __cublasMpBufferRegister == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpBufferRegister = dlsym(handle, 'cublasMpBufferRegister')
+            __cublasMpBufferRegister = _cyb_dlsym(handle, 'cublasMpBufferRegister')
 
         global __cublasMpBufferDeregister
-        __cublasMpBufferDeregister = dlsym(RTLD_DEFAULT, 'cublasMpBufferDeregister')
+        __cublasMpBufferDeregister = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpBufferDeregister')
         if __cublasMpBufferDeregister == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpBufferDeregister = dlsym(handle, 'cublasMpBufferDeregister')
+            __cublasMpBufferDeregister = _cyb_dlsym(handle, 'cublasMpBufferDeregister')
 
         global __cublasMpMatrixDescriptorCreate
-        __cublasMpMatrixDescriptorCreate = dlsym(RTLD_DEFAULT, 'cublasMpMatrixDescriptorCreate')
+        __cublasMpMatrixDescriptorCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatrixDescriptorCreate')
         if __cublasMpMatrixDescriptorCreate == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatrixDescriptorCreate = dlsym(handle, 'cublasMpMatrixDescriptorCreate')
+            __cublasMpMatrixDescriptorCreate = _cyb_dlsym(handle, 'cublasMpMatrixDescriptorCreate')
 
         global __cublasMpMatrixDescriptorDestroy
-        __cublasMpMatrixDescriptorDestroy = dlsym(RTLD_DEFAULT, 'cublasMpMatrixDescriptorDestroy')
+        __cublasMpMatrixDescriptorDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatrixDescriptorDestroy')
         if __cublasMpMatrixDescriptorDestroy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatrixDescriptorDestroy = dlsym(handle, 'cublasMpMatrixDescriptorDestroy')
+            __cublasMpMatrixDescriptorDestroy = _cyb_dlsym(handle, 'cublasMpMatrixDescriptorDestroy')
 
         global __cublasMpMatrixDescriptorInit
-        __cublasMpMatrixDescriptorInit = dlsym(RTLD_DEFAULT, 'cublasMpMatrixDescriptorInit')
+        __cublasMpMatrixDescriptorInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatrixDescriptorInit')
         if __cublasMpMatrixDescriptorInit == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatrixDescriptorInit = dlsym(handle, 'cublasMpMatrixDescriptorInit')
+            __cublasMpMatrixDescriptorInit = _cyb_dlsym(handle, 'cublasMpMatrixDescriptorInit')
 
         global __cublasMpMatmulDescriptorCreate
-        __cublasMpMatmulDescriptorCreate = dlsym(RTLD_DEFAULT, 'cublasMpMatmulDescriptorCreate')
+        __cublasMpMatmulDescriptorCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmulDescriptorCreate')
         if __cublasMpMatmulDescriptorCreate == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmulDescriptorCreate = dlsym(handle, 'cublasMpMatmulDescriptorCreate')
+            __cublasMpMatmulDescriptorCreate = _cyb_dlsym(handle, 'cublasMpMatmulDescriptorCreate')
 
         global __cublasMpMatmulDescriptorDestroy
-        __cublasMpMatmulDescriptorDestroy = dlsym(RTLD_DEFAULT, 'cublasMpMatmulDescriptorDestroy')
+        __cublasMpMatmulDescriptorDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmulDescriptorDestroy')
         if __cublasMpMatmulDescriptorDestroy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmulDescriptorDestroy = dlsym(handle, 'cublasMpMatmulDescriptorDestroy')
+            __cublasMpMatmulDescriptorDestroy = _cyb_dlsym(handle, 'cublasMpMatmulDescriptorDestroy')
 
         global __cublasMpMatmulDescriptorInit
-        __cublasMpMatmulDescriptorInit = dlsym(RTLD_DEFAULT, 'cublasMpMatmulDescriptorInit')
+        __cublasMpMatmulDescriptorInit = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmulDescriptorInit')
         if __cublasMpMatmulDescriptorInit == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmulDescriptorInit = dlsym(handle, 'cublasMpMatmulDescriptorInit')
+            __cublasMpMatmulDescriptorInit = _cyb_dlsym(handle, 'cublasMpMatmulDescriptorInit')
 
         global __cublasMpMatmulDescriptorSetAttribute
-        __cublasMpMatmulDescriptorSetAttribute = dlsym(RTLD_DEFAULT, 'cublasMpMatmulDescriptorSetAttribute')
+        __cublasMpMatmulDescriptorSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmulDescriptorSetAttribute')
         if __cublasMpMatmulDescriptorSetAttribute == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmulDescriptorSetAttribute = dlsym(handle, 'cublasMpMatmulDescriptorSetAttribute')
+            __cublasMpMatmulDescriptorSetAttribute = _cyb_dlsym(handle, 'cublasMpMatmulDescriptorSetAttribute')
 
         global __cublasMpMatmulDescriptorGetAttribute
-        __cublasMpMatmulDescriptorGetAttribute = dlsym(RTLD_DEFAULT, 'cublasMpMatmulDescriptorGetAttribute')
+        __cublasMpMatmulDescriptorGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmulDescriptorGetAttribute')
         if __cublasMpMatmulDescriptorGetAttribute == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmulDescriptorGetAttribute = dlsym(handle, 'cublasMpMatmulDescriptorGetAttribute')
+            __cublasMpMatmulDescriptorGetAttribute = _cyb_dlsym(handle, 'cublasMpMatmulDescriptorGetAttribute')
 
         global __cublasMpTrsm_bufferSize
-        __cublasMpTrsm_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpTrsm_bufferSize')
+        __cublasMpTrsm_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpTrsm_bufferSize')
         if __cublasMpTrsm_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpTrsm_bufferSize = dlsym(handle, 'cublasMpTrsm_bufferSize')
+            __cublasMpTrsm_bufferSize = _cyb_dlsym(handle, 'cublasMpTrsm_bufferSize')
 
         global __cublasMpTrsm
-        __cublasMpTrsm = dlsym(RTLD_DEFAULT, 'cublasMpTrsm')
+        __cublasMpTrsm = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpTrsm')
         if __cublasMpTrsm == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpTrsm = dlsym(handle, 'cublasMpTrsm')
+            __cublasMpTrsm = _cyb_dlsym(handle, 'cublasMpTrsm')
 
         global __cublasMpGemm_bufferSize
-        __cublasMpGemm_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpGemm_bufferSize')
+        __cublasMpGemm_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGemm_bufferSize')
         if __cublasMpGemm_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGemm_bufferSize = dlsym(handle, 'cublasMpGemm_bufferSize')
+            __cublasMpGemm_bufferSize = _cyb_dlsym(handle, 'cublasMpGemm_bufferSize')
 
         global __cublasMpGemm
-        __cublasMpGemm = dlsym(RTLD_DEFAULT, 'cublasMpGemm')
+        __cublasMpGemm = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGemm')
         if __cublasMpGemm == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGemm = dlsym(handle, 'cublasMpGemm')
+            __cublasMpGemm = _cyb_dlsym(handle, 'cublasMpGemm')
 
         global __cublasMpMatmul_bufferSize
-        __cublasMpMatmul_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpMatmul_bufferSize')
+        __cublasMpMatmul_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmul_bufferSize')
         if __cublasMpMatmul_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmul_bufferSize = dlsym(handle, 'cublasMpMatmul_bufferSize')
+            __cublasMpMatmul_bufferSize = _cyb_dlsym(handle, 'cublasMpMatmul_bufferSize')
 
         global __cublasMpMatmul
-        __cublasMpMatmul = dlsym(RTLD_DEFAULT, 'cublasMpMatmul')
+        __cublasMpMatmul = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMatmul')
         if __cublasMpMatmul == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMatmul = dlsym(handle, 'cublasMpMatmul')
+            __cublasMpMatmul = _cyb_dlsym(handle, 'cublasMpMatmul')
 
         global __cublasMpSyrk_bufferSize
-        __cublasMpSyrk_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpSyrk_bufferSize')
+        __cublasMpSyrk_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpSyrk_bufferSize')
         if __cublasMpSyrk_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpSyrk_bufferSize = dlsym(handle, 'cublasMpSyrk_bufferSize')
+            __cublasMpSyrk_bufferSize = _cyb_dlsym(handle, 'cublasMpSyrk_bufferSize')
 
         global __cublasMpSyrk
-        __cublasMpSyrk = dlsym(RTLD_DEFAULT, 'cublasMpSyrk')
+        __cublasMpSyrk = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpSyrk')
         if __cublasMpSyrk == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpSyrk = dlsym(handle, 'cublasMpSyrk')
+            __cublasMpSyrk = _cyb_dlsym(handle, 'cublasMpSyrk')
 
         global __cublasMpNumroc
-        __cublasMpNumroc = dlsym(RTLD_DEFAULT, 'cublasMpNumroc')
+        __cublasMpNumroc = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpNumroc')
         if __cublasMpNumroc == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpNumroc = dlsym(handle, 'cublasMpNumroc')
+            __cublasMpNumroc = _cyb_dlsym(handle, 'cublasMpNumroc')
 
         global __cublasMpGetStatusString
-        __cublasMpGetStatusString = dlsym(RTLD_DEFAULT, 'cublasMpGetStatusString')
+        __cublasMpGetStatusString = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGetStatusString')
         if __cublasMpGetStatusString == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGetStatusString = dlsym(handle, 'cublasMpGetStatusString')
+            __cublasMpGetStatusString = _cyb_dlsym(handle, 'cublasMpGetStatusString')
 
         global __cublasMpGemr2D_bufferSize
-        __cublasMpGemr2D_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpGemr2D_bufferSize')
+        __cublasMpGemr2D_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGemr2D_bufferSize')
         if __cublasMpGemr2D_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGemr2D_bufferSize = dlsym(handle, 'cublasMpGemr2D_bufferSize')
+            __cublasMpGemr2D_bufferSize = _cyb_dlsym(handle, 'cublasMpGemr2D_bufferSize')
 
         global __cublasMpGemr2D
-        __cublasMpGemr2D = dlsym(RTLD_DEFAULT, 'cublasMpGemr2D')
+        __cublasMpGemr2D = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGemr2D')
         if __cublasMpGemr2D == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGemr2D = dlsym(handle, 'cublasMpGemr2D')
+            __cublasMpGemr2D = _cyb_dlsym(handle, 'cublasMpGemr2D')
 
         global __cublasMpTrmr2D_bufferSize
-        __cublasMpTrmr2D_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpTrmr2D_bufferSize')
+        __cublasMpTrmr2D_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpTrmr2D_bufferSize')
         if __cublasMpTrmr2D_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpTrmr2D_bufferSize = dlsym(handle, 'cublasMpTrmr2D_bufferSize')
+            __cublasMpTrmr2D_bufferSize = _cyb_dlsym(handle, 'cublasMpTrmr2D_bufferSize')
 
         global __cublasMpTrmr2D
-        __cublasMpTrmr2D = dlsym(RTLD_DEFAULT, 'cublasMpTrmr2D')
+        __cublasMpTrmr2D = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpTrmr2D')
         if __cublasMpTrmr2D == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpTrmr2D = dlsym(handle, 'cublasMpTrmr2D')
+            __cublasMpTrmr2D = _cyb_dlsym(handle, 'cublasMpTrmr2D')
 
         global __cublasMpGeadd_bufferSize
-        __cublasMpGeadd_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpGeadd_bufferSize')
+        __cublasMpGeadd_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGeadd_bufferSize')
         if __cublasMpGeadd_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGeadd_bufferSize = dlsym(handle, 'cublasMpGeadd_bufferSize')
+            __cublasMpGeadd_bufferSize = _cyb_dlsym(handle, 'cublasMpGeadd_bufferSize')
 
         global __cublasMpGeadd
-        __cublasMpGeadd = dlsym(RTLD_DEFAULT, 'cublasMpGeadd')
+        __cublasMpGeadd = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpGeadd')
         if __cublasMpGeadd == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpGeadd = dlsym(handle, 'cublasMpGeadd')
+            __cublasMpGeadd = _cyb_dlsym(handle, 'cublasMpGeadd')
 
         global __cublasMpTradd_bufferSize
-        __cublasMpTradd_bufferSize = dlsym(RTLD_DEFAULT, 'cublasMpTradd_bufferSize')
+        __cublasMpTradd_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpTradd_bufferSize')
         if __cublasMpTradd_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpTradd_bufferSize = dlsym(handle, 'cublasMpTradd_bufferSize')
+            __cublasMpTradd_bufferSize = _cyb_dlsym(handle, 'cublasMpTradd_bufferSize')
 
         global __cublasMpTradd
-        __cublasMpTradd = dlsym(RTLD_DEFAULT, 'cublasMpTradd')
+        __cublasMpTradd = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpTradd')
         if __cublasMpTradd == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpTradd = dlsym(handle, 'cublasMpTradd')
+            __cublasMpTradd = _cyb_dlsym(handle, 'cublasMpTradd')
 
         global __cublasMpMalloc
-        __cublasMpMalloc = dlsym(RTLD_DEFAULT, 'cublasMpMalloc')
+        __cublasMpMalloc = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpMalloc')
         if __cublasMpMalloc == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpMalloc = dlsym(handle, 'cublasMpMalloc')
+            __cublasMpMalloc = _cyb_dlsym(handle, 'cublasMpMalloc')
 
         global __cublasMpFree
-        __cublasMpFree = dlsym(RTLD_DEFAULT, 'cublasMpFree')
+        __cublasMpFree = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cublasMpFree')
         if __cublasMpFree == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cublasMpFree = dlsym(handle, 'cublasMpFree')
-        __py_cublasMp_init = True
+            __cublasMpFree = _cyb_dlsym(handle, 'cublasMpFree')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_cublasMp_init, 1)
         return 0
 
+cdef inline int _check_or_init_cublasMp() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cublasMp_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cublasMp()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cublasMp()
     cdef dict data = {}
-
     global __cublasMpCreate
     data["__cublasMpCreate"] = <intptr_t>__cublasMpCreate
 
@@ -522,16 +519,22 @@ cpdef dict _inspect_function_pointers():
 
     global __cublasMpFree
     data["__cublasMpFree"] = <intptr_t>__cublasMpFree
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library() except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cublasmp")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

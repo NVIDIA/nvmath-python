@@ -1,0 +1,10 @@
+---
+features:
+ - |
+   The :class:`nvmath.sparse.Matmul` and :func:`nvmath.sparse.matmul` APIs now
+   dispatch a binary structured 2:4 UST to cuSPARSELt for fp16, bf16, and fp32
+   operands (fp32 computes as TF32). Such a UST is created by converting to
+   ``Structured(2, 4)`` with ``binary=True``. The operands must be on the GPU,
+   ``a`` must not be transposed, and batching is not supported.
+   :class:`~nvmath.sparse.ust.interfaces.torch_interface.TorchUST` uses the same
+   dispatch path.

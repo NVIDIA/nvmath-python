@@ -4,7 +4,7 @@
 
 """
 This example illustrates how to reuse the stateful API to perform FFT operations on operands
-with compatible Slab distribution.
+with compatible custom box (pencil) distribution.
 
 We will perform a forward and an inverse FFT operation to demonstrate how to recover the
 original input operand.
@@ -74,7 +74,7 @@ with nvmath.distributed.fft.FFT(a, distribution=[input_box, output_box]) as f:
     f.reset_operand(b, distribution=[output_box, input_box])
 
     # Execute the new inverse FFT.
-    # The distribution of operand c will be Slab.X
+    # The distribution of operand c will match input_box.
     c = f.execute(direction=nvmath.distributed.fft.FFTDirection.INVERSE)
 
     # Synchronize the default stream

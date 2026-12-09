@@ -2,9 +2,19 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1380+g2c74a7741. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from .cycusolverDn cimport *
 
@@ -14,12 +24,16 @@ from .cycusolverDn cimport *
 ###############################################################################
 
 ctypedef cusolverDnHandle_t Handle
-ctypedef syevjInfo_t syevjInfo
-ctypedef gesvdjInfo_t gesvdjInfo
+ctypedef syevjInfo_t SyevjInfo
+ctypedef gesvdjInfo_t GesvdjInfo
 ctypedef cusolverDnIRSParams_t IRSParams
 ctypedef cusolverDnIRSInfos_t IRSInfos
 ctypedef cusolverDnParams_t Params
 ctypedef cusolverDnLoggerCallback_t LoggerCallback
+
+# Backward-compatibility aliases for pre-UpperCamelCase opaque type names.
+ctypedef SyevjInfo syevjInfo
+ctypedef GesvdjInfo gesvdjInfo
 
 ctypedef cudaStream_t Stream
 ctypedef cudaDataType DataType
@@ -428,3 +442,11 @@ cpdef tuple xstedc_buffer_size(intptr_t handle, intptr_t params, int compz, int6
 cpdef xstedc(intptr_t handle, intptr_t params, int compz, int64_t n, int data_type_de, intptr_t d, intptr_t e, int data_type_z, intptr_t z, int64_t ldz, int compute_type, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info)
 cpdef tuple xpolar_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t m, int64_t n, int data_type_a, intptr_t a, int64_t lda, int data_type_h, intptr_t h, int64_t ldh, int compute_type)
 cpdef xpolar(intptr_t handle, intptr_t params, int uplo, int64_t m, int64_t n, int data_type_a, intptr_t a, int64_t lda, int data_type_h, intptr_t h, int64_t ldh, int compute_type, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t d_res_nrm, intptr_t d_a_nrm_f, intptr_t d_rcond, intptr_t d_info)
+cpdef tuple xsytrf_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type)
+cpdef xsytrf(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info)
+cpdef tuple xhetrf_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type)
+cpdef xhetrf(intptr_t handle, intptr_t params, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int compute_type, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info)
+cpdef tuple xhetrs_buffer_size(intptr_t handle, intptr_t params, int uplo, int64_t n, int64_t nrhs, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int data_type_b, intptr_t b, int64_t ldb)
+cpdef xhetrs(intptr_t handle, intptr_t params, int uplo, int64_t n, int64_t nrhs, int data_type_a, intptr_t a, int64_t lda, intptr_t ipiv, int data_type_b, intptr_t b, int64_t ldb, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info)
+cpdef tuple xsygv_strided_batched_buffer_size(intptr_t handle, intptr_t params, int itype, int jobz, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, int64_t stride_a, int data_type_b, intptr_t b, int64_t ldb, int64_t stride_b, int data_type_w, intptr_t w, int64_t stride_w, int compute_type, int64_t batch_size)
+cpdef xsygv_strided_batched(intptr_t handle, intptr_t params, int itype, int jobz, int uplo, int64_t n, int data_type_a, intptr_t a, int64_t lda, int64_t stride_a, int data_type_b, intptr_t b, int64_t ldb, int64_t stride_b, int data_type_w, intptr_t w, int64_t stride_w, int compute_type, int64_t batch_size, intptr_t buffer_on_device, size_t workspace_in_bytes_on_device, intptr_t buffer_on_host, size_t workspace_in_bytes_on_host, intptr_t info)

@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    Added experimental nvCOMPDx support to :mod:`nvmath.device` with the new
+    :class:`nvmath.device.Compressor` class, which describes LZ4 and ANS chunk
+    compression and decompression device functions and exposes their traits (scratch
+    buffer sizes, alignments, maximum compressed chunk size). The LTO-IR of the device
+    function can be generated with ``nvmath.device.compile_compressor_execute`` for use
+    with third-party compilers.

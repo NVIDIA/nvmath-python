@@ -88,9 +88,22 @@ def pytest_collection_modifyitems(config, items):
                     break
         if not is_removed:
             kept.append(item)
+    # Sharded CI jobs (TEST_SHARD_INDEX of TEST_SHARD_COUNT) each run every count-th test.
+    shard_count = int(os.environ.get("TEST_SHARD_COUNT") or 1)
+    if shard_count > 1:
+        shard_index = int(os.environ.get("TEST_SHARD_INDEX") or 0)
+        had_tests = bool(kept)
+        removed += [item for i, item in enumerate(kept) if i % shard_count != shard_index]
+        kept = kept[shard_index::shard_count]
+        # Only a nonempty collection that sharding emptied counts; collecting nothing
+        # at all is still an error.
+        config.stash[_shard_drew_none] = had_tests and not kept
     if removed:
         config.hook.pytest_deselected(items=removed)
         items[:] = kept
+
+
+_shard_drew_none = pytest.StashKey[bool]()
 
 
 # pytest-xdist sizes "-n auto" from the CPU count only. Each worker holds its own CUDA
@@ -131,6 +144,13 @@ def pytest_xdist_auto_num_workers(config):
 def pytest_report_header(config):
     header = config.stash.get(_xdist_workers_header, None)
     return [header] if header else []
+
+
+def pytest_sessionfinish(session, exitstatus):
+    # A shard that drew none of this invocation's tests (from a nonempty collection)
+    # passes instead of failing with "no tests collected".
+    if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and session.config.stash.get(_shard_drew_none, False):
+        session.exitstatus = pytest.ExitCode.OK
 
 
 _mempool = None

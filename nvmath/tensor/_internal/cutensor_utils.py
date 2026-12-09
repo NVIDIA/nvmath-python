@@ -3,20 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
-import weakref
 from collections.abc import Sequence
 
-from nvmath.bindings import cutensor
-from nvmath.internal.tensor_ifc import TensorHolder
-from nvmath.internal.typemaps import NAME_TO_DATA_TYPE
+from nvmath._internal._strides_helpers import compute_strides
 
 __all__ = [
     "compute_pointer_alignment",
-    "compute_strides",
-    "TensorDescriptor",
+    "get_optimized_strides",
 ]
-
-DEFAULT_ALIGNMENT_REQUIREMENT = 256
 
 
 def compute_pointer_alignment(ptr: int) -> int:
@@ -30,32 +24,6 @@ def compute_pointer_alignment(ptr: int) -> int:
         The alignment value (256, 128, 64, 32, 16, 8, 4, 2, or 1)
     """
     return 256 if ptr == 0 else min(ptr & -ptr, 256)
-
-
-def compute_strides(shape: Sequence[int], order: str = "C") -> Sequence[int]:
-    """
-    Compute the strides for the given shape and order.
-
-    Args:
-        shape: Shape of the tensor
-
-    Returns:
-        The strides
-    """
-    assert order in {"C", "F"}, f"Invalid order: {order}"
-    strides = [0] * len(shape)
-    stride = 1
-    if order == "C":
-        for axis in range(len(shape) - 1, -1, -1):
-            strides[axis] = stride
-            stride *= shape[axis]
-    elif order == "F":
-        for axis in range(len(shape)):
-            strides[axis] = stride
-            stride *= shape[axis]
-    else:
-        raise ValueError(f"Invalid order: {order}")
-    return strides
 
 
 def get_optimized_strides(
@@ -94,6 +62,8 @@ def get_optimized_strides(
     size_dict = dict(zip(output_modes, output_shape, strict=True))
 
     output_set = set(output_modes)
+    if len(output_set) != len(output_modes):
+        raise ValueError("Internal Error: calculating optimized strides is currently not supported for repeated output modes.")
     b_set = set(b_modes)
 
     hyper_modes = [m for m in a_modes if m in output_set and m in b_set]
@@ -109,122 +79,10 @@ def get_optimized_strides(
         canonical_output_modes = hyper_modes + b_remaining_modes + a_remaining_modes
 
     canonical_output_shape = [size_dict[mode] for mode in canonical_output_modes]
-    canonical_strides = compute_strides(canonical_output_shape, order="C")
+    canonical_strides = compute_strides(canonical_output_shape, "C")
 
     stride_map = dict(zip(canonical_output_modes, canonical_strides, strict=True))
 
     # Permute strides back to the caller's output mode order.
     optimized_strides = [stride_map[mode] for mode in output_modes]
     return optimized_strides
-
-
-class TensorDescriptor:
-    """
-    A managed wrapper for cuTensor tensor descriptors with automatic resource cleanup.
-
-    This class wraps a cuTensor tensor descriptor (``cutensorTensorDescriptor_t``) and
-    automatically manages its lifetime. The underlying C descriptor is created on
-    initialization and automatically destroyed when this object is garbage collected.
-
-    Args:
-        handle: The cuTensor library handle.
-        extents: The extents (shape) of each mode of the tensor. Must have the same
-            length as ``strides``.
-        strides: The stride for each mode of the tensor, in elements of the base type.
-            Must have the same length as ``extents``.
-        dtype: The data type of the tensor as a string.
-        alignment: The alignment requirement in bytes for the base pointer that will
-            be used with this descriptor.
-
-    """
-
-    def __init__(
-        self,
-        handle: int,
-        extents: Sequence[int],
-        strides: Sequence[int],
-        dtype: str,
-        alignment: int,
-    ):
-        self._extents = extents
-        self._strides = strides
-        self._dtype = dtype
-        self._alignment = alignment
-        num_modes = len(extents)
-        assert num_modes == len(strides), "The number of modes and strides must be the same"
-        self._tensor_desc = cutensor.create_tensor_descriptor(
-            handle, num_modes, extents, strides, NAME_TO_DATA_TYPE[dtype], alignment
-        )
-        self._finalizer = weakref.finalize(self, cutensor.destroy_tensor_descriptor, self._tensor_desc)
-
-    @property
-    def ptr(self) -> int:
-        return self._tensor_desc
-
-    @property
-    def shape(self) -> Sequence[int]:
-        return self._extents
-
-    @property
-    def dtype(self) -> str:
-        return self._dtype
-
-    @property
-    def alignment(self) -> int:
-        return self._alignment
-
-    @property
-    def strides(self) -> Sequence[int]:
-        return self._strides
-
-    @classmethod
-    def from_tensor_holder(cls, handle: int, tensor: TensorHolder) -> "TensorDescriptor":
-        """
-        Create a TensorDescriptor from a TensorHolder.
-
-        Args:
-            handle: The cuTensor library handle.
-            tensor: The TensorHolder to create the descriptor from.
-
-        Returns:
-            A TensorDescriptor with properties derived from the TensorHolder.
-        """
-        return cls(
-            handle=handle,
-            extents=tensor.shape,
-            strides=tensor.strides,
-            dtype=tensor.dtype,
-            alignment=compute_pointer_alignment(tensor.data_ptr),
-        )
-
-    @classmethod
-    def from_metadata(
-        cls,
-        handle: int,
-        shape: Sequence[int],
-        dtype: str,
-        strides: Sequence[int] | None = None,
-        alignment: int = DEFAULT_ALIGNMENT_REQUIREMENT,
-    ) -> "TensorDescriptor":
-        """
-        Create a TensorDescriptor for the given shape, data type, strides, and alignment.
-
-        Args:
-            handle: The cuTensor library handle.
-            shape: The shape (extents) of the tensor.
-            dtype: The data type of the tensor as a string.
-            strides: The strides of the tensor. Defaults to C order strides.
-            alignment: The alignment requirement in bytes. Defaults to 256.
-
-        Returns:
-            A TensorDescriptor with the specified properties.
-        """
-        if strides is None:
-            strides = compute_strides(shape, order="C")
-        return cls(
-            handle=handle,
-            extents=shape,
-            strides=strides,
-            dtype=dtype,
-            alignment=alignment,
-        )

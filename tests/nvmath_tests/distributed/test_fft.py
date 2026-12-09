@@ -267,6 +267,62 @@ def test_reset_operand_none(with_release, nvmath_distributed, check_symmetric_me
         )
 
 
+@pytest.mark.parametrize("stage", ["before_plan", "planned", "released"])
+def test_reset_operand_rejects_mismatched_gpu_strides(nvmath_distributed, check_symmetric_memory_leaks, stage):
+    cp = pytest.importorskip("cupy")
+    a = nvmath.distributed.fft.allocate_operand(
+        (8, 8), cp, distribution=Slab.X, input_dtype=cp.complex64, memory_space="cuda", fft_type="C2C"
+    )
+    padded = nvmath.distributed.allocate_symmetric_memory((8, 10), cp, dtype=cp.complex64)
+    try:
+        with nvmath.distributed.fft.FFT(a, distribution=Slab.X) as fft:
+            if stage != "before_plan":
+                fft.plan()
+            if stage == "released":
+                fft.release_operand()
+
+            with pytest.raises(ValueError, match="strides"):
+                fft.reset_operand(padded[:, :8], distribution=Slab.X)
+    finally:
+        free_symmetric_memory(a, padded)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_lazy_conjugation(device, nvmath_distributed, check_symmetric_memory_leaks):
+    """
+    cuFFTMp cannot fuse PyTorch's lazy conjugation, so a lazily conjugated torch operand is
+    rejected in the constructor and in reset_operand(), whether or not it is copied to the
+    execution device (CPU operand).
+    """
+    torch = pytest.importorskip("torch")
+
+    distributed_ctx = nvmath.distributed.get_context()
+    process_group = distributed_ctx.process_group
+    rank = process_group.rank
+    shape = calc_slab_shape((16, 16), 0, rank, process_group.nranks)
+    match = "PyTorch lazy conjugation of an FFT operand"
+
+    torch.manual_seed(rank)
+
+    if device == "cuda":
+        x = nvmath.distributed.allocate_symmetric_memory(shape, torch, dtype=torch.complex64)
+        x.copy_(torch.rand(shape, dtype=torch.complex64))
+    else:
+        x = torch.rand(shape, dtype=torch.complex64)
+
+    with pytest.raises(ValueError, match=match):
+        nvmath.distributed.fft.FFT(x.conj(), distribution=Slab.X)
+    with (
+        nvmath.distributed.fft.FFT(x, distribution=Slab.X) as fft,
+        pytest.raises(ValueError, match=match),
+    ):
+        fft.plan()
+        fft.reset_operand(x.conj(), distribution=Slab.X)
+
+    if device == "cuda":
+        free_symmetric_memory(x)
+
+
 @pytest.mark.parametrize("input_memory_space", ["cpu", "gpu"])
 @pytest.mark.parametrize("use_plan", [False, True])
 def test_release_operand_refcount(input_memory_space, use_plan, nvmath_distributed, check_symmetric_memory_leaks):

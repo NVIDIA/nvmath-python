@@ -16,7 +16,12 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 from common import prepare_random_matrix
-from common_numba import load_to_shared_batched, load_to_shared_strided, store_from_shared_batched, store_from_shared_strided
+from common_numba_cuda_mlir import (
+    load_to_shared_batched,
+    load_to_shared_strided,
+    store_from_shared_batched,
+    store_from_shared_strided,
+)
 
 warnings.filterwarnings("ignore", module="numba")
 

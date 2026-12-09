@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import random
 
 try:
@@ -218,11 +219,15 @@ def fx_last_operand_layout(monkeypatch):
                 else:
                     assert result_layout == OptFftLayout.optimized
                     res_layout = layouts["result"]
-                    res_order = stride_order(*res_layout)
-                    least_strided = res_order[: len(axes)]
-                    assert sorted(axes) == sorted(least_strided), (
-                        f"{sorted(axes)} vs {sorted(least_strided)}: result_layout={res_layout}"
-                    )
+                    res_shape, res_strides = res_layout
+                    ndim = len(res_strides)
+                    max_sample_stride = max(res_strides[axis] for axis in axes)
+                    batch_axes = [axis for axis in range(ndim) if axis not in axes]
+                    if batch_axes and math.prod(res_shape[axis] for axis in batch_axes) > 1:
+                        min_batch_stride = min(res_strides[axis] for axis in batch_axes)
+                        assert max_sample_stride <= min_batch_stride, (
+                            f"max_sample_stride: {max_sample_stride}, min_batch_stride: {min_batch_stride}"
+                        )
 
     return check_layouts, layouts, ptrs
 

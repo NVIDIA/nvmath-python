@@ -1,0 +1,7 @@
+---
+features:
+ - |
+   Added the compact (unpadded) diagonal formats ``DIAICompact``,
+   ``DIAJCompact``, ``SkewDIAICompact``, and ``SkewDIAJCompact`` to
+   :class:`nvmath.sparse.ust.NamedFormats`. The ``RANGE`` level format now takes
+   a padding flag, which defaults to padded.

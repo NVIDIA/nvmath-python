@@ -19,7 +19,7 @@ from .common_numba import (
     get_array_ptr,
     overload_type_attribute,
 )
-from .cufftdx_backend import _FFT_COMPILED_ARGS, _FFT_DEFINITION_ARGS
+from .cufftdx_backend import _FFT_COMPILED_ARGS, _FFT_DEFINITION_ARGS, select_execute_api
 
 
 class FFTType(types.Type):
@@ -87,7 +87,7 @@ def ol_fft_type_execute_rmem(
     code, symbol = compile_fft_execute(
         FFT,
         code_type=get_default_code_type(),
-        execute_api="shared_memory" if FFT.execution == "Block" else None,
+        execute_api=select_execute_api(FFT.execution, has_workspace=False),
     )
 
     lto = cuda.LTOIR(code.data)
@@ -123,7 +123,7 @@ def ol_fft_type_execute_smem(
     code, symbol = compile_fft_execute(
         FFT,
         code_type=get_default_code_type(),
-        execute_api="register_memory" if FFT.execution == "Block" else None,
+        execute_api=select_execute_api(FFT.execution, has_workspace=True),
     )
 
     lto = cuda.LTOIR(code.data)

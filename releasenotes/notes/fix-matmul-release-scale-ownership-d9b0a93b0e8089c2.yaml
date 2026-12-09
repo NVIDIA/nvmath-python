@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Fixed an issue in
+    :meth:`nvmath.linalg.advanced.Matmul.release_operands`
+    that caused the method to clear the caller's scale factors when the scales
+    were supplied as an instance of
+    :class:`~nvmath.linalg.advanced.MatmulQuantizationScales`.

@@ -2,62 +2,38 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+cimport cpython as _cyb_cpython
+cimport cpython.buffer as _cyb_cpython_buffer
+cimport cpython.memoryview as _cyb_cpython_memoryview
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uint64_t,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+import numpy as _numpy
+
+cdef inline intptr_t _cyb_array_ptr(object arr) except? 0:
+    cdef _cyb_cpython.Py_buffer view
+    cdef intptr_t ptr
+    _cyb_cpython.PyObject_GetBuffer(arr, &view, _cyb_cpython_buffer.PyBUF_STRIDES)
+    ptr = <intptr_t>view.buf
+    _cyb_cpython.PyBuffer_Release(&view)
+    return ptr
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
 from libcpp.vector cimport vector
 
-from enum import IntEnum as _IntEnum
-
-
-from libc.stdlib cimport calloc, free, malloc
-from cython cimport view
-cimport cpython.buffer
-cimport cpython.memoryview
-cimport cpython
-from libc.string cimport memcmp, memcpy
-import numpy as _numpy
-
-
-cdef __from_data(data, dtype_name, expected_dtype, lowpp_type):
-    # _numpy.recarray is a subclass of _numpy.ndarray, so implicitly handled here.
-    if isinstance(data, lowpp_type):
-        return data
-    if not isinstance(data, _numpy.ndarray):
-        raise TypeError("data argument must be a NumPy ndarray")
-    if data.size != 1:
-        raise ValueError("data array must have a size of 1")
-    if data.dtype != expected_dtype:
-        raise ValueError(f"data array must be of dtype {dtype_name}")
-    return lowpp_type.from_ptr(data.ctypes.data, not data.flags.writeable, data)
-
-
-cdef __from_buffer(buffer, size, lowpp_type):
-    cdef Py_buffer view
-    if cpython.PyObject_GetBuffer(buffer, &view, cpython.PyBUF_SIMPLE) != 0:
-        raise TypeError("buffer argument does not support the buffer protocol")
-    try:
-        if view.itemsize != 1:
-            raise ValueError("buffer itemsize must be 1 byte")
-        if view.len != size:
-            raise ValueError(f"buffer length must be {size} bytes")
-        return lowpp_type.from_ptr(<intptr_t><void *>view.buf, not view.readonly, buffer)
-    finally:
-        cpython.PyBuffer_Release(&view)
-
-
-cdef __getbuffer(object self, cpython.Py_buffer *buffer, void *ptr, int size, bint readonly):
-    buffer.buf = <char *>ptr
-    buffer.format = 'b'
-    buffer.internal = NULL
-    buffer.itemsize = 1
-    buffer.len = size
-    buffer.ndim = 1
-    buffer.obj = self
-    buffer.readonly = readonly
-    buffer.shape = &buffer.len
-    buffer.strides = &buffer.itemsize
-    buffer.suboffsets = NULL
 
 
 ###############################################################################
@@ -65,7 +41,7 @@ cdef __getbuffer(object self, cpython.Py_buffer *buffer, void *ptr, int size, bi
 ###############################################################################
 
 cdef _get_matmul_algo_dtype_offsets():
-    cdef cublasLtMatmulAlgo_t pod = cublasLtMatmulAlgo_t()
+    cdef cublasLtMatmulAlgo_t pod
     return _numpy.dtype({
         'names': ['data_'],
         'formats': [(_numpy.uint64, 8)],
@@ -76,6 +52,7 @@ cdef _get_matmul_algo_dtype_offsets():
     })
 
 matmul_algo_dtype = _get_matmul_algo_dtype_offsets()
+cdef object matmul_algo_dtype_record = _numpy.dtype((_numpy.record, matmul_algo_dtype))
 
 cdef class MatmulAlgo:
     """Empty-initialize an array of `cublasLtMatmulAlgo_t`.
@@ -89,10 +66,10 @@ cdef class MatmulAlgo:
     """
     cdef:
         readonly object _data
+        object _owner
 
     def __init__(self, size=1):
-        arr = _numpy.empty(size, dtype=matmul_algo_dtype)
-        self._data = arr.view(_numpy.recarray)
+        self._data = _numpy.zeros(size, dtype=matmul_algo_dtype_record)
         assert self._data.itemsize == sizeof(cublasLtMatmulAlgo_t), \
             f"itemsize {self._data.itemsize} mismatches struct size { sizeof(cublasLtMatmulAlgo_t) }"
 
@@ -105,16 +82,17 @@ cdef class MatmulAlgo:
     @property
     def ptr(self):
         """Get the pointer address to the data as Python :class:`int`."""
-        return self._data.ctypes.data
+        return _cyb_array_ptr(self._data)
 
     cdef intptr_t _get_ptr(self):
-        return self._data.ctypes.data
+        return _cyb_array_ptr(self._data)
 
     def __int__(self):
-        if self._data.size > 1:
-            raise TypeError("int() argument must be a bytes-like object of size 1. "
-                            "To get the pointer address of an array, use .ptr")
-        return self._data.ctypes.data
+        if self._data.size > 1 and not self._data.flags["C_CONTIGUOUS"]:
+            raise TypeError("int() argument must be a bytes-like object of size 1, or a "
+                            "C-contiguous array. To get the pointer address of a "
+                            "non-contiguous array, use .ptr")
+        return _cyb_array_ptr(self._data)
 
     def __len__(self):
         return self._data.size
@@ -126,23 +104,26 @@ cdef class MatmulAlgo:
         return bool((self_data == other._data).all())
 
     def __getbuffer__(self, Py_buffer *buffer, int flags):
-        cpython.PyObject_GetBuffer(self._data, buffer, flags)
+        _cyb_cpython.PyObject_GetBuffer(self._data, buffer, flags)
 
     def __releasebuffer__(self, Py_buffer *buffer):
-        cpython.PyBuffer_Release(buffer)
+        _cyb_cpython.PyBuffer_Release(buffer)
 
     @property
     def data_(self):
         """~_numpy.uint64: (array of length 8)."""
-        return self._data.data_
+        return self._data["data_"]
 
     @data_.setter
     def data_(self, val):
-        self._data.data_ = val
+        if not self._data.flags.writeable:
+            raise ValueError("This MatmulAlgo instance is read-only")
+        self._data["data_"] = val
 
     def __getitem__(self, key):
         cdef ssize_t key_
         cdef ssize_t size
+        cdef MatmulAlgo obj
         if isinstance(key, int):
             key_ = key
             size = self._data.size
@@ -150,10 +131,18 @@ cdef class MatmulAlgo:
                 raise IndexError("index is out of bounds")
             if key_ < 0:
                 key_ += size
-            return MatmulAlgo.from_data(self._data[key_:key_+1])
+            obj = MatmulAlgo.__new__(MatmulAlgo)
+            obj._data = self._data[key_:key_+1]
+            obj._owner = self._owner
+            return obj
         out = self._data[key]
-        if isinstance(out, _numpy.recarray) and out.dtype == matmul_algo_dtype:
-            return MatmulAlgo.from_data(out)
+        if isinstance(out, _numpy.ndarray):
+            if out.dtype == matmul_algo_dtype:
+                obj = MatmulAlgo.from_data(out)
+                obj._owner = self._owner
+                return obj
+            if out.dtype.names is not None:
+                return out.view(_numpy.recarray)
         return out
 
     def __setitem__(self, key, val):
@@ -178,33 +167,33 @@ cdef class MatmulAlgo:
             raise ValueError("data array must be 1D")
         if data.dtype != matmul_algo_dtype:
             raise ValueError("data array must be of dtype matmul_algo_dtype")
-        obj._data = data.view(_numpy.recarray)
-
+        obj._data = data.view(dtype=matmul_algo_dtype_record, type=_numpy.ndarray)
         return obj
 
     @staticmethod
-    def from_ptr(intptr_t ptr, size_t size=1, bint readonly=False):
+    def from_ptr(intptr_t ptr, size_t size=1, bint readonly=False, object owner=None):
         """Create an MatmulAlgo instance wrapping the given pointer.
 
         Args:
             ptr (intptr_t): pointer address as Python :class:`int` to the data.
             size (int): number of structs, default=1.
             readonly (bool): whether the data is read-only (to the user). default is `False`.
+            owner (object): object that owns the memory at *ptr*.  A strong reference is
+                kept so the backing storage outlives this wrapper.
         """
         if ptr == 0:
             raise ValueError("ptr must not be null (0)")
         cdef MatmulAlgo obj = MatmulAlgo.__new__(MatmulAlgo)
-        cdef flag = cpython.buffer.PyBUF_READ if readonly else cpython.buffer.PyBUF_WRITE
-        cdef object buf = cpython.memoryview.PyMemoryView_FromMemory(
+        cdef flag = _cyb_cpython_buffer.PyBUF_READ if readonly else _cyb_cpython_buffer.PyBUF_WRITE
+        cdef object buf = _cyb_cpython_memoryview.PyMemoryView_FromMemory(
             <char*>ptr, sizeof(cublasLtMatmulAlgo_t) * size, flag)
-        data = _numpy.ndarray(size, buffer=buf, dtype=matmul_algo_dtype)
-        obj._data = data.view(_numpy.recarray)
-
+        obj._data = _numpy.ndarray(size, buffer=buf, dtype=matmul_algo_dtype_record)
+        obj._owner = owner
         return obj
 
 
 cdef _get_matmul_heuristic_result_dtype_offsets():
-    cdef cublasLtMatmulHeuristicResult_t pod = cublasLtMatmulHeuristicResult_t()
+    cdef cublasLtMatmulHeuristicResult_t pod
     return _numpy.dtype({
         'names': ['algo', 'workspace_size', 'state', 'waves_count', 'reserved'],
         'formats': [matmul_algo_dtype, _numpy.uint64, _numpy.int32, _numpy.float32, (_numpy.int32, 4)],
@@ -219,6 +208,7 @@ cdef _get_matmul_heuristic_result_dtype_offsets():
     })
 
 matmul_heuristic_result_dtype = _get_matmul_heuristic_result_dtype_offsets()
+cdef object matmul_heuristic_result_dtype_record = _numpy.dtype((_numpy.record, matmul_heuristic_result_dtype))
 
 cdef class MatmulHeuristicResult:
     """Empty-initialize an array of `cublasLtMatmulHeuristicResult_t`.
@@ -232,10 +222,10 @@ cdef class MatmulHeuristicResult:
     """
     cdef:
         readonly object _data
+        object _owner
 
     def __init__(self, size=1):
-        arr = _numpy.empty(size, dtype=matmul_heuristic_result_dtype)
-        self._data = arr.view(_numpy.recarray)
+        self._data = _numpy.zeros(size, dtype=matmul_heuristic_result_dtype_record)
         assert self._data.itemsize == sizeof(cublasLtMatmulHeuristicResult_t), \
             f"itemsize {self._data.itemsize} mismatches struct size { sizeof(cublasLtMatmulHeuristicResult_t) }"
 
@@ -248,16 +238,17 @@ cdef class MatmulHeuristicResult:
     @property
     def ptr(self):
         """Get the pointer address to the data as Python :class:`int`."""
-        return self._data.ctypes.data
+        return _cyb_array_ptr(self._data)
 
     cdef intptr_t _get_ptr(self):
-        return self._data.ctypes.data
+        return _cyb_array_ptr(self._data)
 
     def __int__(self):
-        if self._data.size > 1:
-            raise TypeError("int() argument must be a bytes-like object of size 1. "
-                            "To get the pointer address of an array, use .ptr")
-        return self._data.ctypes.data
+        if self._data.size > 1 and not self._data.flags["C_CONTIGUOUS"]:
+            raise TypeError("int() argument must be a bytes-like object of size 1, or a "
+                            "C-contiguous array. To get the pointer address of a "
+                            "non-contiguous array, use .ptr")
+        return _cyb_array_ptr(self._data)
 
     def __len__(self):
         return self._data.size
@@ -269,56 +260,65 @@ cdef class MatmulHeuristicResult:
         return bool((self_data == other._data).all())
 
     def __getbuffer__(self, Py_buffer *buffer, int flags):
-        cpython.PyObject_GetBuffer(self._data, buffer, flags)
+        _cyb_cpython.PyObject_GetBuffer(self._data, buffer, flags)
 
     def __releasebuffer__(self, Py_buffer *buffer):
-        cpython.PyBuffer_Release(buffer)
+        _cyb_cpython.PyBuffer_Release(buffer)
 
     @property
     def algo(self):
         """matmul_algo_dtype: """
-        return self._data.algo
+        return self._data["algo"].view(_numpy.recarray)
 
     @algo.setter
     def algo(self, val):
-        self._data.algo = val
+        if not self._data.flags.writeable:
+            raise ValueError("This MatmulHeuristicResult instance is read-only")
+        self._data["algo"] = val
 
     @property
     def workspace_size(self):
         """Union[~_numpy.uint64, int]: """
         if self._data.size == 1:
-            return int(self._data.workspace_size[0])
-        return self._data.workspace_size
+            return int(self._data["workspace_size"][0])
+        return self._data["workspace_size"]
 
     @workspace_size.setter
     def workspace_size(self, val):
-        self._data.workspace_size = val
+        if not self._data.flags.writeable:
+            raise ValueError("This MatmulHeuristicResult instance is read-only")
+        self._data["workspace_size"] = val
 
     @property
     def state(self):
         """Union[~_numpy.int32, int]: """
         if self._data.size == 1:
-            return int(self._data.state[0])
-        return self._data.state
+            return int(self._data["state"][0])
+        return self._data["state"]
 
     @state.setter
     def state(self, val):
-        self._data.state = val
+        if not self._data.flags.writeable:
+            raise ValueError("This MatmulHeuristicResult instance is read-only")
+        self._data["state"] = val
 
     @property
     def waves_count(self):
         """Union[~_numpy.float32, float]: """
         if self._data.size == 1:
-            return float(self._data.waves_count[0])
-        return self._data.waves_count
+            return float(self._data["waves_count"][0])
+        return self._data["waves_count"]
 
     @waves_count.setter
     def waves_count(self, val):
-        self._data.waves_count = val
+        if not self._data.flags.writeable:
+            raise ValueError("This MatmulHeuristicResult instance is read-only")
+        self._data["waves_count"] = val
 
     def __getitem__(self, key):
         cdef ssize_t key_
         cdef ssize_t size
+        cdef MatmulHeuristicResult obj
         if isinstance(key, int):
             key_ = key
             size = self._data.size
@@ -326,10 +326,18 @@ cdef class MatmulHeuristicResult:
                 raise IndexError("index is out of bounds")
             if key_ < 0:
                 key_ += size
-            return MatmulHeuristicResult.from_data(self._data[key_:key_+1])
+            obj = MatmulHeuristicResult.__new__(MatmulHeuristicResult)
+            obj._data = self._data[key_:key_+1]
+            obj._owner = self._owner
+            return obj
         out = self._data[key]
-        if isinstance(out, _numpy.recarray) and out.dtype == matmul_heuristic_result_dtype:
-            return MatmulHeuristicResult.from_data(out)
+        if isinstance(out, _numpy.ndarray):
+            if out.dtype == matmul_heuristic_result_dtype:
+                obj = MatmulHeuristicResult.from_data(out)
+                obj._owner = self._owner
+                return obj
+            if out.dtype.names is not None:
+                return out.view(_numpy.recarray)
         return out
 
     def __setitem__(self, key, val):
@@ -354,28 +362,28 @@ cdef class MatmulHeuristicResult:
             raise ValueError("data array must be 1D")
         if data.dtype != matmul_heuristic_result_dtype:
             raise ValueError("data array must be of dtype matmul_heuristic_result_dtype")
-        obj._data = data.view(_numpy.recarray)
-
+        obj._data = data.view(dtype=matmul_heuristic_result_dtype_record, type=_numpy.ndarray)
         return obj
 
     @staticmethod
-    def from_ptr(intptr_t ptr, size_t size=1, bint readonly=False):
+    def from_ptr(intptr_t ptr, size_t size=1, bint readonly=False, object owner=None):
         """Create an MatmulHeuristicResult instance wrapping the given pointer.
 
         Args:
             ptr (intptr_t): pointer address as Python :class:`int` to the data.
             size (int): number of structs, default=1.
             readonly (bool): whether the data is read-only (to the user). default is `False`.
+            owner (object): object that owns the memory at *ptr*.  A strong reference is
+                kept so the backing storage outlives this wrapper.
         """
         if ptr == 0:
             raise ValueError("ptr must not be null (0)")
         cdef MatmulHeuristicResult obj = MatmulHeuristicResult.__new__(MatmulHeuristicResult)
-        cdef flag = cpython.buffer.PyBUF_READ if readonly else cpython.buffer.PyBUF_WRITE
-        cdef object buf = cpython.memoryview.PyMemoryView_FromMemory(
+        cdef flag = _cyb_cpython_buffer.PyBUF_READ if readonly else _cyb_cpython_buffer.PyBUF_WRITE
+        cdef object buf = _cyb_cpython_memoryview.PyMemoryView_FromMemory(
             <char*>ptr, sizeof(cublasLtMatmulHeuristicResult_t) * size, flag)
-        data = _numpy.ndarray(size, buffer=buf, dtype=matmul_heuristic_result_dtype)
-        obj._data = data.view(_numpy.recarray)
-
+        obj._data = _numpy.ndarray(size, buffer=buf, dtype=matmul_heuristic_result_dtype_record)
+        obj._owner = owner
         return obj
 
 
@@ -383,7 +391,7 @@ cdef class MatmulHeuristicResult:
 # Enum
 ###############################################################################
 
-class MatmulTile(_IntEnum):
+class MatmulTile(_cyb_IntEnum):
     """
     See `cublasLtMatmulTile_t`.
     """
@@ -1022,8 +1030,19 @@ class MatmulTile(_IntEnum):
     TILE_256x1024 = CUBLASLT_MATMUL_TILE_256x1024
     TILE_512x512 = CUBLASLT_MATMUL_TILE_512x512
     TILE_512x1024 = CUBLASLT_MATMUL_TILE_512x1024
+    TILE_4x1 = CUBLASLT_MATMUL_TILE_4x1
+    TILE_8x1 = CUBLASLT_MATMUL_TILE_8x1
+    TILE_16x1 = CUBLASLT_MATMUL_TILE_16x1
+    TILE_24x1 = CUBLASLT_MATMUL_TILE_24x1
+    TILE_32x1 = CUBLASLT_MATMUL_TILE_32x1
+    TILE_40x1 = CUBLASLT_MATMUL_TILE_40x1
+    TILE_48x1 = CUBLASLT_MATMUL_TILE_48x1
+    TILE_64x1 = CUBLASLT_MATMUL_TILE_64x1
+    TILE_128x1 = CUBLASLT_MATMUL_TILE_128x1
+    TILE_192x1 = CUBLASLT_MATMUL_TILE_192x1
+    TILE_256x1 = CUBLASLT_MATMUL_TILE_256x1
 
-class MatmulStages(_IntEnum):
+class MatmulStages(_cyb_IntEnum):
     """
     See `cublasLtMatmulStages_t`.
     """
@@ -1064,224 +1083,8 @@ class MatmulStages(_IntEnum):
     STAGES_128xAUTO = CUBLASLT_MATMUL_STAGES_128xAUTO
     STAGES_256xAUTO = CUBLASLT_MATMUL_STAGES_256xAUTO
     STAGES_768xAUTO = CUBLASLT_MATMUL_STAGES_768xAUTO
-    STAGES_16x80 = CUBLASLT_MATMUL_STAGES_16x80
-    STAGES_64x80 = CUBLASLT_MATMUL_STAGES_64x80
 
-class PointerMode(_IntEnum):
-    """
-    See `cublasLtPointerMode_t`.
-    """
-    HOST = CUBLASLT_POINTER_MODE_HOST
-    DEVICE = CUBLASLT_POINTER_MODE_DEVICE
-    DEVICE_VECTOR = CUBLASLT_POINTER_MODE_DEVICE_VECTOR
-    ALPHA_DEVICE_VECTOR_BETA_ZERO = CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_ZERO
-    ALPHA_DEVICE_VECTOR_BETA_HOST = CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST
-
-class PointerModeMask(_IntEnum):
-    """
-    See `cublasLtPointerModeMask_t`.
-    """
-    HOST = CUBLASLT_POINTER_MODE_MASK_HOST
-    DEVICE = CUBLASLT_POINTER_MODE_MASK_DEVICE
-    DEVICE_VECTOR = CUBLASLT_POINTER_MODE_MASK_DEVICE_VECTOR
-    ALPHA_DEVICE_VECTOR_BETA_ZERO = CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_ZERO
-    ALPHA_DEVICE_VECTOR_BETA_HOST = CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_HOST
-    NO_FILTERING = CUBLASLT_POINTER_MODE_MASK_NO_FILTERING
-
-class Order(_IntEnum):
-    """
-    See `cublasLtOrder_t`.
-    """
-    COL = CUBLASLT_ORDER_COL
-    ROW = CUBLASLT_ORDER_ROW
-    COL32 = CUBLASLT_ORDER_COL32
-    COL4_4R2_8C = CUBLASLT_ORDER_COL4_4R2_8C
-    COL32_2R_4R4 = CUBLASLT_ORDER_COL32_2R_4R4
-
-class MatrixLayoutAttribute(_IntEnum):
-    """
-    See `cublasLtMatrixLayoutAttribute_t`.
-    """
-    TYPE = CUBLASLT_MATRIX_LAYOUT_TYPE
-    ORDER = CUBLASLT_MATRIX_LAYOUT_ORDER
-    ROWS = CUBLASLT_MATRIX_LAYOUT_ROWS
-    COLS = CUBLASLT_MATRIX_LAYOUT_COLS
-    LD = CUBLASLT_MATRIX_LAYOUT_LD
-    BATCH_COUNT = CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT
-    STRIDED_BATCH_OFFSET = CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET
-    PLANE_OFFSET = CUBLASLT_MATRIX_LAYOUT_PLANE_OFFSET
-    BATCH_MODE = CUBLASLT_MATRIX_LAYOUT_BATCH_MODE
-    GROUPED_ROWS_ARRAY = CUBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY
-    GROUPED_COLS_ARRAY = CUBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY
-    GROUPED_LD_ARRAY = CUBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY
-    GROUPED_ROWS_COLS_ARRAY_INTEGER_WIDTH = CUBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_COLS_ARRAY_INTEGER_WIDTH
-    GROUPED_LD_ARRAY_INTEGER_WIDTH = CUBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH
-
-class MatmulDescAttribute(_IntEnum):
-    """
-    See `cublasLtMatmulDescAttributes_t`.
-    """
-    COMPUTE_TYPE = CUBLASLT_MATMUL_DESC_COMPUTE_TYPE
-    SCALE_TYPE = CUBLASLT_MATMUL_DESC_SCALE_TYPE
-    POINTER_MODE = CUBLASLT_MATMUL_DESC_POINTER_MODE
-    TRANSA = CUBLASLT_MATMUL_DESC_TRANSA
-    TRANSB = CUBLASLT_MATMUL_DESC_TRANSB
-    TRANSC = CUBLASLT_MATMUL_DESC_TRANSC
-    FILL_MODE = CUBLASLT_MATMUL_DESC_FILL_MODE
-    EPILOGUE = CUBLASLT_MATMUL_DESC_EPILOGUE
-    BIAS_POINTER = CUBLASLT_MATMUL_DESC_BIAS_POINTER
-    BIAS_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE
-    EPILOGUE_AUX_POINTER = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER
-    EPILOGUE_AUX_LD = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD
-    EPILOGUE_AUX_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE
-    ALPHA_VECTOR_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE
-    SM_COUNT_TARGET = CUBLASLT_MATMUL_DESC_SM_COUNT_TARGET
-    A_SCALE_POINTER = CUBLASLT_MATMUL_DESC_A_SCALE_POINTER
-    B_SCALE_POINTER = CUBLASLT_MATMUL_DESC_B_SCALE_POINTER
-    C_SCALE_POINTER = CUBLASLT_MATMUL_DESC_C_SCALE_POINTER
-    D_SCALE_POINTER = CUBLASLT_MATMUL_DESC_D_SCALE_POINTER
-    AMAX_D_POINTER = CUBLASLT_MATMUL_DESC_AMAX_D_POINTER
-    EPILOGUE_AUX_DATA_TYPE = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE
-    EPILOGUE_AUX_SCALE_POINTER = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER
-    EPILOGUE_AUX_AMAX_POINTER = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_AMAX_POINTER
-    FAST_ACCUM = CUBLASLT_MATMUL_DESC_FAST_ACCUM
-    BIAS_DATA_TYPE = CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE
-    A_SCALE_MODE = CUBLASLT_MATMUL_DESC_A_SCALE_MODE
-    B_SCALE_MODE = CUBLASLT_MATMUL_DESC_B_SCALE_MODE
-    C_SCALE_MODE = CUBLASLT_MATMUL_DESC_C_SCALE_MODE
-    D_SCALE_MODE = CUBLASLT_MATMUL_DESC_D_SCALE_MODE
-    EPILOGUE_AUX_SCALE_MODE = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_MODE
-    D_OUT_SCALE_POINTER = CUBLASLT_MATMUL_DESC_D_OUT_SCALE_POINTER
-    D_OUT_SCALE_MODE = CUBLASLT_MATMUL_DESC_D_OUT_SCALE_MODE
-    EMULATION_DESCRIPTOR = CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR
-    ALPHA_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_ALPHA_BATCH_STRIDE
-    BETA_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE
-    ATOMIC_SYNC_NUM_CHUNKS_D_ROWS = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_NUM_CHUNKS_D_ROWS
-    ATOMIC_SYNC_NUM_CHUNKS_D_COLS = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_NUM_CHUNKS_D_COLS
-    ATOMIC_SYNC_IN_COUNTERS_POINTER = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_IN_COUNTERS_POINTER
-    ATOMIC_SYNC_OUT_COUNTERS_POINTER = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_OUT_COUNTERS_POINTER
-
-class MatrixTransformDescAttribute(_IntEnum):
-    """
-    See `cublasLtMatrixTransformDescAttributes_t`.
-    """
-    SCALE_TYPE = CUBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE
-    POINTER_MODE = CUBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE
-    TRANSA = CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSA
-    TRANSB = CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSB
-
-class ReductionScheme(_IntEnum):
-    """
-    See `cublasLtReductionScheme_t`.
-    """
-    NONE = CUBLASLT_REDUCTION_SCHEME_NONE
-    INPLACE = CUBLASLT_REDUCTION_SCHEME_INPLACE
-    COMPUTE_TYPE = CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE
-    OUTPUT_TYPE = CUBLASLT_REDUCTION_SCHEME_OUTPUT_TYPE
-    MASK = CUBLASLT_REDUCTION_SCHEME_MASK
-
-class Epilogue(_IntEnum):
-    """
-    See `cublasLtEpilogue_t`.
-    """
-    DEFAULT = CUBLASLT_EPILOGUE_DEFAULT
-    RELU = CUBLASLT_EPILOGUE_RELU
-    RELU_AUX = CUBLASLT_EPILOGUE_RELU_AUX
-    BIAS = CUBLASLT_EPILOGUE_BIAS
-    RELU_BIAS = CUBLASLT_EPILOGUE_RELU_BIAS
-    RELU_AUX_BIAS = CUBLASLT_EPILOGUE_RELU_AUX_BIAS
-    DRELU = CUBLASLT_EPILOGUE_DRELU
-    DRELU_BGRAD = CUBLASLT_EPILOGUE_DRELU_BGRAD
-    GELU = CUBLASLT_EPILOGUE_GELU
-    GELU_AUX = CUBLASLT_EPILOGUE_GELU_AUX
-    GELU_BIAS = CUBLASLT_EPILOGUE_GELU_BIAS
-    GELU_AUX_BIAS = CUBLASLT_EPILOGUE_GELU_AUX_BIAS
-    DGELU = CUBLASLT_EPILOGUE_DGELU
-    DGELU_BGRAD = CUBLASLT_EPILOGUE_DGELU_BGRAD
-    BGRADA = CUBLASLT_EPILOGUE_BGRADA
-    BGRADB = CUBLASLT_EPILOGUE_BGRADB
-
-class MatmulSearch(_IntEnum):
-    """
-    See `cublasLtMatmulSearch_t`.
-    """
-    BEST_FIT = CUBLASLT_SEARCH_BEST_FIT
-    LIMITED_BY_ALGO_ID = CUBLASLT_SEARCH_LIMITED_BY_ALGO_ID
-    RESERVED_02 = CUBLASLT_SEARCH_RESERVED_02
-    RESERVED_03 = CUBLASLT_SEARCH_RESERVED_03
-    RESERVED_04 = CUBLASLT_SEARCH_RESERVED_04
-    RESERVED_05 = CUBLASLT_SEARCH_RESERVED_05
-    RESERVED_06 = CUBLASLT_SEARCH_RESERVED_06
-    RESERVED_07 = CUBLASLT_SEARCH_RESERVED_07
-    RESERVED_08 = CUBLASLT_SEARCH_RESERVED_08
-    RESERVED_09 = CUBLASLT_SEARCH_RESERVED_09
-
-class MatmulPreferenceAttribute(_IntEnum):
-    """
-    See `cublasLtMatmulPreferenceAttributes_t`.
-    """
-    SEARCH_MODE = CUBLASLT_MATMUL_PREF_SEARCH_MODE
-    MAX_WORKSPACE_BYTES = CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES
-    REDUCTION_SCHEME_MASK = CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK
-    MIN_ALIGNMENT_A_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_A_BYTES
-    MIN_ALIGNMENT_B_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_B_BYTES
-    MIN_ALIGNMENT_C_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_C_BYTES
-    MIN_ALIGNMENT_D_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_D_BYTES
-    MAX_WAVES_COUNT = CUBLASLT_MATMUL_PREF_MAX_WAVES_COUNT
-    IMPL_MASK = CUBLASLT_MATMUL_PREF_IMPL_MASK
-    GROUPED_AVERAGE_REDUCTION_DIM = CUBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM
-    GROUPED_DESC_D_AVERAGE_ROWS = CUBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS
-    GROUPED_DESC_D_AVERAGE_COLS = CUBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS
-    MATH_MODE_MASK = CUBLASLT_MATMUL_PREF_MATH_MODE_MASK
-    GAUSSIAN_MODE_MASK = CUBLASLT_MATMUL_PREF_GAUSSIAN_MODE_MASK
-    POINTER_MODE_MASK = CUBLASLT_MATMUL_PREF_POINTER_MODE_MASK
-    EPILOGUE_MASK = CUBLASLT_MATMUL_PREF_EPILOGUE_MASK
-    SM_COUNT_TARGET = CUBLASLT_MATMUL_PREF_SM_COUNT_TARGET
-
-class MatmulAlgoCapAttribute(_IntEnum):
-    """
-    See `cublasLtMatmulAlgoCapAttributes_t`.
-    """
-    SPLITK_SUPPORT = CUBLASLT_ALGO_CAP_SPLITK_SUPPORT
-    REDUCTION_SCHEME_MASK = CUBLASLT_ALGO_CAP_REDUCTION_SCHEME_MASK
-    CTA_SWIZZLING_SUPPORT = CUBLASLT_ALGO_CAP_CTA_SWIZZLING_SUPPORT
-    STRIDED_BATCH_SUPPORT = CUBLASLT_ALGO_CAP_STRIDED_BATCH_SUPPORT
-    OUT_OF_PLACE_RESULT_SUPPORT = CUBLASLT_ALGO_CAP_OUT_OF_PLACE_RESULT_SUPPORT
-    UPLO_SUPPORT = CUBLASLT_ALGO_CAP_UPLO_SUPPORT
-    TILE_IDS = CUBLASLT_ALGO_CAP_TILE_IDS
-    CUSTOM_OPTION_MAX = CUBLASLT_ALGO_CAP_CUSTOM_OPTION_MAX
-    CUSTOM_MEMORY_ORDER = CUBLASLT_ALGO_CAP_CUSTOM_MEMORY_ORDER
-    POINTER_MODE_MASK = CUBLASLT_ALGO_CAP_POINTER_MODE_MASK
-    EPILOGUE_MASK = CUBLASLT_ALGO_CAP_EPILOGUE_MASK
-    STAGES_IDS = CUBLASLT_ALGO_CAP_STAGES_IDS
-    LD_NEGATIVE = CUBLASLT_ALGO_CAP_LD_NEGATIVE
-    NUMERICAL_IMPL_FLAGS = CUBLASLT_ALGO_CAP_NUMERICAL_IMPL_FLAGS
-    MIN_ALIGNMENT_A_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_A_BYTES
-    MIN_ALIGNMENT_B_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_B_BYTES
-    MIN_ALIGNMENT_C_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_C_BYTES
-    MIN_ALIGNMENT_D_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_D_BYTES
-    POINTER_ARRAY_BATCH_SUPPORT = CUBLASLT_ALGO_CAP_POINTER_ARRAY_BATCH_SUPPORT
-    FLOATING_POINT_EMULATION_SUPPORT = CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT
-    POINTER_ARRAY_GROUPED_SUPPORT = CUBLASLT_ALGO_CAP_POINTER_ARRAY_GROUPED_SUPPORT
-    ATOMIC_SYNC = CUBLASLT_ALGO_CAP_ATOMIC_SYNC
-    MATHMODE_IMPL = CUBLASLT_ALGO_CAP_MATHMODE_IMPL
-    GAUSSIAN_IMPL = CUBLASLT_ALGO_CAP_GAUSSIAN_IMPL
-
-class MatmulAlgoConfigAttribute(_IntEnum):
-    """
-    See `cublasLtMatmulAlgoConfigAttributes_t`.
-    """
-    ID = CUBLASLT_ALGO_CONFIG_ID
-    TILE_ID = CUBLASLT_ALGO_CONFIG_TILE_ID
-    SPLITK_NUM = CUBLASLT_ALGO_CONFIG_SPLITK_NUM
-    REDUCTION_SCHEME = CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME
-    CTA_SWIZZLING = CUBLASLT_ALGO_CONFIG_CTA_SWIZZLING
-    CUSTOM_OPTION = CUBLASLT_ALGO_CONFIG_CUSTOM_OPTION
-    STAGES_ID = CUBLASLT_ALGO_CONFIG_STAGES_ID
-    INNER_SHAPE_ID = CUBLASLT_ALGO_CONFIG_INNER_SHAPE_ID
-    CLUSTER_SHAPE_ID = CUBLASLT_ALGO_CONFIG_CLUSTER_SHAPE_ID
-
-class ClusterShape(_IntEnum):
+class ClusterShape(_cyb_IntEnum):
     """
     See `cublasLtClusterShape_t`.
     """
@@ -1337,7 +1140,7 @@ class ClusterShape(_IntEnum):
     SHAPE_1x14x1 = CUBLASLT_CLUSTER_SHAPE_1x14x1
     SHAPE_1x15x1 = CUBLASLT_CLUSTER_SHAPE_1x15x1
 
-class MatmulInnerShape(_IntEnum):
+class MatmulInnerShape(_cyb_IntEnum):
     """
     See `cublasLtMatmulInnerShape_t`.
     """
@@ -1347,7 +1150,214 @@ class MatmulInnerShape(_IntEnum):
     MMA1688 = CUBLASLT_MATMUL_INNER_SHAPE_MMA1688
     MMA16816 = CUBLASLT_MATMUL_INNER_SHAPE_MMA16816
 
-class MatmulMatrixScale(_IntEnum):
+class PointerMode(_cyb_IntEnum):
+    """
+    See `cublasLtPointerMode_t`.
+    """
+    HOST = CUBLASLT_POINTER_MODE_HOST
+    DEVICE = CUBLASLT_POINTER_MODE_DEVICE
+    DEVICE_VECTOR = CUBLASLT_POINTER_MODE_DEVICE_VECTOR
+    ALPHA_DEVICE_VECTOR_BETA_ZERO = CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_ZERO
+    ALPHA_DEVICE_VECTOR_BETA_HOST = CUBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST
+
+class PointerModeMask(_cyb_IntEnum):
+    """
+    See `cublasLtPointerModeMask_t`.
+    """
+    HOST = CUBLASLT_POINTER_MODE_MASK_HOST
+    DEVICE = CUBLASLT_POINTER_MODE_MASK_DEVICE
+    DEVICE_VECTOR = CUBLASLT_POINTER_MODE_MASK_DEVICE_VECTOR
+    ALPHA_DEVICE_VECTOR_BETA_ZERO = CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_ZERO
+    ALPHA_DEVICE_VECTOR_BETA_HOST = CUBLASLT_POINTER_MODE_MASK_ALPHA_DEVICE_VECTOR_BETA_HOST
+
+class Order(_cyb_IntEnum):
+    """
+    See `cublasLtOrder_t`.
+    """
+    COL = CUBLASLT_ORDER_COL
+    ROW = CUBLASLT_ORDER_ROW
+    COL32 = CUBLASLT_ORDER_COL32
+    COL4_4R2_8C = CUBLASLT_ORDER_COL4_4R2_8C
+    COL32_2R_4R4 = CUBLASLT_ORDER_COL32_2R_4R4
+
+class MatrixLayoutAttribute(_cyb_IntEnum):
+    """
+    See `cublasLtMatrixLayoutAttribute_t`.
+    """
+    TYPE = CUBLASLT_MATRIX_LAYOUT_TYPE
+    ORDER = CUBLASLT_MATRIX_LAYOUT_ORDER
+    ROWS = CUBLASLT_MATRIX_LAYOUT_ROWS
+    COLS = CUBLASLT_MATRIX_LAYOUT_COLS
+    LD = CUBLASLT_MATRIX_LAYOUT_LD
+    BATCH_COUNT = CUBLASLT_MATRIX_LAYOUT_BATCH_COUNT
+    STRIDED_BATCH_OFFSET = CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET
+    PLANE_OFFSET = CUBLASLT_MATRIX_LAYOUT_PLANE_OFFSET
+    BATCH_MODE = CUBLASLT_MATRIX_LAYOUT_BATCH_MODE
+    GROUPED_ROWS_ARRAY = CUBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY
+    GROUPED_COLS_ARRAY = CUBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY
+    GROUPED_LD_ARRAY = CUBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY
+    GROUPED_ROWS_COLS_ARRAY_INTEGER_WIDTH = CUBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_COLS_ARRAY_INTEGER_WIDTH
+    GROUPED_LD_ARRAY_INTEGER_WIDTH = CUBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH
+
+class MatmulDescAttribute(_cyb_IntEnum):
+    """
+    See `cublasLtMatmulDescAttributes_t`.
+    """
+    COMPUTE_TYPE = CUBLASLT_MATMUL_DESC_COMPUTE_TYPE
+    SCALE_TYPE = CUBLASLT_MATMUL_DESC_SCALE_TYPE
+    POINTER_MODE = CUBLASLT_MATMUL_DESC_POINTER_MODE
+    TRANSA = CUBLASLT_MATMUL_DESC_TRANSA
+    TRANSB = CUBLASLT_MATMUL_DESC_TRANSB
+    TRANSC = CUBLASLT_MATMUL_DESC_TRANSC
+    FILL_MODE = CUBLASLT_MATMUL_DESC_FILL_MODE
+    EPILOGUE = CUBLASLT_MATMUL_DESC_EPILOGUE
+    BIAS_POINTER = CUBLASLT_MATMUL_DESC_BIAS_POINTER
+    BIAS_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE
+    EPILOGUE_AUX_POINTER = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER
+    EPILOGUE_AUX_LD = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD
+    EPILOGUE_AUX_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE
+    ALPHA_VECTOR_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_ALPHA_VECTOR_BATCH_STRIDE
+    SM_COUNT_TARGET = CUBLASLT_MATMUL_DESC_SM_COUNT_TARGET
+    A_SCALE_POINTER = CUBLASLT_MATMUL_DESC_A_SCALE_POINTER
+    B_SCALE_POINTER = CUBLASLT_MATMUL_DESC_B_SCALE_POINTER
+    C_SCALE_POINTER = CUBLASLT_MATMUL_DESC_C_SCALE_POINTER
+    D_SCALE_POINTER = CUBLASLT_MATMUL_DESC_D_SCALE_POINTER
+    AMAX_D_POINTER = CUBLASLT_MATMUL_DESC_AMAX_D_POINTER
+    EPILOGUE_AUX_DATA_TYPE = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE
+    EPILOGUE_AUX_SCALE_POINTER = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER
+    EPILOGUE_AUX_AMAX_POINTER = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_AMAX_POINTER
+    FAST_ACCUM = CUBLASLT_MATMUL_DESC_FAST_ACCUM
+    BIAS_DATA_TYPE = CUBLASLT_MATMUL_DESC_BIAS_DATA_TYPE
+    A_SCALE_MODE = CUBLASLT_MATMUL_DESC_A_SCALE_MODE
+    B_SCALE_MODE = CUBLASLT_MATMUL_DESC_B_SCALE_MODE
+    C_SCALE_MODE = CUBLASLT_MATMUL_DESC_C_SCALE_MODE
+    D_SCALE_MODE = CUBLASLT_MATMUL_DESC_D_SCALE_MODE
+    EPILOGUE_AUX_SCALE_MODE = CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_MODE
+    D_OUT_SCALE_POINTER = CUBLASLT_MATMUL_DESC_D_OUT_SCALE_POINTER
+    D_OUT_SCALE_MODE = CUBLASLT_MATMUL_DESC_D_OUT_SCALE_MODE
+    EMULATION_DESCRIPTOR = CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR
+    ALPHA_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_ALPHA_BATCH_STRIDE
+    BETA_BATCH_STRIDE = CUBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE
+    BATCH_INVARIANCE_FLAGS = CUBLASLT_MATMUL_DESC_BATCH_INVARIANCE_FLAGS
+    ATOMIC_SYNC_NUM_CHUNKS_D_ROWS = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_NUM_CHUNKS_D_ROWS
+    ATOMIC_SYNC_NUM_CHUNKS_D_COLS = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_NUM_CHUNKS_D_COLS
+    ATOMIC_SYNC_IN_COUNTERS_POINTER = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_IN_COUNTERS_POINTER
+    ATOMIC_SYNC_OUT_COUNTERS_POINTER = CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_OUT_COUNTERS_POINTER
+
+class MatrixTransformDescAttribute(_cyb_IntEnum):
+    """
+    See `cublasLtMatrixTransformDescAttributes_t`.
+    """
+    SCALE_TYPE = CUBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE
+    POINTER_MODE = CUBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE
+    TRANSA = CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSA
+    TRANSB = CUBLASLT_MATRIX_TRANSFORM_DESC_TRANSB
+
+class ReductionScheme(_cyb_IntEnum):
+    """
+    See `cublasLtReductionScheme_t`.
+    """
+    NONE = CUBLASLT_REDUCTION_SCHEME_NONE
+    INPLACE = CUBLASLT_REDUCTION_SCHEME_INPLACE
+    COMPUTE_TYPE = CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE
+    OUTPUT_TYPE = CUBLASLT_REDUCTION_SCHEME_OUTPUT_TYPE
+    MASK = CUBLASLT_REDUCTION_SCHEME_MASK
+
+class Epilogue(_cyb_IntEnum):
+    """
+    See `cublasLtEpilogue_t`.
+    """
+    DEFAULT = CUBLASLT_EPILOGUE_DEFAULT
+    RELU = CUBLASLT_EPILOGUE_RELU
+    RELU_AUX = CUBLASLT_EPILOGUE_RELU_AUX
+    BIAS = CUBLASLT_EPILOGUE_BIAS
+    RELU_BIAS = CUBLASLT_EPILOGUE_RELU_BIAS
+    RELU_AUX_BIAS = CUBLASLT_EPILOGUE_RELU_AUX_BIAS
+    DRELU = CUBLASLT_EPILOGUE_DRELU
+    DRELU_BGRAD = CUBLASLT_EPILOGUE_DRELU_BGRAD
+    GELU = CUBLASLT_EPILOGUE_GELU
+    GELU_AUX = CUBLASLT_EPILOGUE_GELU_AUX
+    GELU_BIAS = CUBLASLT_EPILOGUE_GELU_BIAS
+    GELU_AUX_BIAS = CUBLASLT_EPILOGUE_GELU_AUX_BIAS
+    DGELU = CUBLASLT_EPILOGUE_DGELU
+    DGELU_BGRAD = CUBLASLT_EPILOGUE_DGELU_BGRAD
+    BGRADA = CUBLASLT_EPILOGUE_BGRADA
+    BGRADB = CUBLASLT_EPILOGUE_BGRADB
+
+class MatmulSearch(_cyb_IntEnum):
+    """
+    See `cublasLtMatmulSearch_t`.
+    """
+    BEST_FIT = CUBLASLT_SEARCH_BEST_FIT
+    LIMITED_BY_ALGO_ID = CUBLASLT_SEARCH_LIMITED_BY_ALGO_ID
+    RESERVED_02 = CUBLASLT_SEARCH_RESERVED_02
+    RESERVED_03 = CUBLASLT_SEARCH_RESERVED_03
+    RESERVED_04 = CUBLASLT_SEARCH_RESERVED_04
+    RESERVED_05 = CUBLASLT_SEARCH_RESERVED_05
+    RESERVED_06 = CUBLASLT_SEARCH_RESERVED_06
+    RESERVED_07 = CUBLASLT_SEARCH_RESERVED_07
+    RESERVED_08 = CUBLASLT_SEARCH_RESERVED_08
+    RESERVED_09 = CUBLASLT_SEARCH_RESERVED_09
+
+class MatmulPreferenceAttribute(_cyb_IntEnum):
+    """
+    See `cublasLtMatmulPreferenceAttributes_t`.
+    """
+    SEARCH_MODE = CUBLASLT_MATMUL_PREF_SEARCH_MODE
+    MAX_WORKSPACE_BYTES = CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES
+    REDUCTION_SCHEME_MASK = CUBLASLT_MATMUL_PREF_REDUCTION_SCHEME_MASK
+    MIN_ALIGNMENT_A_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_A_BYTES
+    MIN_ALIGNMENT_B_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_B_BYTES
+    MIN_ALIGNMENT_C_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_C_BYTES
+    MIN_ALIGNMENT_D_BYTES = CUBLASLT_MATMUL_PREF_MIN_ALIGNMENT_D_BYTES
+    MAX_WAVES_COUNT = CUBLASLT_MATMUL_PREF_MAX_WAVES_COUNT
+    IMPL_MASK = CUBLASLT_MATMUL_PREF_IMPL_MASK
+    GROUPED_AVERAGE_REDUCTION_DIM = CUBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM
+    GROUPED_DESC_D_AVERAGE_ROWS = CUBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS
+    GROUPED_DESC_D_AVERAGE_COLS = CUBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS
+
+class MatmulAlgoCapAttribute(_cyb_IntEnum):
+    """
+    See `cublasLtMatmulAlgoCapAttributes_t`.
+    """
+    SPLITK_SUPPORT = CUBLASLT_ALGO_CAP_SPLITK_SUPPORT
+    REDUCTION_SCHEME_MASK = CUBLASLT_ALGO_CAP_REDUCTION_SCHEME_MASK
+    CTA_SWIZZLING_SUPPORT = CUBLASLT_ALGO_CAP_CTA_SWIZZLING_SUPPORT
+    STRIDED_BATCH_SUPPORT = CUBLASLT_ALGO_CAP_STRIDED_BATCH_SUPPORT
+    OUT_OF_PLACE_RESULT_SUPPORT = CUBLASLT_ALGO_CAP_OUT_OF_PLACE_RESULT_SUPPORT
+    UPLO_SUPPORT = CUBLASLT_ALGO_CAP_UPLO_SUPPORT
+    TILE_IDS = CUBLASLT_ALGO_CAP_TILE_IDS
+    CUSTOM_OPTION_MAX = CUBLASLT_ALGO_CAP_CUSTOM_OPTION_MAX
+    CUSTOM_MEMORY_ORDER = CUBLASLT_ALGO_CAP_CUSTOM_MEMORY_ORDER
+    POINTER_MODE_MASK = CUBLASLT_ALGO_CAP_POINTER_MODE_MASK
+    EPILOGUE_MASK = CUBLASLT_ALGO_CAP_EPILOGUE_MASK
+    STAGES_IDS = CUBLASLT_ALGO_CAP_STAGES_IDS
+    LD_NEGATIVE = CUBLASLT_ALGO_CAP_LD_NEGATIVE
+    NUMERICAL_IMPL_FLAGS = CUBLASLT_ALGO_CAP_NUMERICAL_IMPL_FLAGS
+    MIN_ALIGNMENT_A_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_A_BYTES
+    MIN_ALIGNMENT_B_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_B_BYTES
+    MIN_ALIGNMENT_C_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_C_BYTES
+    MIN_ALIGNMENT_D_BYTES = CUBLASLT_ALGO_CAP_MIN_ALIGNMENT_D_BYTES
+    POINTER_ARRAY_BATCH_SUPPORT = CUBLASLT_ALGO_CAP_POINTER_ARRAY_BATCH_SUPPORT
+    FLOATING_POINT_EMULATION_SUPPORT = CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT
+    POINTER_ARRAY_GROUPED_SUPPORT = CUBLASLT_ALGO_CAP_POINTER_ARRAY_GROUPED_SUPPORT
+    ATOMIC_SYNC = CUBLASLT_ALGO_CAP_ATOMIC_SYNC
+
+class MatmulAlgoConfigAttribute(_cyb_IntEnum):
+    """
+    See `cublasLtMatmulAlgoConfigAttributes_t`.
+    """
+    ID = CUBLASLT_ALGO_CONFIG_ID
+    TILE_ID = CUBLASLT_ALGO_CONFIG_TILE_ID
+    SPLITK_NUM = CUBLASLT_ALGO_CONFIG_SPLITK_NUM
+    REDUCTION_SCHEME = CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME
+    CTA_SWIZZLING = CUBLASLT_ALGO_CONFIG_CTA_SWIZZLING
+    CUSTOM_OPTION = CUBLASLT_ALGO_CONFIG_CUSTOM_OPTION
+    STAGES_ID = CUBLASLT_ALGO_CONFIG_STAGES_ID
+    INNER_SHAPE_ID = CUBLASLT_ALGO_CONFIG_INNER_SHAPE_ID
+    CLUSTER_SHAPE_ID = CUBLASLT_ALGO_CONFIG_CLUSTER_SHAPE_ID
+
+class MatmulMatrixScale(_cyb_IntEnum):
     """
     See `cublasLtMatmulMatrixScale_t`.
     """
@@ -1358,8 +1368,11 @@ class MatmulMatrixScale(_IntEnum):
     VEC128_32F = CUBLASLT_MATMUL_MATRIX_SCALE_VEC128_32F
     BLK128x128_32F = CUBLASLT_MATMUL_MATRIX_SCALE_BLK128x128_32F
     PER_BATCH_SCALAR_32F = CUBLASLT_MATMUL_MATRIX_SCALE_PER_BATCH_SCALAR_32F
+    VEC128_MN_K4_UE8M0 = CUBLASLT_MATMUL_MATRIX_SCALE_VEC128_MN_K4_UE8M0
+    VEC32_MN_K4_UE8M0 = CUBLASLT_MATMUL_MATRIX_SCALE_VEC32_MN_K4_UE8M0
+    RESERVED = CUBLASLT_MATMUL_MATRIX_SCALE_RESERVED
 
-class BatchMode(_IntEnum):
+class BatchMode(_cyb_IntEnum):
     """
     See `cublasLtBatchMode_t`.
     """
@@ -1367,14 +1380,14 @@ class BatchMode(_IntEnum):
     POINTER_ARRAY = CUBLASLT_BATCH_MODE_POINTER_ARRAY
     GROUPED = CUBLASLT_BATCH_MODE_GROUPED
 
-class IntegerWidth(_IntEnum):
+class IntegerWidth(_cyb_IntEnum):
     """
     See `cublasLtIntegerWidth_t`.
     """
     WIDTH_32 = CUBLASLT_INTEGER_WIDTH_32
     WIDTH_64 = CUBLASLT_INTEGER_WIDTH_64
 
-class EmulationDescAttribute(_IntEnum):
+class EmulationDescAttribute(_cyb_IntEnum):
     """
     See `cublasLtEmulationDescAttributes_t`.
     """
@@ -1384,6 +1397,18 @@ class EmulationDescAttribute(_IntEnum):
     FIXEDPOINT_MAX_MANTISSA_BIT_COUNT = CUBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT
     FIXEDPOINT_MANTISSA_BIT_OFFSET = CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET
     FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER = CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER
+
+class MatmulBatchInvarianceFlags(_cyb_IntEnum):
+    """
+    See `cublasLtMatmulBatchInvarianceFlags_t`.
+    """
+    DISABLED = CUBLASLT_BATCH_INVARIANCE_DISABLED
+    ALIGN_2B = CUBLASLT_BATCH_INVARIANCE_ALIGN_2B
+    ALIGN_4B = CUBLASLT_BATCH_INVARIANCE_ALIGN_4B
+    ALIGN_8B = CUBLASLT_BATCH_INVARIANCE_ALIGN_8B
+    ALIGN_16B = CUBLASLT_BATCH_INVARIANCE_ALIGN_16B
+    AUTO = CUBLASLT_BATCH_INVARIANCE_AUTO
+    UNSET = CUBLASLT_BATCH_INVARIANCE_UNSET
 
 
 ###############################################################################
@@ -1437,14 +1462,40 @@ cpdef destroy(intptr_t light_handle):
     check_status(__status__)
 
 
+cpdef str get_status_name(int status):
+    """See `cublasLtGetStatusName`."""
+    cdef const char *_output_cstr_
+    cdef bytes _output_
+    with nogil:
+        _output_cstr_ = cublasLtGetStatusName(<cublasStatus_t>status)
+    _output_ = _output_cstr_
+    return _output_.decode()
+
+
+cpdef str get_status_string(int status):
+    """See `cublasLtGetStatusString`."""
+    cdef const char *_output_cstr_
+    cdef bytes _output_
+    with nogil:
+        _output_cstr_ = cublasLtGetStatusString(<cublasStatus_t>status)
+    _output_ = _output_cstr_
+    return _output_.decode()
+
+
 cpdef size_t get_version() except? 0:
     """See `cublasLtGetVersion`."""
-    return cublasLtGetVersion()
+    cdef size_t ret
+    with nogil:
+        ret = cublasLtGetVersion()
+    return ret
 
 
 cpdef size_t get_cudart_version() except? 0:
     """See `cublasLtGetCudartVersion`."""
-    return cublasLtGetCudartVersion()
+    cdef size_t ret
+    with nogil:
+        ret = cublasLtGetCudartVersion()
+    return ret
 
 
 cpdef int get_property(int type) except? -1:
@@ -1456,10 +1507,27 @@ cpdef int get_property(int type) except? -1:
     return value
 
 
-cpdef matmul(intptr_t light_handle, intptr_t compute_desc, intptr_t alpha, intptr_t a, intptr_t adesc, intptr_t b, intptr_t bdesc, intptr_t beta, intptr_t c, intptr_t cdesc, intptr_t d, intptr_t ddesc, intptr_t algo, intptr_t workspace, size_t workspace_size_in_bytes, intptr_t stream):
-    """See `cublasLtMatmul`."""
+cpdef size_t heuristics_cache_get_capacity() except? 0:
+    """See `cublasLtHeuristicsCacheGetCapacity`."""
+    cdef size_t capacity
     with nogil:
-        __status__ = cublasLtMatmul(<Handle>light_handle, <MatmulDesc>compute_desc, <const void*>alpha, <const void*>a, <MatrixLayout>adesc, <const void*>b, <MatrixLayout>bdesc, <const void*>beta, <const void*>c, <MatrixLayout>cdesc, <void*>d, <MatrixLayout>ddesc, <const cublasLtMatmulAlgo_t*>algo, <void*>workspace, workspace_size_in_bytes, <Stream>stream)
+        __status__ = cublasLtHeuristicsCacheGetCapacity(&capacity)
+    check_status(__status__)
+    return capacity
+
+
+cpdef heuristics_cache_set_capacity(size_t capacity):
+    """See `cublasLtHeuristicsCacheSetCapacity`."""
+    with nogil:
+        __status__ = cublasLtHeuristicsCacheSetCapacity(capacity)
+    check_status(__status__)
+
+
+cpdef matmul(intptr_t light_handle, intptr_t compute_desc, intptr_t alpha, intptr_t a, intptr_t adesc, intptr_t b, intptr_t bdesc, intptr_t beta, intptr_t c, intptr_t cdesc, intptr_t d, intptr_t ddesc, algo, intptr_t workspace, size_t workspace_size_in_bytes, intptr_t stream):
+    """See `cublasLtMatmul`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
+    with nogil:
+        __status__ = cublasLtMatmul(<Handle>light_handle, <MatmulDesc>compute_desc, <const void*>alpha, <const void*>a, <MatrixLayout>adesc, <const void*>b, <MatrixLayout>bdesc, <const void*>beta, <const void*>c, <MatrixLayout>cdesc, <void*>d, <MatrixLayout>ddesc, <const cublasLtMatmulAlgo_t*>_algo_ptr_, <void*>workspace, workspace_size_in_bytes, <Stream>stream)
     check_status(__status__)
 
 
@@ -1506,10 +1574,10 @@ cdef dict matrix_layout_attribute_sizes = {
 }
 
 cpdef get_matrix_layout_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatrixLayoutAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatrixLayoutAttribute` attribute.
 
     Args:
-        attr (MatrixLayoutAttribute): The attribute to query.
+        attr (:class:`MatrixLayoutAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -1589,6 +1657,7 @@ cdef dict matmul_desc_attribute_sizes = {
     CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR: _numpy.int32,
     CUBLASLT_MATMUL_DESC_ALPHA_BATCH_STRIDE: _numpy.int64,
     CUBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE: _numpy.int64,
+    CUBLASLT_MATMUL_DESC_BATCH_INVARIANCE_FLAGS: _numpy.int32,
     CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_NUM_CHUNKS_D_ROWS: _numpy.int32,
     CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_NUM_CHUNKS_D_COLS: _numpy.int32,
     CUBLASLT_MATMUL_DESC_ATOMIC_SYNC_IN_COUNTERS_POINTER: _numpy.int32,
@@ -1596,10 +1665,10 @@ cdef dict matmul_desc_attribute_sizes = {
 }
 
 cpdef get_matmul_desc_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulDescAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulDescAttribute` attribute.
 
     Args:
-        attr (MatmulDescAttribute): The attribute to query.
+        attr (:class:`MatmulDescAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -1651,10 +1720,10 @@ cdef dict matrix_transform_desc_attribute_sizes = {
 }
 
 cpdef get_matrix_transform_desc_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatrixTransformDescAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatrixTransformDescAttribute` attribute.
 
     Args:
-        attr (MatrixTransformDescAttribute): The attribute to query.
+        attr (:class:`MatrixTransformDescAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -1714,10 +1783,10 @@ cdef dict matmul_preference_attribute_sizes = {
 }
 
 cpdef get_matmul_preference_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulPreferenceAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulPreferenceAttribute` attribute.
 
     Args:
-        attr (MatmulPreferenceAttribute): The attribute to query.
+        attr (:class:`MatmulPreferenceAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -1725,16 +1794,6 @@ cpdef get_matmul_preference_attribute_dtype(int attr):
     .. note:: This API has no C counterpart and is a convenient helper for
         allocating memory for :func:`matmul_preference_get_attribute`, :func:`matmul_preference_set_attribute`.
     """
-    if attr == CUBLASLT_MATMUL_PREF_MATH_MODE_MASK:
-        raise ValueError('The value has been deprecated and removed. Please use corresponding value from `MatmulNumericalImplFlags`')
-    if attr == CUBLASLT_MATMUL_PREF_GAUSSIAN_MODE_MASK:
-        raise ValueError('The value has been deprecated and removed. Please use corresponding value from `MatmulNumericalImplFlags`')
-    if attr == CUBLASLT_MATMUL_PREF_POINTER_MODE_MASK:
-        raise ValueError('The value has been deprecated and removed. Please use corresponding value from `MatmulPreferenceAttribute`')
-    if attr == CUBLASLT_MATMUL_PREF_EPILOGUE_MASK:
-        raise ValueError('The value has been deprecated and removed. Please use corresponding value from `MatmulPreferenceAttribute`')
-    if attr == CUBLASLT_MATMUL_PREF_SM_COUNT_TARGET:
-        raise ValueError('The value has been deprecated and removed. Please use corresponding value from `MatmulPreferenceAttribute`')
     return matmul_preference_attribute_sizes[attr]
 
 ###########################################################################
@@ -1760,17 +1819,20 @@ cpdef matmul_algo_get_heuristic(intptr_t light_handle, intptr_t operation_desc, 
     check_status(__status__)
 
 
-cpdef matmul_algo_init(intptr_t light_handle, int compute_type, int scale_type, int atype, int btype, int ctype, int dtype, int algo_id, intptr_t algo):
+cpdef matmul_algo_init(intptr_t light_handle, int compute_type, int scale_type, int atype, int btype, int ctype, int dtype, int algo_id, algo):
     """See `cublasLtMatmulAlgoInit`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
     with nogil:
-        __status__ = cublasLtMatmulAlgoInit(<Handle>light_handle, <cublasComputeType_t>compute_type, <DataType>scale_type, <DataType>atype, <DataType>btype, <DataType>ctype, <DataType>dtype, algo_id, <cublasLtMatmulAlgo_t*>algo)
+        __status__ = cublasLtMatmulAlgoInit(<Handle>light_handle, <cublasComputeType_t>compute_type, <DataType>scale_type, <DataType>atype, <DataType>btype, <DataType>ctype, <DataType>dtype, algo_id, <cublasLtMatmulAlgo_t*>_algo_ptr_)
     check_status(__status__)
 
 
-cpdef matmul_algo_check(intptr_t light_handle, intptr_t operation_desc, intptr_t adesc, intptr_t bdesc, intptr_t cdesc, intptr_t ddesc, intptr_t algo, intptr_t result):
+cpdef matmul_algo_check(intptr_t light_handle, intptr_t operation_desc, intptr_t adesc, intptr_t bdesc, intptr_t cdesc, intptr_t ddesc, algo, result):
     """See `cublasLtMatmulAlgoCheck`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
+    cdef intptr_t _result_ptr_ = 0 if result is None else int(result)
     with nogil:
-        __status__ = cublasLtMatmulAlgoCheck(<Handle>light_handle, <MatmulDesc>operation_desc, <MatrixLayout>adesc, <MatrixLayout>bdesc, <MatrixLayout>cdesc, <MatrixLayout>ddesc, <const cublasLtMatmulAlgo_t*>algo, <cublasLtMatmulHeuristicResult_t*>result)
+        __status__ = cublasLtMatmulAlgoCheck(<Handle>light_handle, <MatmulDesc>operation_desc, <MatrixLayout>adesc, <MatrixLayout>bdesc, <MatrixLayout>cdesc, <MatrixLayout>ddesc, <const cublasLtMatmulAlgo_t*>_algo_ptr_, <cublasLtMatmulHeuristicResult_t*>_result_ptr_)
     check_status(__status__)
 
 
@@ -1799,15 +1861,13 @@ cdef dict matmul_algo_cap_attribute_sizes = {
     CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT: _numpy.int32,
     CUBLASLT_ALGO_CAP_POINTER_ARRAY_GROUPED_SUPPORT: _numpy.int32,
     CUBLASLT_ALGO_CAP_ATOMIC_SYNC: _numpy.int32,
-    CUBLASLT_ALGO_CAP_MATHMODE_IMPL: _numpy.int32,
-    CUBLASLT_ALGO_CAP_GAUSSIAN_IMPL: _numpy.int32,
 }
 
 cpdef get_matmul_algo_cap_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulAlgoCapAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulAlgoCapAttribute` attribute.
 
     Args:
-        attr (MatmulAlgoCapAttribute): The attribute to query.
+        attr (:class:`MatmulAlgoCapAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -1819,10 +1879,11 @@ cpdef get_matmul_algo_cap_attribute_dtype(int attr):
 
 ###########################################################################
 
-cpdef matmul_algo_cap_get_attribute(intptr_t algo, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_written):
+cpdef matmul_algo_cap_get_attribute(algo, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_written):
     """See `cublasLtMatmulAlgoCapGetAttribute`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
     with nogil:
-        __status__ = cublasLtMatmulAlgoCapGetAttribute(<const cublasLtMatmulAlgo_t*>algo, <_MatmulAlgoCapAttribute>attr, <void*>buf, size_in_bytes, <size_t*>size_written)
+        __status__ = cublasLtMatmulAlgoCapGetAttribute(<const cublasLtMatmulAlgo_t*>_algo_ptr_, <_MatmulAlgoCapAttribute>attr, <void*>buf, size_in_bytes, <size_t*>size_written)
     check_status(__status__)
 
 
@@ -1841,10 +1902,10 @@ cdef dict matmul_algo_config_attribute_sizes = {
 }
 
 cpdef get_matmul_algo_config_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding MatmulAlgoConfigAttribute attribute.
+    """Get the Python data type of the corresponding :class:`MatmulAlgoConfigAttribute` attribute.
 
     Args:
-        attr (MatmulAlgoConfigAttribute): The attribute to query.
+        attr (:class:`MatmulAlgoConfigAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -1856,17 +1917,19 @@ cpdef get_matmul_algo_config_attribute_dtype(int attr):
 
 ###########################################################################
 
-cpdef matmul_algo_config_set_attribute(intptr_t algo, int attr, intptr_t buf, size_t size_in_bytes):
+cpdef matmul_algo_config_set_attribute(algo, int attr, intptr_t buf, size_t size_in_bytes):
     """See `cublasLtMatmulAlgoConfigSetAttribute`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
     with nogil:
-        __status__ = cublasLtMatmulAlgoConfigSetAttribute(<cublasLtMatmulAlgo_t*>algo, <_MatmulAlgoConfigAttribute>attr, <const void*>buf, size_in_bytes)
+        __status__ = cublasLtMatmulAlgoConfigSetAttribute(<cublasLtMatmulAlgo_t*>_algo_ptr_, <_MatmulAlgoConfigAttribute>attr, <const void*>buf, size_in_bytes)
     check_status(__status__)
 
 
-cpdef matmul_algo_config_get_attribute(intptr_t algo, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_written):
+cpdef matmul_algo_config_get_attribute(algo, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_written):
     """See `cublasLtMatmulAlgoConfigGetAttribute`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
     with nogil:
-        __status__ = cublasLtMatmulAlgoConfigGetAttribute(<const cublasLtMatmulAlgo_t*>algo, <_MatmulAlgoConfigAttribute>attr, <void*>buf, size_in_bytes, <size_t*>size_written)
+        __status__ = cublasLtMatmulAlgoConfigGetAttribute(<const cublasLtMatmulAlgo_t*>_algo_ptr_, <_MatmulAlgoConfigAttribute>attr, <void*>buf, size_in_bytes, <size_t*>size_written)
     check_status(__status__)
 
 
@@ -1899,36 +1962,6 @@ cpdef logger_force_disable():
     """See `cublasLtLoggerForceDisable`."""
     with nogil:
         __status__ = cublasLtLoggerForceDisable()
-    check_status(__status__)
-
-
-cpdef str get_status_name(int status):
-    """See `cublasLtGetStatusName`."""
-    cdef bytes _output_
-    _output_ = cublasLtGetStatusName(<cublasStatus_t>status)
-    return _output_.decode()
-
-
-cpdef str get_status_string(int status):
-    """See `cublasLtGetStatusString`."""
-    cdef bytes _output_
-    _output_ = cublasLtGetStatusString(<cublasStatus_t>status)
-    return _output_.decode()
-
-
-cpdef size_t heuristics_cache_get_capacity() except? 0:
-    """See `cublasLtHeuristicsCacheGetCapacity`."""
-    cdef size_t capacity
-    with nogil:
-        __status__ = cublasLtHeuristicsCacheGetCapacity(&capacity)
-    check_status(__status__)
-    return capacity
-
-
-cpdef heuristics_cache_set_capacity(size_t capacity):
-    """See `cublasLtHeuristicsCacheSetCapacity`."""
-    with nogil:
-        __status__ = cublasLtHeuristicsCacheSetCapacity(capacity)
     check_status(__status__)
 
 
@@ -1976,10 +2009,10 @@ cdef dict emulation_desc_attribute_sizes = {
 }
 
 cpdef get_emulation_desc_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding EmulationDescAttribute attribute.
+    """Get the Python data type of the corresponding :class:`EmulationDescAttribute` attribute.
 
     Args:
-        attr (EmulationDescAttribute): The attribute to query.
+        attr (:class:`EmulationDescAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -2005,6 +2038,22 @@ cpdef emulation_desc_get_attribute(intptr_t emulation_desc, int attr, intptr_t b
     check_status(__status__)
 
 
+cpdef matmul_algo_get_heuristic_for_stream(intptr_t light_handle, intptr_t operation_desc, intptr_t adesc, intptr_t bdesc, intptr_t cdesc, intptr_t ddesc, intptr_t preference, int requested_algo_count, intptr_t heuristic_results_array, intptr_t return_algo_count, intptr_t stream):
+    """See `cublasLtMatmulAlgoGetHeuristicForStream`."""
+    with nogil:
+        __status__ = cublasLtMatmulAlgoGetHeuristicForStream(<Handle>light_handle, <MatmulDesc>operation_desc, <MatrixLayout>adesc, <MatrixLayout>bdesc, <MatrixLayout>cdesc, <MatrixLayout>ddesc, <MatmulPreference>preference, requested_algo_count, <cublasLtMatmulHeuristicResult_t*>heuristic_results_array, <int*>return_algo_count, <Stream>stream)
+    check_status(__status__)
+
+
+cpdef matmul_algo_check_for_stream(intptr_t light_handle, intptr_t operation_desc, intptr_t adesc, intptr_t bdesc, intptr_t cdesc, intptr_t ddesc, algo, result, intptr_t stream):
+    """See `cublasLtMatmulAlgoCheckForStream`."""
+    cdef intptr_t _algo_ptr_ = 0 if algo is None else int(algo)
+    cdef intptr_t _result_ptr_ = 0 if result is None else int(result)
+    with nogil:
+        __status__ = cublasLtMatmulAlgoCheckForStream(<Handle>light_handle, <MatmulDesc>operation_desc, <MatrixLayout>adesc, <MatrixLayout>bdesc, <MatrixLayout>cdesc, <MatrixLayout>ddesc, <const cublasLtMatmulAlgo_t*>_algo_ptr_, <cublasLtMatmulHeuristicResult_t*>_result_ptr_, <Stream>stream)
+    check_status(__status__)
+
+
 cpdef tuple matmul_algo_get_ids(intptr_t light_handle, cublasComputeType_t compute_type, size_t scale_type, size_t atype, size_t btype, size_t ctype, size_t dtype, int requested_algo_count):
     cdef vector[int] algo_ids_array
     algo_ids_array.resize(requested_algo_count)
@@ -2015,3 +2064,4 @@ cpdef tuple matmul_algo_get_ids(intptr_t light_handle, cublasComputeType_t compu
     if return_algo_count < requested_algo_count:
         algo_ids_array.resize(return_algo_count)
     return tuple(algo_ids_array)
+del _cyb_IntEnum

@@ -58,18 +58,16 @@ needed; the dependencies are pulled via extras).
        nvmath host & callback APIs using numba as the compiler toolchain.
 
        **Note**: The numba extra installs both the ``numba-cuda`` and the
-       ``numba-cuda-mlir`` compilers. ``numba-cuda-mlir`` requires Python 3.11+
-       and is not yet fully supported by all device APIs
-       (see :ref:`device-api-supported-compilers`).
+       ``numba-cuda-mlir`` compilers, or only ``numba-cuda-mlir`` with Python 3.15
+       [12]_. See :ref:`device-api-supported-compilers`.
    * - ``pip install nvmath-python[cu12-dx]``
      - Install nvmath-python along with all CUDA 12 optional
        dependencies (wheels for cuBLAS/cuFFT/..., Numba, ...) to support
        nvmath host & device APIs [8]_.
 
-       **Note**: The installed numba toolchain includes both the ``numba-cuda``
-       and the ``numba-cuda-mlir`` compilers. ``numba-cuda-mlir`` requires
-       Python 3.11+ and is not yet fully supported by all device APIs
-       (see :ref:`device-api-supported-compilers`).
+       **Note**: The installed numba toolchain includes both the ``numba-cuda`` and the
+       ``numba-cuda-mlir`` compilers, or only ``numba-cuda-mlir`` with Python 3.15
+       [12]_. See :ref:`device-api-supported-compilers`.
    * - ``pip install nvmath-python[cpu]``
      - Install nvmath-python along with all CPU optional dependencies
        (wheels for NVPL or MKL) to support optimized CPU FFT APIs.
@@ -95,6 +93,15 @@ needed; the dependencies are pulled via extras).
        **Note**: Users must provide mpi4py (and MPI implementation) or ``torch.distributed``
        to initialize ``nvmath.distributed``.
 
+   * - ``pip install nvmath-python[cu13-dx,cutedsl] 'nvidia-cuda-nvrtc<13.5'``
+     - Install nvmath-python along with all CUDA 13 optional dependencies and CuTe DSL
+       (``nvidia-cutlass-dsl``) to use the device APIs from CuTe DSL kernels (see
+       :ref:`device-api-cutedsl`).
+
+       **Note**: CuTe DSL support is experimental. As of December 2026, CuTe DSL supports
+       only Python 3.11-3.14. That limitation and others are inherited by the ``cutedsl``
+       extra. See the :ref:`CuTe DSL restrictions <device-api-cutedsl-restrictions>`.
+
    * - ``pip install nvmath-python[cu12-dx] 'cuda-toolkit[nvcc,nvrtc]==12.8.*' --extra-index-url https://download.pytorch.org/whl/cu128 torch``
      - Install nvmath-python along with all CUDA 12 optional dependencies to support
        nvmath.device APIs and a PyTorch built with CTK 12.8.
@@ -108,7 +115,19 @@ needed; the dependencies are pulled via extras).
        PyTorch installation instructions for releases built with other CTK versions.
 
 The options below are for adventurous users who want to manage most of the dependencies
-themselves. The following assumes that **system CTK is installed**.
+themselves. The ``sysctk*`` extras assume that the **system CTK is installed** and that the
+user provides any libraries outside the CTK needed by the APIs they use, such as cuTENSOR
+and cuDSS. Only libraries that nvmath-python itself relies on, rather than ones that back
+a specific API, are installed as wheels: libmathdx (``-dx`` extras; a system installation
+is not supported) and NCCL (``-distributed`` extras).
+
+.. note::
+
+   In this release, the ``sysctk*`` extras also unintentionally install the
+   ``cutensor-cu12`` or ``cutensor-cu13`` wheel. This will be fixed in nvmath-python
+   1.2.0, after which these extras will no longer install cuTENSOR. To use
+   cuTENSOR-backed APIs (such as :mod:`nvmath.tensor` and
+   :mod:`nvmath.distributed.tensor`) with these extras, install cuTENSOR explicitly.
 
 .. list-table::
    :widths: 25 50
@@ -134,9 +153,8 @@ themselves. The following assumes that **system CTK is installed**.
        3. libmathdx is installed from the ``nvidia-libmathdx-cu12`` wheel;
           a system-installed libmathdx is not supported.
        4. The installed numba toolchain includes both the ``numba-cuda`` and the
-          ``numba-cuda-mlir`` compilers. ``numba-cuda-mlir`` requires Python 3.11+
-          and is not yet fully supported by all device APIs
-          (see :ref:`device-api-supported-compilers`).
+          ``numba-cuda-mlir`` compilers, or only ``numba-cuda-mlir`` with Python 3.15
+          [12]_. See :ref:`device-api-supported-compilers`.
 
    * - ``pip install nvmath-python[sysctk12-distributed]``
      - Install nvmath-python and nccl4py with no other MGMN optional dependencies to support
@@ -313,11 +331,11 @@ dependency is *required* unless stated otherwise.
      - 525.60.13+ (Linux) with CUDA >=12.0
      - 525.60.13+ (Linux) with CUDA >=12.0
    * - Python
-     - 3.10-3.14
-     - 3.10-3.14
-     - 3.10-3.14
-     - 3.10-3.14
-     - 3.10-3.14
+     - 3.11-3.15
+     - 3.11-3.15
+     - 3.11-3.15 [12]_
+     - 3.11-3.15 [12]_
+     - 3.11-3.15
    * - pip
      - 22.3.1+
      -
@@ -337,7 +355,7 @@ dependency is *required* unless stated otherwise.
      -
      -
    * - Cython
-     - >=3.2.0
+     - >=3.3.0
      -
      -
      -
@@ -355,10 +373,10 @@ dependency is *required* unless stated otherwise.
      - CUDA >=12.9 (for 12.x); CUDA >=13.0.2 (for 13.x)
    * - cuda-pathfinder
      -
-     - >=1.5.1,<2.0
-     - >=1.5.1,<2.0
-     - >=1.5.1,<2.0
-     - >=1.5.1,<2.0
+     - >=1.8.4,<2.0
+     - >=1.8.4,<2.0
+     - >=1.8.4,<2.0
+     - >=1.8.4,<2.0
    * - cuda-core
      -
      - >=0.5.0
@@ -399,16 +417,21 @@ dependency is *required* unless stated otherwise.
    * - numba-cuda
      -
      -
-     - >=0.28.1
-     - >=0.28.1
+     - >=0.30.0,<1 [12]_
+     - >=0.30.0,<1 [12]_
      -
    * - numba-cuda-mlir
      -
      -
-     - | >=0.4.1
-       | >=0.5.2 with CUDA 13.5
-     - | >=0.4.1
-       | >=0.5.2 with CUDA 13.5
+     - >=0.6.1
+     - >=0.6.1
+     -
+   * - CuTe DSL (``nvidia-cutlass-dsl``)
+     -
+     -
+     - | >=4.9.0.dev1,<5 (optional), CUDA 13 only
+       | See the :ref:`CuTe DSL restrictions <device-api-cutedsl-restrictions>`
+     -
      -
    * - Math Kernel Library (MKL)
      -
@@ -428,8 +451,9 @@ dependency is *required* unless stated otherwise.
      -
      -
      - | cuFFTMp >=11.4.0
-       | cuBLASMp >=0.8.1,<0.10
-       | cuSOLVERMp >=0.8.0,<0.10
+       | cuBLASMp >=0.8.1,<0.13
+       | cuSOLVERMp >=0.8.0,<0.11
+       | cuTENSORMp, shipped in cuTENSOR >=2.9.0 [13]_
 
 
 Troubleshooting
@@ -597,7 +621,7 @@ nvmath-python is tested in the following environments:
    * - GPU model
      - H100, B200, RTX 4090, CG1 (Grace-Hopper)
    * - Python
-     - 3.10, 3.11, 3.12, 3.13, 3.14
+     - 3.11, 3.12, 3.13, 3.14, 3.15
    * - CPU architecture
      - x86_64, aarch64
    * - Operating system
@@ -627,3 +651,9 @@ nvmath-python is tested in the following environments:
     (``>=2.7.0`` or nightly version)
 .. [11] nvJitLink before 12.3 is no longer supported by our bindings. You may replace
     an nvJitLink of an older CTK with a newer nvJitLink of the same major version.
+.. [12] ``numba-cuda`` support is deprecated in favor of ``numba-cuda-mlir`` (see
+    :ref:`device-api-numba`). With Python 3.15, ``numba-cuda-mlir`` is the only
+    supported compiler, since ``numba-cuda`` is not available for Python 3.15.
+.. [13] cuTENSORMp, which backs the distributed tensor contraction and redistribution
+    APIs, ships inside the ``cutensor-cu12`` / ``cutensor-cu13`` wheels; the
+    ``[cu*-distributed]`` extras include them.

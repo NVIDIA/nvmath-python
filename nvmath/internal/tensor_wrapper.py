@@ -6,141 +6,39 @@
 Entry point to using tensors from different libraries seamlessly.
 """
 
-__all__ = ["infer_tensor_package", "wrap_operand", "wrap_operands", "to", "copy_", "TensorHolder", "AnyTensor"]
+__all__ = [
+    "infer_tensor_package",
+    "maybe_register_package",
+    "wrap_operand",
+    "wrap_operands",
+    "to",
+    "copy_",
+    "TensorHolder",
+    "AnyTensor",
+]
 
-import warnings
 from collections.abc import Sequence
 
-import numpy as np
+from . import _tensor_wrapping_impl
 
-from . import formatters
-from .ndbuffer import NDBuffer
-from .tensor_ifc import AnyTensor, Tensor, TensorHolder
-from .tensor_ifc_numpy import CudaTensor, NumpyTensor
+# Preserve the private registry _TENSOR_TYPES because it is used by other modules
+from ._tensor_wrapping_impl import _TENSOR_TYPES as _TENSOR_TYPES
+from ._tensor_wrapping_impl import infer_tensor_package, wrap_operand, wrap_operands
+from ._tensor_wrapping_impl import maybe_register_package as maybe_register_package
+from .tensor_ifc import AnyTensor, TensorHolder
 
-_TENSOR_TYPES: dict[str, type[TensorHolder]] = {"numpy": NumpyTensor, "cuda": CudaTensor}
-
-_SUPPORTED_PACKAGES = tuple(_TENSOR_TYPES.keys())
-
-
-def infer_tensor_package(tensor):
-    """
-    Infer the package that defines this tensor.
-    """
-    if issubclass(tensor.__class__, np.ndarray):
-        return "numpy"
-    if type(tensor) is NDBuffer:
-        return "cuda" if tensor.device == "cuda" else "cupy_host"
-    module = tensor.__class__.__module__
-    package = module.split(".")[0]
-    maybe_register_package(package)
-    return package
+# Declare the export for static tools without binding it at runtime.
+_SUPPORTED_PACKAGES: tuple[str, ...]
 
 
-def maybe_register_package(package):
-    global _SUPPORTED_PACKAGES
-    if package not in _SUPPORTED_PACKAGES:
-        global _TENSOR_TYPES
-        from .. import memory
-        from . import package_wrapper
-
-        if package == "torch":
-            from .package_ifc_torch import TorchPackage
-            from .tensor_ifc_torch import TorchTensor
-
-            _TENSOR_TYPES[package] = TorchTensor
-            package_wrapper.PACKAGE[package] = TorchPackage
-            memory.lazy_load_torch()
-        elif package == "cupy":
-            from .package_ifc_cupy import CupyPackage
-            from .tensor_ifc_cupy import CupyTensor, HostTensor
-
-            _TENSOR_TYPES[package] = CupyTensor
-            _TENSOR_TYPES["cupy_host"] = HostTensor
-            package_wrapper.PACKAGE[package] = CupyPackage
-            package_wrapper.PACKAGE["cupy_host"] = CupyPackage
-            memory.lazy_load_cupy()
-        else:
-            message = f"""{package} not supported yet. Currently must be one of ['numpy', 'cupy', 'torch']"""
-            raise ValueError(message)
-        _SUPPORTED_PACKAGES = tuple(_TENSOR_TYPES.keys())
-
-
-def wrap_operand(native_operand: Tensor) -> TensorHolder[Tensor]:
-    """
-    Wrap one "native" operand so that package-agnostic API can be used.
-    """
-    if isinstance(native_operand, TensorHolder):
-        msg = (
-            "wrap_operand() is being called unnecessarily because the input is already a TensorHolder. "
-            "Only public facing APIs should call wrap_operand(). "
-            "Internal APIs should assume the operands are TensorHolder already."
-            "Trying to wrap a TensorHolder will become an error in the future."
-        )
-        warnings.warn(msg, DeprecationWarning)
-        return native_operand
-    wrapped_operand = _TENSOR_TYPES[infer_tensor_package(native_operand)](native_operand)
-    return wrapped_operand
-
-
-def check_valid_package(native_operands):
-    """
-    Check if the operands belong to one of the supported packages.
-    """
-    operands_pkg = [infer_tensor_package(o) for o in native_operands]
-    checks = [p in _SUPPORTED_PACKAGES for p in operands_pkg]
-    if not all(checks):
-        unknown = [f"{location}: {operands_pkg[location]}" for location, predicate in enumerate(checks) if predicate is False]
-        unknown = formatters.array2string(unknown)
-        message = f"""The operands should be ndarray-like objects from one of {_SUPPORTED_PACKAGES} packages.
-The unsupported operands as a sequence of "position: package" is: \n{unknown}"""
-        raise ValueError(message)
-
-    return operands_pkg
-
-
-def check_valid_operand_type(wrapped_operands):
-    """
-    Check if the wrapped operands are ndarray-like.
-    """
-    istensor = [o.istensor() for o in wrapped_operands]
-    if not all(istensor):
-        unknown = [
-            f"{location}: {type(wrapped_operands[location].tensor)}"
-            for location, predicate in enumerate(istensor)
-            if predicate is False
-        ]
-        unknown = formatters.array2string(unknown)
-        message = f"""The operands should be ndarray-like objects from one of {_SUPPORTED_PACKAGES} packages.
-The unsupported operands as a sequence of "position: type" is: \n{unknown}"""
-        raise ValueError(message)
-
-
-def _wrapper_helper(operand: Tensor | TensorHolder, index: int, packages: list[str]) -> TensorHolder[Tensor]:
-    if isinstance(operand, TensorHolder):
-        msg = (
-            "wrap_operands() is being called unnecessarily because at least one input is already a TensorHolder. "
-            "Only public facing APIs should call wrap_operands(). "
-            "Internal APIs should assume the operands are TensorHolder already."
-            "Trying to wrap a TensorHolder will become an error in the future."
-        )
-        warnings.warn(msg, DeprecationWarning)
-        return operand
-    return _TENSOR_TYPES[packages[index]](operand)
-
-
-def wrap_operands(native_operands: Sequence[Tensor]) -> Sequence[TensorHolder[Tensor]]:
-    """
-    Wrap the "native" operands so that package-agnostic API can be used.
-    """
-
-    operands_pkg = check_valid_package(native_operands)
-
-    wrapped_operands = tuple(_wrapper_helper(o, i, operands_pkg) for i, o in enumerate(native_operands))
-
-    check_valid_operand_type(wrapped_operands)
-
-    return wrapped_operands
+def __getattr__(name: str) -> tuple[str, ...]:
+    if name == "_SUPPORTED_PACKAGES":
+        # Lazy registration inside _tensor_wrapping_impl replaces
+        # _SUPPORTED_PACKAGES with a new tuple.
+        # A direct import would retain the old tuple. Leave the name undefined in
+        # this module so __getattr__ forwards each lookup to the registry owner.
+        return _tensor_wrapping_impl._SUPPORTED_PACKAGES
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def to(operands: Sequence[TensorHolder], device_id, stream_holder) -> Sequence[TensorHolder]:

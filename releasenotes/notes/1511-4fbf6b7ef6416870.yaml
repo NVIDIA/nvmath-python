@@ -1,0 +1,5 @@
+---
+features:
+  - >
+    Extended :mod:`nvmath.bindings.cusolverMp` to cuSOLVERMp 0.9.0, adding
+    bindings for the polar decomposition and singular value decomposition (SVD).

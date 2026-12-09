@@ -176,6 +176,22 @@ def test_release_operands_cpu_inplace():
     mm.free()
 
 
+@pytest.mark.parametrize("reset_method", ("reset_operands", "reset_operands_unchecked"))
+def test_out_of_place_cpu_reset_releases_c(reset_method):
+    a = np.eye(16, dtype=np.float32)
+    c = 2 * a
+    expected = a + c
+
+    with nvmath.linalg.advanced.Matmul(a, a, a.copy(), beta=1.0) as mm:
+        mm.plan()
+        getattr(mm, reset_method)(c=c)
+
+        with check_freed_after(c, "Out-of-place reset should release CPU C after copying it"):
+            del c
+
+        assert_tensors_equal(mm.execute(), expected)
+
+
 @pytest.mark.skipif(HAS_CUPY is False, reason="CuPy is not available")
 @pytest.mark.parametrize("memory_space", ["cuda", "cpu"])
 @pytest.mark.parametrize("epilog_type", ["bias", "relu_aux", "gelu_aux"], ids=["bias_epilog", "drelu_epilog", "dgelu_epilog"])

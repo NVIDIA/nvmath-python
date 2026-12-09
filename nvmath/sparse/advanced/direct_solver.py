@@ -21,15 +21,25 @@ __all__ = [
     "DirectSolverSolutionPreferences",
 ]
 
+import ctypes
+import glob
 import itertools
 import logging
 import math
-import operator
 import os
+import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import fields, replace
-from typing import Any, TypeAlias
+from typing import Any, TypeAlias, cast
 
+from cuda import pathfinder
+from cuda.core import Device
+
+from nvmath._internal.cuda_scopes import ThreadLocalCudaScopes
+from nvmath._internal.stream.resolution import StatefulCudaStreamResolver, create_stream_resolver_for_stateful_api
+from nvmath._internal.utils import check_no_lazy_conjugation
+from nvmath._utils import PLATFORM_WIN
 from nvmath.bindings import cudss
 from nvmath.internal import formatters, tensor_wrapper, utils
 from nvmath.internal.memory import get_device_memory_resource
@@ -64,37 +74,106 @@ DirectSolverPivotEpsilonAlg: TypeAlias = cudss.PivotEpsilonAlg
 DirectSolverMatchingAlg: TypeAlias = cudss.MatchingAlg
 
 
+def _find_threading_lib_with_pathfinder():
+    """
+    Locate the cuDSS multithreading layer library using the location of the cuDSS library
+    found by cuda-pathfinder. Return the absolute path, or None if it cannot be found.
+    """
+    try:
+        cudss_path = pathfinder.load_nvidia_dynamic_lib("cudss").abs_path
+    except Exception:
+        return None
+    if cudss_path is None:
+        return None
+    lib_dir = os.path.dirname(cudss_path)
+    pattern = "cudss_mtlayer_*.dll" if sys.platform.startswith("win") else "libcudss_mtlayer_gomp.so*"
+    matches = sorted(glob.glob(os.path.join(lib_dir, pattern)))
+    return os.path.abspath(matches[0]) if matches else None
+
+
 def get_threading_lib(library=None):
     """
-    Return the name of the threading library, if defined using an environment variable and
-    the path is valid, or None.
+    Return the threading library: the explicit ``library`` argument if provided, otherwise
+    the library found from the cuDSS located using cuda-pathfinder. An existing file is
+    returned as an absolute path; a bare filename that is not an existing file is returned
+    as is, for the loader to search for.
+    Return None if no valid library is found.
     """
     if library is None:
+        # Undocumented override.
         library = os.getenv("CUDSS_THREADING_LIB")
-    if library is None or not os.path.isfile(library):
-        return
-    return library
+    if library is None:
+        return _find_threading_lib_with_pathfinder()
+    if os.path.isfile(library):
+        return os.path.abspath(library)
+    if library and os.path.basename(library) == library:
+        # A bare filename that isn't a file here is left to the loader's own search
+        # (e.g. PATH).
+        return library
+    return None
 
 
-def set_async_workspace_allocator(handle: int, device_id: int, logger: logging.Logger):
+_PINNED_THREADING_LIBS: dict[str, ctypes.CDLL] = {}
+_PINNED_THREADING_LIBS_LOCK = threading.Lock()
+
+
+def _loaded_module_path(dll: ctypes.CDLL) -> str:
+    """Return the absolute path of the module that was actually loaded for ``dll``."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.GetModuleFileNameW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32)
+    kernel32.GetModuleFileNameW.restype = ctypes.c_uint32
+    buf = ctypes.create_unicode_buffer(32768)
+    if not kernel32.GetModuleFileNameW(dll._handle, buf, len(buf)):
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+    return os.path.normcase(os.path.abspath(buf.value))
+
+
+def _pin_threading_lib(library: str, logger: logging.Logger) -> str | None:
+    """Keep a reference to the cuDSS multithreading backend, so that calling cudssDestroy
+    does not delete the only reference while it's still in use.
+
+    Return the absolute path of the library that was actually loaded (the key in the
+    cache), however ``library`` was specified. On non-Windows platforms, return ``library``
+    unchanged. Return None if it cannot be loaded on Windows, so that cuDSS is never given
+    a library that is not pinned.
+    """
+    if not PLATFORM_WIN:
+        return library
+    with _PINNED_THREADING_LIBS_LOCK:
+        try:
+            # winmode=0 uses the same search order as cuDSS's LoadLibrary (including PATH).
+            dll = ctypes.WinDLL(library, winmode=0)  # type: ignore[attr-defined]
+            path = _loaded_module_path(dll)
+        except OSError as e:
+            logger.warning(f"Could not keep the cuDSS multithreading library '{library}' loaded: {e}")
+            return None
+        _PINNED_THREADING_LIBS.setdefault(path, dll)
+        return path
+
+
+def set_async_workspace_allocator(handle: int, device: Device, logger: logging.Logger):
     """
     By default, cuDSS allocates workspace memory using synchronous cudaMalloc/cudaFree.
     This call sets a custom allocator that forwards the alloc/dealloc calls to cuda
     stream-aware device memory pool.
     """
-    with utils.device_ctx(device_id) as device:
-        if device.properties.memory_pools_supported:
-            pool = get_device_memory_resource(device_id)
-            if cudss.set_async_workspace_allocator(handle, int(pool.handle)):
+    # The caller has already entered its device scope.
+    device_id = device.device_id
+    if device.properties.memory_pools_supported:
+        pool = get_device_memory_resource(device_id)
+        if cudss.set_async_workspace_allocator(handle, int(pool.handle)):
+            if logger.isEnabledFor(logging.INFO):
                 logger.info("An async workspace allocator has been set for the provided handle.")
-                return True
-            else:
+            return True
+        else:
+            if logger.isEnabledFor(logging.INFO):
                 logger.info(
                     f"Could not set async workspace allocator for handle {handle} "
                     f"on device {device_id}. The provided handle already has "
                     f"a custom allocator set."
                 )
-        else:
+    else:
+        if logger.isEnabledFor(logging.INFO):
             logger.info(
                 f"The device {device_id} does not support memory pools. "
                 f"Workspace memory will be allocated using synchronous cudaMalloc/cudaFree."
@@ -115,30 +194,11 @@ def check_dense_tensor_layout(shape: Sequence[int], strides: Sequence[int], *, e
     if explicitly_batched and num_dimensions > 2:
         return False
 
-    first = int(num_dimensions > 1)
+    if num_dimensions <= 1:
+        return num_dimensions == 1 and (strides[0] == 1 or shape[0] == 1)
 
-    # Only column-major matrices are currently supported.
-    is_col_major = strides[-1 - first] == 1
-
-    # Check that the LD doesn't lead to overlapping memory.
-    # For batched matrices, LD has to be equal to the first matrix dimension.
-    comparison_op_for_ld = operator.eq if num_dimensions > 2 else operator.ge
-
-    def compare_ld(strides, shape):
-        if shape[-1] == 1:
-            # NOTE: a special case for F-order matrix with shape (..., m, 1)
-            # The stride of the last dimension is moot as we never need
-            # to move along that dimension. Meanwhile array frameworks
-            # may specify the stride of this dummy dimension to be 1 or m,
-            # or possibly some other value depending on how the array is created.
-            # Therefore we here skip the comparison.
-            return True
-        return comparison_op_for_ld(strides[-1], shape[-2])
-
-    if num_dimensions > 1:
-        return is_col_major and compare_ld(strides, shape)
-
-    return is_col_major
+    # Strides on singleton axes are unused. Columns may have padding.
+    return (shape[-2] == 1 or strides[-2] == 1) and (shape[-1] == 1 or strides[-1] >= shape[-2])
 
 
 def check_rhs_sequence_layout(
@@ -154,30 +214,6 @@ def copy_single_or_sequence(operands, device_id, stream_holder):
         return tuple(o.to(device_id, stream_holder) for o in operands)
 
     return operands.to(device_id, stream_holder)
-
-
-def axis_order_in_memory(shape, strides):
-    """
-    Compute the order in which the axes appear in memory.
-    """
-    # The shape is used to resolve cases like (1, 2, 1) : (2, 1, 1) in CuTe notation.
-    _, _, axis_order = zip(*sorted(zip(strides, shape, range(len(strides)), strict=True)), strict=True)
-
-    return axis_order
-
-
-def calculate_strides(shape, axis_order):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    strides = [None] * len(shape)
-
-    stride = 1
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return strides
 
 
 def update_config_with_preferences(config, preferences):
@@ -221,6 +257,11 @@ def wrap_cudss_supported_lhs(lhs):
             f"The LHS must be an N-D sparse CSR array/tensor or a sequence of 2D sparse CSR "
             f"array/tensor from one of the supported packages: CuPy, PyTorch, or SciPy."
         )
+    # PyTorch has no lazy conjugation for sparse tensors (yet); reject it if it appears.
+    check_no_lazy_conjugation(
+        [x.values for x in lhs] if isinstance(lhs, Sequence) else lhs.values,
+        name="operand 'a'",
+    )
     return lhs
 
 
@@ -333,11 +374,11 @@ class InvalidDirectSolverState(Exception):
 
 
 def _check_cudss_version():
-    required = (0, 8)
+    required_major, required_minor = 1, 0
     available = cudss.get_property(0), cudss.get_property(1)
-    if available != required:
+    if available[0] != required_major or available[1] < required_minor:
         raise RuntimeError(
-            f"nvmath-python requires cuDSS version {'.'.join(str(i) for i in required)}, while you "
+            f"nvmath-python requires cuDSS version >= {required_major}.{required_minor}, < {required_major + 1}, while you "
             f"have cuDSS version {'.'.join(str(i) for i in available)}."
         )
 
@@ -389,6 +430,17 @@ class DirectSolver:
 
     Semantics:
         {semantics}
+
+    Thread Safety:
+        A :class:`DirectSolver` instance should only be used by its creating thread; it is
+        not safe to use concurrently from multiple threads. The free function
+        :func:`direct_solver` creates a fresh instance per call and is safe to call
+        concurrently from multiple threads.
+
+    .. note::
+        PyTorch lazy flags, including conjugation (e.g., ``b.conj()``), are not supported
+        for the right-hand side `b` and must be resolved by the caller (see
+        :ref:`pytorch-lazy-flags`).
 
     .. seealso::
         :class:`DirectSolverPlanConfig`, :class:`DirectSolverFactorizationConfig`,
@@ -569,7 +621,10 @@ class DirectSolver:
             )
 
         self.logger = self.options.logger if self.options.logger is not None else logging.getLogger()
-        self.logger.info("= SPECIFICATION PHASE =")
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        log_debug = self.logger.isEnabledFor(logging.DEBUG)
+        if log_info:
+            self.logger.info("= SPECIFICATION PHASE =")
 
         # Wrap the LHS.
         self.a = wrap_cudss_supported_lhs(a)
@@ -617,16 +672,20 @@ The specified LHS sequence = {a}."""
             # matrix type.
             self.batch_indices = tuple(itertools.product(*list(map(range, self.lhs_batch_shape))))  # type: ignore
 
-        self.logger.info(f"The LHS package is {self.lhs_package}.")
+        if log_info:
+            self.logger.info(f"The LHS package is {self.lhs_package}.")
         if self.explicitly_batched_lhs:
-            self.logger.info(f"The LHS is explicitly batched, with a batch count of {self.batch_count}.")
+            if log_info:
+                self.logger.info(f"The LHS is explicitly batched, with a batch count of {self.batch_count}.")
         elif self.implicitly_batched_lhs:
-            self.logger.info(
-                f"The LHS is implicitly batched with shape = {self.a.shape}, dtype = {self.a.dtype}, \
+            if log_info:
+                self.logger.info(
+                    f"The LHS is implicitly batched with shape = {self.a.shape}, dtype = {self.a.dtype}, \
 and index type = {self.a.index_type}."
-            )
-            self.logger.info(f"The LHS batch shape is {self.lhs_batch_shape}, with a batch count of  {self.batch_count}.")
-            self.logger.debug(f"The batch indices (generated from the LHS) are: {self.batch_indices}.")
+                )
+                self.logger.info(f"The LHS batch shape is {self.lhs_batch_shape}, with a batch count of  {self.batch_count}.")
+            if log_debug:
+                self.logger.debug(f"The batch indices (generated from the LHS) are: {self.batch_indices}.")
 
         # Wrap the RHS. It can be a N-D tensor or a sequence of matrices or vectors.
         self.rhs_batch_shape = ()
@@ -654,7 +713,12 @@ or vector. The specified RHS sequence = {b}."""
                 # Create the sequence of batch coordinates to use for creating batched dense
                 # matrix type.
                 self.batch_indices = tuple(itertools.product(*list(map(range, self.rhs_batch_shape))))
-                self.logger.debug(f"The batch indices (generated from the RHS) are: {self.batch_indices}.")
+                if log_debug:
+                    self.logger.debug(f"The batch indices (generated from the RHS) are: {self.batch_indices}.")
+
+        # cuDSS cannot apply PyTorch's lazy conjugation flag. Reject it even when the RHS is
+        # copied, so that behavior doesn't depend on the memory space.
+        check_no_lazy_conjugation(self.b, name="operand 'b'")
 
         # The LHS can be implicitly or explicitly batched, independent from how the RHS is
         # batched. So we need to check that the batch counts match.
@@ -669,12 +733,13 @@ or vector. The specified RHS sequence = {b}."""
         else:  # Single or implicitly-batched RHS
             self.rhs_package = utils.infer_object_package(self.b.tensor)
 
-        self.logger.info(f"The RHS package is {self.rhs_package}.")
-        if self.explicitly_batched_rhs:
-            self.logger.info(f"The RHS is explicitly batched, with a batch count of {rhs_batch_count}.")
-        elif self.implicitly_batched_rhs:
-            self.logger.info(f"The RHS is implicitly batched with shape = {self.b.shape} and dtype = {self.b.dtype}")
-            self.logger.info(f"The RHS batch shape is {self.rhs_batch_shape}, with a batch count of  {rhs_batch_count}.")
+        if log_info:
+            self.logger.info(f"The RHS package is {self.rhs_package}.")
+            if self.explicitly_batched_rhs:
+                self.logger.info(f"The RHS is explicitly batched, with a batch count of {rhs_batch_count}.")
+            elif self.implicitly_batched_rhs:
+                self.logger.info(f"The RHS is implicitly batched with shape = {self.b.shape} and dtype = {self.b.dtype}")
+                self.logger.info(f"The RHS batch shape is {self.rhs_batch_shape}, with a batch count of  {rhs_batch_count}.")
 
         # Note that while the LHS and RHS packages can be different they must be compatible
         # (such as scipy-numpy, cupyx-cupy).
@@ -739,11 +804,8 @@ compatible choices: {cudss_utils.COMPATIBLE_LHS_RHS_PACKAGES}."""
             if not check_rhs_sequence_layout(self.rhs_shape, self.rhs_strides):
                 raise TypeError(
                     f"Each object in an explicitly-batched RHS {[o.tensor for o in self.b]} must be a dense matrix or vector \
-with compact col-major layout."
+with col-major layout."
                 )
-            # For explicitly-batched RHS, the matrix or vector is compact so we can use
-            # the RHS strides for the result.
-            self.result_strides = self.rhs_strides
             # Capture the RHS solution extent for compatibility check with the LHS.
             self.rhs_n = tuple(s[0] for s in self.rhs_shape)  # sample is not batched.
         else:  # Single or implicitly-batched RHS
@@ -754,13 +816,9 @@ with compact col-major layout."
             if not check_dense_tensor_layout(self.rhs_shape, self.rhs_strides, explicitly_batched=False):
                 raise TypeError(
                     f"The RHS of type {type(self.b.tensor)} with shape {self.b.shape} must be a matrix or vector "
-                    f"with col-major layout, and for implicitly-batched RHS (N-D >= 3), each matrix sample must have "
-                    f"col-major layout (the second dimension from the end must have unit stride."
+                    "with col-major layout, and for implicitly-batched RHS (N-D >= 3), each matrix sample must have "
+                    "non-overlapping columns and unit row stride if it has more than one row."
                 )
-            # For single or implicitly-batched RHS, the matrix may not be compact so we use
-            # the axis ordering to determine the strides.
-            axis_order = axis_order_in_memory(self.rhs_shape, self.rhs_strides)
-            self.result_strides = calculate_strides(self.rhs_shape, axis_order)
             self.rhs_n = self.rhs_shape[-2] if len(self.rhs_shape) > 1 else self.rhs_shape[-1]
 
         # Consistency within LHS and RHS sequence has been checked at this point.
@@ -799,10 +857,12 @@ with compact col-major layout."
         # The value types must currently be the same between a, x, and b.
         self.result_data_type = self.value_type
 
-        self.logger.info(f"The device_id={self.device_id}, dtype = {self.value_type}, index type = {self.index_type}.")
-        self.logger.info(f"The number of equations = {self._N}.")
-        self.logger.debug(f"The LHS shape = {self.lhs_shape}.")
-        self.logger.debug(f"The RHS shape = {self.rhs_shape}, strides = {self.rhs_strides}.")
+        if log_info:
+            self.logger.info(f"The device_id={self.device_id}, dtype = {self.value_type}, index type = {self.index_type}.")
+            self.logger.info(f"The number of equations = {self._N}.")
+        if log_debug:
+            self.logger.debug(f"The LHS shape = {self.lhs_shape}.")
+            self.logger.debug(f"The RHS shape = {self.rhs_shape}, strides = {self.rhs_strides}.")
 
         # Currently the value and index types must match between the LHS and RHS.
         self.cuda_value_type = NAME_TO_DATA_TYPE[self.value_type]
@@ -827,167 +887,9 @@ with compact col-major layout."
         # TODO: This should be fixed when we use cuda.core for copying across memspace.
         rhs_layout_flag = self.rhs_package == "numpy" and len(self.rhs_shape) > 2 and self.implicitly_batched_rhs
 
-        # NumPy has no stream support, use cuda.core stream interface if needed.
-        self.stream_package = "cuda" if self.rhs_package == "numpy" else self.rhs_package
         if self.device_id == "cpu":
             # For CPU operands, set the device ID based on the execution options.
             self.device_id = self.execution_options.device_id
-
-        self.logger.info(
-            f"The operands' memory space is {self.memory_space}, and the execution space is on device {self.device_id}."
-        )
-
-        self.copy_across_memspace = False
-        if self.execution_space == "hybrid":
-            # No need to copy CPU operands.
-            if self.batched:
-                raise TypeError(f"Batching is not supported for hybrid execution: {self.execution_options}.")
-
-            # For non-batched b, matrix (multiple-RHS) is not supported for CPU memory
-            # space (seems to be ignored for CUDA as well).
-            if len(self.b.shape) > 1:
-                raise TypeError(f"Matrix RHS (multiple RHS) is not supported for hybrid execution: {self.execution_options}.")
-        else:  # execute in the CUDA space.
-            # The operands must be on the GPU even for *hybrid memory* mode for CUDA
-            # execution.
-            self.copy_across_memspace = self.memory_space != "cuda"
-            # Note #3: For CUDA execution, the result's device ID should be that of the
-            # execution device (self.device_id), where the operands also reside (may or
-            # may not be copied, depending on their original memspace). Also see note #1.
-            self.result_device_id = self.device_id
-
-        # Flag whether to copy CPU operands to GPU or not, based on execution option.
-        #   - if hybrid execution, check not batched and nrhs==1. Accept CPU or GPU
-        #     operands.
-        #   - if hybrid memory and CUDA execution, need to copy to GPU.
-
-        # Create the stream holder using the appropriate package for stream operations.
-        # NOTE: the resolved ctor stream holder is stored in ``_init_stream_holder``;
-        # currently it is only intended for use in the stateless function, which reuses that
-        # stream for all required method calls instead of resolving the stream repeatedly.
-        self._init_stream_holder = stream_holder = utils.get_or_create_stream(self.device_id, stream, self.stream_package)
-        self.logger.info(f"The specified stream for the DirectSolver ctor is {stream_holder.obj}.")
-
-        # cupy.asarray() doesn't preserve layout for > 2D arrays when copying from CPU
-        # to GPU.
-        if self.copy_across_memspace and rhs_layout_flag:
-            raise TypeError(
-                f"Implicit RHS batching for NumPy ndarrays is currently not supported with CUDA execution \
-since the layout cannot be preserved when copying to the GPU (shape = {self.rhs_shape}, strides = {self.rhs_strides})."
-            )
-
-        # Copy operands to device if needed.
-        if self.copy_across_memspace:
-            self.a = copy_single_or_sequence(self.a, self.device_id, stream_holder)
-            self.b = copy_single_or_sequence(self.b, self.device_id, stream_holder)
-
-        # Create (batched or not, CSR or dense) matrix pointers for the LHS and RHS.
-        # The create wrappers return (dims, ptrs, matrix_ptr) where:
-        #   dims: metadata arrays (shape/size) that don't change on update
-        #   ptrs: device pointer arrays whose contents are updated in place
-        #         inside reset_operands() / solve()
-        # For non-batched cases, both dims and ptrs are empty lists.
-        self.resources_a_dims, self.resources_a_ptrs, self.a_ptr = cudss_utils.create_cudss_csr_wrapper(
-            self.cuda_index_type,
-            self.cuda_value_type,
-            self.index_type,
-            self.options.sparse_system_type,
-            self.options.sparse_system_view,
-            self.batch_indices,
-            self.a,
-            stream_holder,
-        )
-        self.resources_b_dims, self.resources_b_ptrs, self.b_ptr = cudss_utils.create_cudss_dense_wrapper(
-            self.cuda_index_type, self.cuda_value_type, self.index_type, self.batch_indices, self.b, stream_holder
-        )
-
-        # Use `b` for creating the (potentially explicitly or implicitly batched) solution
-        # matrix or vector. The pointers will be updated later in execute.
-        self.resources_x_dims, self.resources_x_ptrs, self.x_ptr = cudss_utils.create_cudss_dense_wrapper(
-            self.cuda_index_type, self.cuda_value_type, self.index_type, self.batch_indices, self.b, stream_holder
-        )
-
-        # Track the allocation stream for pointer arrays so we can ensure proper
-        # ordering before releasing them in free() (dropping references triggers
-        # stream-ordered deallocation).
-        self.resources_ptrs_alloc_stream = (
-            stream_holder.obj if (self.resources_a_ptrs or self.resources_b_ptrs or self.resources_x_ptrs) else None
-        )
-
-        # Create or set handle, and create config and data pointers.
-        with utils.device_ctx(self.device_id):
-            if self.options.handle is not None:
-                self.own_handle = False
-                self.handle = self.options.handle
-                self.logger.info(f"The library handle has been set to the specified value: {self.handle}.")
-            else:
-                self.own_handle = True
-                self.handle = cudss.create()
-                self.logger.info(f"The library handle has been created: {self.handle}.")
-
-            self.config_ptr = cudss.config_create()
-            self.data_ptr = cudss.data_create(self.handle)
-
-        # Create the config interfaces for the various phases.
-        self._plan_config = cudss_config_ifc.PlanConfig(self)
-        self._factorization_config = cudss_config_ifc.FactorizationConfig(self)
-        self._solution_config = cudss_config_ifc.SolutionConfig(self)
-
-        # Create the data interfaces for the various phases.
-        self._plan_info = cudss_data_ifc.PlanInfo(self)
-        self._factorization_info = cudss_data_ifc.FactorizationInfo(self)
-
-        # Set the threading layer, if available.
-        threading_lib = get_threading_lib(self.options.multithreading_lib)
-        if threading_lib is not None:
-            cudss.set_threading_layer(self.handle, threading_lib)
-        else:
-            self.logger.warning(
-                "No multithreading interface library was specified using the \
-DirectSolverOptions. The performance of CPU operations like planning will \
-be significantly lower than if you provide a multithreading library."
-            )
-
-        # This doesn't guarantee that the library is usable, just that it is present.
-        self.multithreading = threading_lib is not None
-
-        # Set private attributes based on the options.
-        self._internal_config = cudss_config_ifc.InternalConfig(self)
-
-        # Set hybrid execution options. We have already checked that for batching and
-        # matrix RHS, which are not currently supported.
-        if self.execution_space == "hybrid":
-            self._internal_config.hybrid_execute_mode = 1
-            num_threads = self.execution_options.num_threads
-            if num_threads is not None:
-                if num_threads > 1 and threading_lib is None:
-                    raise ValueError(
-                        "The threading library must be specified if the number of threads is more than 1 "
-                        f"(num_threads = {num_threads})."
-                    )
-                self._internal_config.host_nthreads = num_threads
-
-        # Set CUDA execution options (including hybrid memory mode).
-        if self.execution_space == "cuda":
-            hmo = self.execution_options.hybrid_memory_mode_options
-            self._internal_config.hybrid_memory_mode = hmo.hybrid_memory_mode
-            # Set device memory limit for hybrid memory.
-            if hmo.hybrid_device_memory_limit is not None:
-                memory_limit = utils.get_memory_limit_from_device_id(hmo.hybrid_device_memory_limit, self.device_id)
-                self.logger.info(f"The hybrid memory limit is {formatters.MemoryStr(memory_limit)}.")
-                self._internal_config.hybrid_device_memory_limit = memory_limit
-            self._internal_config.use_cuda_register_memory = hmo.register_cuda_memory
-
-        # State tracking attributes.
-        self.solver_planned = False
-        self.solver_factorized = False
-
-        # Attribute to track the last compute event needed
-        # inside free() for stream ordering.
-        self.last_compute_event = None
-
-        # Track whether the user has called release_operands().
-        self._operands_released = False
 
         # Set blocking or non-blocking behavior.
         self.blocking = self.options.blocking is True or self.memory_space == "cpu"
@@ -998,18 +900,234 @@ be significantly lower than if you provide a multithreading library."
                 "This call is non-blocking and will return immediately after the operation is launched on the device."
             )
 
-        if not self.blocking:
-            set_async_workspace_allocator(self.handle, self.device_id, self.logger)
+        # As long as we restrict a stateful DirectSolver object to be used only by its
+        # creating thread (see Thread Safety section in the docstring),
+        # we can cache `ThreadLocalCudaScopes(...).local` here once on the
+        # constructing thread, so that it always resolves to the same
+        # per-thread `_Scopes`.
+        self._cuda_scopes = ThreadLocalCudaScopes(self.device_id, self.blocking).local
+        self._device_scope = self._cuda_scopes.device_scope
 
-        # The result (solution) class is that of the wrapped RHS.
-        self.result_class = self.b[0].__class__ if self.explicitly_batched_rhs else self.b.__class__
+        with self._device_scope as device:
+            if log_info:
+                self.logger.info(
+                    f"The operands' memory space is {self.memory_space}, and the execution space is on device {self.device_id}."
+                )
 
-        # The result shape is a single value or a sequence, depending on whether the RHS
-        # is explicitly or implicitly batched as set above.
-        self.result_shape = self.rhs_shape
+            self.copy_across_memspace = False
+            if self.execution_space == "hybrid":
+                # No need to copy CPU operands.
+                if self.batched:
+                    raise TypeError(f"Batching is not supported for hybrid execution: {self.execution_options}.")
 
-        self.valid_state = True
-        self.logger.info("The sparse direct solver operation has been created.")
+                # For non-batched b, matrix (multiple-RHS) is not supported for CPU memory
+                # space (seems to be ignored for CUDA as well).
+                if len(self.b.shape) > 1:
+                    raise TypeError(
+                        f"Matrix RHS (multiple RHS) is not supported for hybrid execution: {self.execution_options}."
+                    )
+            else:  # execute in the CUDA space.
+                # The operands must be on the GPU even for *hybrid memory* mode for CUDA
+                # execution.
+                self.copy_across_memspace = self.memory_space != "cuda"
+                # Note #3: For CUDA execution, the result's device ID should be that of the
+                # execution device (self.device_id), where the operands also reside
+                # (may or may not be copied, depending on their original memspace).
+                # Also see note #1.
+                self.result_device_id = self.device_id
+
+            # Flag whether to copy CPU operands to GPU or not, based on execution option.
+            #   - if hybrid execution, check not batched and nrhs==1. Accept CPU or GPU
+            #     operands.
+            #   - if hybrid memory and CUDA execution, need to copy to GPU.
+
+            # Create the stream holder using the appropriate package for stream operations.
+            # The stream-capable package is the RHS (dense) one, since the LHS package is a
+            # sparse container ("scipy"/"cupyx") with no stream interface. For the execution
+            # space we pass the attribute set above, which is either "cuda" or "hybrid".
+            # DirectSolver only supports ExecutionCUDA and ExecutionHybrid, and the
+            # factory treats "hybrid" exactly like "cuda", so it always returns a
+            # StatefulCudaStreamResolver, whose __call__ returns a StreamHolder rather
+            # than the protocol's StreamHolder | None. Casting once here lets mypy treat
+            # every resolver call as non-optional, so we can avoid having to
+            # use `type: ignore` or a None check. Relax if/when CPU execution is added.
+            self._stream_resolver = cast(
+                StatefulCudaStreamResolver,
+                create_stream_resolver_for_stateful_api(
+                    operand_package=self.rhs_package,
+                    operand_device_id=self.device_id if self.memory_space == "cuda" else "cpu",
+                    execution_space=self.execution_space,
+                    execution_device_id=self.device_id,
+                    logger=self.logger,
+                ),
+            )
+
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self.logger.info(f"The specified stream for the DirectSolver ctor is {stream_holder}.")
+
+            # cupy.asarray() doesn't preserve layout for > 2D arrays when copying from CPU
+            # to GPU.
+            if self.copy_across_memspace and rhs_layout_flag:
+                raise TypeError(
+                    f"Implicit RHS batching for NumPy ndarrays is currently not supported with CUDA execution \
+since the layout cannot be preserved when copying to the GPU (shape = {self.rhs_shape}, strides = {self.rhs_strides})."
+                )
+
+            # Copy operands to device if needed.
+            if self.copy_across_memspace:
+                self.a = copy_single_or_sequence(self.a, self.device_id, stream_holder)
+                self.b = copy_single_or_sequence(self.b, self.device_id, stream_holder)
+                # PyTorch can change the layout of a strided batch during the copy.
+                if (
+                    self.rhs_package == "torch"
+                    and self.implicitly_batched_rhs
+                    and not check_dense_tensor_layout(self.b.shape, self.b.strides, explicitly_batched=False)
+                ):
+                    raise TypeError(
+                        "The batched PyTorch RHS lost its column-major layout during the copy to the GPU. "
+                        "One way to fix this is to pack the RHS on the CPU into a dense batch of "
+                        "column-major matrices before passing it to the solver. "
+                        f"The GPU copy has shape {self.b.shape} and strides {self.b.strides}."
+                    )
+
+            # Create (batched or not, CSR or dense) matrix pointers for the LHS and RHS.
+            # The create wrappers return (dims, ptrs, matrix_ptr) where:
+            #   dims: metadata arrays (shape/size) that don't change on update
+            #   ptrs: device pointer arrays whose contents are updated in place
+            #         inside reset_operands() / solve()
+            # For non-batched cases, both dims and ptrs are empty lists.
+            # The dense wrapper also returns the strides used by the descriptor.
+            self.resources_a_dims, self.resources_a_ptrs, self.a_ptr = cudss_utils.create_cudss_csr_wrapper(
+                self.cuda_index_type,
+                self.cuda_value_type,
+                self.index_type,
+                self.options.sparse_system_type,
+                self.options.sparse_system_view,
+                self.batch_indices,
+                self.a,
+                stream_holder,
+            )
+            self.resources_b_dims, self.resources_b_ptrs, self.b_ptr, _ = cudss_utils.create_cudss_dense_wrapper(
+                self.cuda_index_type, self.cuda_value_type, self.index_type, self.batch_indices, self.b, stream_holder
+            )
+
+            # Use `b` for creating the (potentially explicitly or implicitly batched)
+            # solution matrix or vector. The pointers will be updated later in execute.
+            (
+                self.resources_x_dims,
+                self.resources_x_ptrs,
+                self.x_ptr,
+                self.result_strides,
+            ) = cudss_utils.create_cudss_dense_wrapper(
+                self.cuda_index_type,
+                self.cuda_value_type,
+                self.index_type,
+                self.batch_indices,
+                self.b,
+                stream_holder,
+                make_compact=True,
+            )
+
+            # Track the allocation stream for pointer arrays so we can ensure proper
+            # ordering before releasing them in free() (dropping references triggers
+            # stream-ordered deallocation).
+            self.resources_ptrs_alloc_stream = (
+                stream_holder.obj if (self.resources_a_ptrs or self.resources_b_ptrs or self.resources_x_ptrs) else None
+            )
+
+            # Create or set handle, and create config and data pointers.
+            if self.options.handle is not None:
+                self.own_handle = False
+                self.handle = self.options.handle
+                if log_info:
+                    self.logger.info(f"The library handle has been set to the specified value: {self.handle}.")
+            else:
+                self.own_handle = True
+                self.handle = cudss.create()
+                if log_info:
+                    self.logger.info(f"The library handle has been created: {self.handle}.")
+
+            self.config_ptr = cudss.config_create()
+            self.data_ptr = cudss.data_create(self.handle)
+
+            # Create the config interfaces for the various phases.
+            self._plan_config = cudss_config_ifc.PlanConfig(self)
+            self._factorization_config = cudss_config_ifc.FactorizationConfig(self)
+            self._solution_config = cudss_config_ifc.SolutionConfig(self)
+
+            # Create the data interfaces for the various phases.
+            self._plan_info = cudss_data_ifc.PlanInfo(self)
+            self._factorization_info = cudss_data_ifc.FactorizationInfo(self)
+
+            # Set the threading layer, if available.
+            threading_lib = get_threading_lib(self.options.multithreading_lib)
+            if threading_lib is not None:
+                threading_lib = _pin_threading_lib(threading_lib, self.logger)
+            if threading_lib is not None:
+                cudss.set_threading_layer(self.handle, threading_lib)
+            else:
+                self.logger.warning(
+                    "No cuDSS multithreading library was found. Specify one using \
+DirectSolverOptions.multithreading_lib. The performance of CPU operations like planning \
+will be significantly lower than if you provide a multithreading library."
+                )
+
+            # This doesn't guarantee that the library is usable, just that it is present.
+            self.multithreading = threading_lib is not None
+
+            # Set private attributes based on the options.
+            self._internal_config = cudss_config_ifc.InternalConfig(self)
+
+            # Set hybrid execution options. We have already checked that for batching and
+            # matrix RHS, which are not currently supported.
+            if self.execution_space == "hybrid":
+                self._internal_config.hybrid_execute_mode = 1
+                num_threads = self.execution_options.num_threads
+                if num_threads is not None:
+                    if num_threads > 1 and threading_lib is None:
+                        raise ValueError(
+                            "The threading library must be specified if the number of threads is more than 1 "
+                            f"(num_threads = {num_threads})."
+                        )
+                    self._internal_config.host_nthreads = num_threads
+
+            # Set CUDA execution options (including hybrid memory mode).
+            if self.execution_space == "cuda":
+                hmo = self.execution_options.hybrid_memory_mode_options
+                self._internal_config.hybrid_memory_mode = hmo.hybrid_memory_mode
+                # Set device memory limit for hybrid memory.
+                if hmo.hybrid_device_memory_limit is not None:
+                    memory_limit = utils.get_memory_limit_from_device_id(hmo.hybrid_device_memory_limit, self.device_id)
+                    if log_info:
+                        self.logger.info(f"The hybrid memory limit is {formatters.MemoryStr(memory_limit)}.")
+                    self._internal_config.hybrid_device_memory_limit = memory_limit
+                self._internal_config.use_cuda_register_memory = hmo.register_cuda_memory
+
+            # State tracking attributes.
+            self.solver_planned = False
+            self.solver_factorized = False
+
+            # Attribute to track the last compute event needed
+            # inside free() for stream ordering.
+            self.last_compute_event = None
+
+            # Track whether the user has called release_operands().
+            self._operands_released = False
+
+            if not self.blocking:
+                set_async_workspace_allocator(self.handle, device, self.logger)
+
+            # The result (solution) class is that of the wrapped RHS.
+            self.result_class = self.b[0].__class__ if self.explicitly_batched_rhs else self.b.__class__
+
+            # The result shape is a single value or a sequence, depending on whether the RHS
+            # is explicitly or implicitly batched as set above.
+            self.result_shape = self.rhs_shape
+
+            self.valid_state = True
+            if log_info:
+                self.logger.info("The sparse direct solver operation has been created.")
 
     def __enter__(self):
         return self
@@ -1192,6 +1310,18 @@ be significantly lower than if you provide a multithreading library."
               - The shapes, index and data types match those of the old ones.
               - The packages that the operands belong to match those of the old ones.
               - If input tensors are on GPU, the device must match.
+              - The number of stored elements in ``a`` matches the original count.
+                For an explicitly batched input, the count must match for each matrix.
+              - The strides of ``b`` match the original strides.
+
+            - After replacing ``a``, call :meth:`plan` and :meth:`factorize` again
+              if ``a`` is on the GPU, if execution is hybrid, or if the operands
+              were released with :meth:`release_operands`. A change to the sparsity
+              pattern also requires both calls.
+
+            - With CPU operands and CUDA execution, the plan can be reused when the
+              solver reuses its GPU buffers and the sparsity pattern is unchanged.
+              See :meth:`factorize` for when the factors must be recomputed.
 
         Examples:
 
@@ -1232,8 +1362,7 @@ be significantly lower than if you provide a multithreading library."
             .. tip:: If only a subset of operands are reset, the operands that are not
                 reset hold their original values.
 
-            With :meth:`reset_operands`, minimal overhead is achieved as problem
-            specification and planning are only performed once.
+            Resetting only the RHS reuses the plan and factorization.
 
             For the particular example above, the operands are on the GPU, so
             calling :meth:`reset_operands` only updates internal references
@@ -1254,7 +1383,6 @@ be significantly lower than if you provide a multithreading library."
             For more details, please refer to `the reset operand example
             <https://github.com/NVIDIA/nvmath-python/tree/main/examples/sparse/advanced/direct_solver/example05_reset_operands.py>`_.
         """
-
         # If operands have been released, all required operands must be provided.
         if self._operands_released:
             if a is None or b is None:
@@ -1263,189 +1391,202 @@ be significantly lower than if you provide a multithreading library."
             # All arguments are None: there is nothing to update, so reject the call.
             raise ValueError("reset_operands() requires at least one operand to be provided.")
 
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.stream_package)
-
-        # Update LHS.
-        if a is not None:
-            if isinstance(a, Sequence) and not self.explicitly_batched_lhs:
-                raise TypeError(f"The specified type for 'a' is a sequence while the original type is {type(self.a.tensor)}.")
-
-            # Wrap A.
-            a = wrap_cudss_supported_lhs(a)
-
-            explicitly_batched = isinstance(a, Sequence)
-            if explicitly_batched:
-                # Successfully wrapping A means that these package is the same for all
-                # sparse operands.
-                lhs_package = utils.infer_object_package(a[0].tensor)
-                # The get_() helpers ensure that the attributes are the same for all
-                # operands.
-                device_id = utils.get_operands_device_id(a)
-                memory_space = a[0].device
-                value_type = utils.get_operands_dtype(a)
-                index_type = sp_utils.get_operands_index_type(a)
-
-                shape = tuple(o.shape for o in a)
-                nnz = tuple(o.values.size for o in a)
-
-            else:  # Single or implicitly-batched LHS
-                lhs_package = utils.infer_object_package(a.tensor)
-                device_id = a.device_id
-                memory_space = a.device
-                value_type = a.dtype
-                index_type = a.index_type
-
-                shape = a.shape
-                nnz = a.values.size
-
-            # Check package, device ID, dtype, and index type.
-            if lhs_package != self.lhs_package:
-                raise TypeError(f"The package for 'a' ({lhs_package}) doesn't match the original one ({self.lhs_package}).")
-
-            if memory_space != self.memory_space:
-                raise TypeError(
-                    f"The memory space for 'a' ({memory_space}) doesn't match the original one ({self.memory_space})."
-                )
-
-            if device_id != "cpu" and device_id != self.device_id:
-                raise TypeError(f"The device id for 'a' ({device_id}) doesn't match the original one ({self.device_id}).")
-
-            if value_type != self.value_type:
-                raise TypeError(f"The dtype for 'a' ({value_type}) doesn't match the original one ({self.value_type}).")
-
-            if index_type != self.index_type:
-                raise TypeError(f"The index type for 'a' ({index_type}) doesn't match the original one ({self.index_type}).")
-
-            # Checking that the shape is consistent also checks the batch count for both
-            # implicit and explicit batching.
-            if shape != self.lhs_shape:
-                raise TypeError(f"The shape of 'a' ({shape}) doesn't match the original one ({self.lhs_shape}).")
-
-            if nnz != self.lhs_nnz:
-                raise TypeError(f"The number of non-zeros of 'a' ({nnz}) doesn't match the original one ({self.lhs_nnz}).")
-
-            # Copy operand if needed, and replace object reference.
-            if self.copy_across_memspace:
-                # Copy operand into original buffer if it exists or create new ones.
-                log_warning = False
-                if explicitly_batched:
-                    if not self._operands_released:
-                        for x, y in zip(self.a, a, strict=True):
-                            x.copy_(y, stream_holder)
-                    else:
-                        self.a = [x.to(self.device_id, stream_holder) for x in a]
-                        log_warning = True
-                else:
-                    if not self._operands_released:
-                        self.a.copy_(a, stream_holder)
-                    else:
-                        self.a = a.to(self.device_id, stream_holder)
-                        log_warning = True
-                if log_warning:
-                    self.logger.warning(
-                        "The LHS buffer pointers have changed when copying between CPU-GPU, which requires calling \
-plan() and factorize() again even if the sparsity structure is identical."
-                    )
-            else:
-                # Invalidate the plan, since the buffer pointers could have changed.
-                self.solver_planned = self.solver_factorized = False
-                self.logger.warning(
-                    "The specified LHS may have different buffers for the compressed row or column indices \
-or values, which requires calling plan() and factorize() again even if the sparsity structure is identical. To avoid this, it \
-is recommended to update the values in place and refactorize if needed."
-                )
-                self.a = a
-
-            # Update the pointer values in the existing device buffers.
-            cudss_utils.update_cudss_csr_ptr_wrapper(
-                existing_ptrs=self.resources_a_ptrs,
-                lhs_ptr=self.a_ptr,
-                batch_indices=self.batch_indices,
-                new_lhs=self.a,
-                stream_holder=stream_holder,
-            )
-
-            self.logger.warning(
-                "Resetting the LHS 'a' typically requires calling factorize() again. An exception is the use of \
-iterative refinement during solve(), but it's the user's responsibility to check that the solution has converged."
-            )
-
-        # Update RHS.
+        # Reject a lazily conjugated RHS before the LHS is updated.
         if b is not None:
-            # Wrap b.
-            explicitly_batched = isinstance(b, Sequence)
-            if explicitly_batched:
-                b = tensor_wrapper.wrap_operands(b)
-                rhs_package = utils.get_operands_package(b)
-
-                # The get_() helpers ensure that the attributes are the same for all
-                # operands.
-                device_id = utils.get_operands_device_id(b)
-                memory_space = b[0].device
-                value_type = utils.get_operands_dtype(b)
-                shape = tuple(o.shape for o in b)
-                strides = tuple(o.strides for o in b)
-            else:  # Single or implicitly-batched RHS
-                b = tensor_wrapper.wrap_operand(b)
-                rhs_package = utils.infer_object_package(b.tensor)
-
-                device_id = b.device_id
-                memory_space = b.device
-                value_type = b.dtype
-                shape = b.shape
-                strides = b.strides
-
-            # Check package, device ID, shape, strides, and dtype.
-            if rhs_package != self.rhs_package:
-                raise TypeError(f"The package for 'b' ({rhs_package}) doesn't match the original one ({self.rhs_package}).")
-
-            if memory_space != self.memory_space:
-                raise TypeError(
-                    f"The memory space for 'b' ({memory_space}) doesn't match the original one ({self.memory_space})."
-                )
-
-            if device_id != "cpu" and device_id != self.device_id:
-                raise TypeError(f"The device id for 'b' ({device_id}) doesn't match the original one ({self.device_id}).")
-
-            if value_type != self.value_type:
-                raise TypeError(f"The dtype for 'b' ({value_type}) doesn't match the original one ({self.value_type}).")
-
-            # Checking that the shape is consistent also checks the batch count for both
-            # implicit and explicit batching.
-            if shape != self.rhs_shape:
-                raise TypeError(f"The shape of 'b' ({shape}) doesn't match the original one ({self.rhs_shape}).")
-
-            if strides != self.rhs_strides:
-                raise TypeError(f"The strides of 'b' ({strides}) don't match the original one ({self.rhs_strides}).")
-
-            # Copy operand if needed, and replace object reference.
-            if self.copy_across_memspace:
-                # Copy operand into original buffer if it exists or create new ones.
-                if explicitly_batched:
-                    if not self._operands_released:
-                        for x, y in zip(self.b, b, strict=True):
-                            x.copy_(y, stream_holder)
-                    else:
-                        self.b = [x.to(self.device_id, stream_holder) for x in b]
-                else:
-                    if not self._operands_released:
-                        self.b.copy_(b, stream_holder)
-                    else:
-                        self.b = b.to(self.device_id, stream_holder)
-            else:
-                self.b = b
-
-            # Update the pointer values in the existing device buffers.
-            cudss_utils.update_cudss_dense_ptr_wrapper(
-                existing_ptrs=self.resources_b_ptrs,
-                rhs_ptr=self.b_ptr,
-                batch_indices=self.batch_indices,
-                new_rhs=self.b,
-                stream_holder=stream_holder,
+            check_no_lazy_conjugation(
+                tensor_wrapper.wrap_operands(b) if isinstance(b, Sequence) else tensor_wrapper.wrap_operand(b),
+                name="operand 'b'",
             )
 
-        # Clear the operands released flag
-        self._operands_released = False
+        with self._device_scope:
+            stream_holder = self._stream_resolver(stream)
+
+            # Update LHS.
+            if a is not None:
+                if isinstance(a, Sequence) and not self.explicitly_batched_lhs:
+                    raise TypeError(
+                        f"The specified type for 'a' is a sequence while the original type is {type(self.a.tensor)}."
+                    )
+
+                # Wrap A.
+                a = wrap_cudss_supported_lhs(a)
+
+                explicitly_batched = isinstance(a, Sequence)
+                if explicitly_batched:
+                    # Successfully wrapping A means that these package is the same for all
+                    # sparse operands.
+                    lhs_package = utils.infer_object_package(a[0].tensor)
+                    # The get_() helpers ensure that the attributes are the same for all
+                    # operands.
+                    device_id = utils.get_operands_device_id(a)
+                    memory_space = a[0].device
+                    value_type = utils.get_operands_dtype(a)
+                    index_type = sp_utils.get_operands_index_type(a)
+
+                    shape = tuple(o.shape for o in a)
+                    nnz = tuple(o.values.size for o in a)
+
+                else:  # Single or implicitly-batched LHS
+                    lhs_package = utils.infer_object_package(a.tensor)
+                    device_id = a.device_id
+                    memory_space = a.device
+                    value_type = a.dtype
+                    index_type = a.index_type
+
+                    shape = a.shape
+                    nnz = a.values.size
+
+                # Check package, device ID, dtype, and index type.
+                if lhs_package != self.lhs_package:
+                    raise TypeError(f"The package for 'a' ({lhs_package}) doesn't match the original one ({self.lhs_package}).")
+
+                if memory_space != self.memory_space:
+                    raise TypeError(
+                        f"The memory space for 'a' ({memory_space}) doesn't match the original one ({self.memory_space})."
+                    )
+
+                if device_id != "cpu" and device_id != self.device_id:
+                    raise TypeError(f"The device id for 'a' ({device_id}) doesn't match the original one ({self.device_id}).")
+
+                if value_type != self.value_type:
+                    raise TypeError(f"The dtype for 'a' ({value_type}) doesn't match the original one ({self.value_type}).")
+
+                if index_type != self.index_type:
+                    raise TypeError(
+                        f"The index type for 'a' ({index_type}) doesn't match the original one ({self.index_type})."
+                    )
+
+                # Checking that the shape is consistent also checks the batch count for both
+                # implicit and explicit batching.
+                if shape != self.lhs_shape:
+                    raise TypeError(f"The shape of 'a' ({shape}) doesn't match the original one ({self.lhs_shape}).")
+
+                if nnz != self.lhs_nnz:
+                    raise TypeError(f"The number of non-zeros of 'a' ({nnz}) doesn't match the original one ({self.lhs_nnz}).")
+
+                # Copy operand if needed, and replace object reference.
+                if self.copy_across_memspace:
+                    # Copy operand into original buffer if it exists or create new ones.
+                    log_warning = False
+                    if explicitly_batched:
+                        if not self._operands_released:
+                            for x, y in zip(self.a, a, strict=True):
+                                x.copy_(y, stream_holder)
+                        else:
+                            self.a = [x.to(self.device_id, stream_holder) for x in a]
+                            log_warning = True
+                    else:
+                        if not self._operands_released:
+                            self.a.copy_(a, stream_holder)
+                        else:
+                            self.a = a.to(self.device_id, stream_holder)
+                            log_warning = True
+                    if log_warning:
+                        self.logger.warning(
+                            "The LHS buffer pointers have changed when copying between CPU-GPU, which requires calling \
+plan() and factorize() again even if the sparsity structure is identical."
+                        )
+                else:
+                    # Invalidate the plan, since the buffer pointers could have changed.
+                    self.solver_planned = self.solver_factorized = False
+                    self.logger.warning(
+                        "The specified LHS may have different buffers for the compressed row or column "
+                        "indices or values, which requires calling plan() and factorize() again even if the "
+                        "sparsity structure is identical. To avoid this, it is recommended to update the "
+                        "values in place and refactorize if needed."
+                    )
+                    self.a = a
+
+                # Update the pointer values in the existing device buffers.
+                cudss_utils.update_cudss_csr_ptr_wrapper(
+                    existing_ptrs=self.resources_a_ptrs,
+                    lhs_ptr=self.a_ptr,
+                    batch_indices=self.batch_indices,
+                    new_lhs=self.a,
+                    stream_holder=stream_holder,
+                )
+
+                self.logger.warning(
+                    "Resetting the LHS 'a' typically requires calling factorize() again. An exception is the use of \
+iterative refinement during solve(), but it's the user's responsibility to check that the solution has converged."
+                )
+
+            # Update RHS.
+            if b is not None:
+                # Wrap b.
+                explicitly_batched = isinstance(b, Sequence)
+                if explicitly_batched:
+                    b = tensor_wrapper.wrap_operands(b)
+                    rhs_package = utils.get_operands_package(b)
+
+                    # The get_() helpers ensure that the attributes are the same for all
+                    # operands.
+                    device_id = utils.get_operands_device_id(b)
+                    memory_space = b[0].device
+                    value_type = utils.get_operands_dtype(b)
+                    shape = tuple(o.shape for o in b)
+                    strides = tuple(o.strides for o in b)
+                else:  # Single or implicitly-batched RHS
+                    b = tensor_wrapper.wrap_operand(b)
+                    rhs_package = utils.infer_object_package(b.tensor)
+
+                    device_id = b.device_id
+                    memory_space = b.device
+                    value_type = b.dtype
+                    shape = b.shape
+                    strides = b.strides
+
+                # Check package, device ID, shape, strides, and dtype.
+                if rhs_package != self.rhs_package:
+                    raise TypeError(f"The package for 'b' ({rhs_package}) doesn't match the original one ({self.rhs_package}).")
+
+                if memory_space != self.memory_space:
+                    raise TypeError(
+                        f"The memory space for 'b' ({memory_space}) doesn't match the original one ({self.memory_space})."
+                    )
+
+                if device_id != "cpu" and device_id != self.device_id:
+                    raise TypeError(f"The device id for 'b' ({device_id}) doesn't match the original one ({self.device_id}).")
+
+                if value_type != self.value_type:
+                    raise TypeError(f"The dtype for 'b' ({value_type}) doesn't match the original one ({self.value_type}).")
+
+                # Checking that the shape is consistent also checks the batch count for both
+                # implicit and explicit batching.
+                if shape != self.rhs_shape:
+                    raise TypeError(f"The shape of 'b' ({shape}) doesn't match the original one ({self.rhs_shape}).")
+
+                if strides != self.rhs_strides:
+                    raise TypeError(f"The strides of 'b' ({strides}) don't match the original one ({self.rhs_strides}).")
+
+                # Copy operand if needed, and replace object reference.
+                if self.copy_across_memspace:
+                    # Copy operand into original buffer if it exists or create new ones.
+                    if explicitly_batched:
+                        if not self._operands_released:
+                            for x, y in zip(self.b, b, strict=True):
+                                x.copy_(y, stream_holder)
+                        else:
+                            self.b = [x.to(self.device_id, stream_holder) for x in b]
+                    else:
+                        if not self._operands_released:
+                            self.b.copy_(b, stream_holder)
+                        else:
+                            self.b = b.to(self.device_id, stream_holder)
+                else:
+                    self.b = b
+
+                # Update the pointer values in the existing device buffers.
+                cudss_utils.update_cudss_dense_ptr_wrapper(
+                    existing_ptrs=self.resources_b_ptrs,
+                    rhs_ptr=self.b_ptr,
+                    batch_indices=self.batch_indices,
+                    new_rhs=self.b,
+                    stream_holder=stream_holder,
+                )
+
+            # Clear the operands released flag
+            self._operands_released = False
 
     def _reset_operands_unchecked_cross_memspace(self, a, b, stream):
         """
@@ -1454,7 +1595,7 @@ iterative refinement during solve(), but it's the user's responsibility to check
         """
         # We need to create a stream holder here because for this
         # cross-memspace scenario, we need to copy the operands across memory spaces.
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.stream_package)
+        stream_holder = self._stream_resolver(stream)
 
         if a is not None:
             a = sp_utils.wrap_sparse_operands(a)
@@ -1511,7 +1652,7 @@ iterative refinement during solve(), but it's the user's responsibility to check
         # do not need one, so avoid it if we can, since it has non-trivial overhead.
         stream_holder = None
         if self.batched:
-            stream_holder = utils.get_or_create_stream(self.device_id, stream, self.stream_package)
+            stream_holder = self._stream_resolver(stream)
 
         if a is not None:
             if self.explicitly_batched_lhs:
@@ -1554,13 +1695,13 @@ iterative refinement during solve(), but it's the user's responsibility to check
         """
         {reset_operands_unchecked}
         """
+        with self._device_scope:
+            if self.copy_across_memspace:
+                self._reset_operands_unchecked_cross_memspace(a, b, stream)
+            else:
+                self._reset_operands_unchecked_same_memspace(a, b, stream)
 
-        if self.copy_across_memspace:
-            self._reset_operands_unchecked_cross_memspace(a, b, stream)
-        else:
-            self._reset_operands_unchecked_same_memspace(a, b, stream)
-
-        self._operands_released = False
+            self._operands_released = False
 
     @utils.precondition(_check_valid_solver)
     def release_operands(self):
@@ -1568,37 +1709,40 @@ iterative refinement during solve(), but it's the user's responsibility to check
         {release_operands}
         """
         if self._operands_released:
-            self.logger.info("Operands have already been released; nothing to do.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("Operands have already been released; nothing to do.")
             return
 
-        # When copy_across_memspace is False
-        # (CUDA execution with GPU operands, or hybrid execution), self.a
-        # and self.b hold direct references to user-provided tensors.
-        # When copy_across_memspace is True (CUDA execution with CPU operands),
-        # self.a and self.b hold internal device mirrors.
-        # In both cases, for both a and b, we release the tensor references
-        # held by the wrapper objects while keeping the wrapper alive.
-        # This achieves the desired effect while preserving any metadata
-        # (shape, device, etc.) so that reset_operands_unchecked can reuse.
+        with self._device_scope:
+            # When copy_across_memspace is False
+            # (CUDA execution with GPU operands, or hybrid execution), self.a
+            # and self.b hold direct references to user-provided tensors.
+            # When copy_across_memspace is True (CUDA execution with CPU operands),
+            # self.a and self.b hold internal device mirrors.
+            # In both cases, for both a and b, we release the tensor references
+            # held by the wrapper objects while keeping the wrapper alive.
+            # This achieves the desired effect while preserving any metadata
+            # (shape, device, etc.) so that reset_operands_unchecked can reuse.
 
-        if self.explicitly_batched_lhs:
-            for ai in self.a:
-                ai.release_keeping_shell()
-        else:
-            self.a.release_keeping_shell()
+            if self.explicitly_batched_lhs:
+                for ai in self.a:
+                    ai.release_keeping_shell()
+            else:
+                self.a.release_keeping_shell()
 
-        if self.explicitly_batched_rhs:
-            for bi in self.b:
-                bi.tensor = None
-        else:
-            self.b.tensor = None
+            if self.explicitly_batched_rhs:
+                for bi in self.b:
+                    bi.tensor = None
+            else:
+                self.b.tensor = None
 
-        self._operands_released = True
-        self.logger.info("User-provided operands have been released.")
+            self._operands_released = True
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("User-provided operands have been released.")
 
     @utils.precondition(_check_valid_solver)
     @utils.precondition(_check_valid_operands, "Planning")
-    def plan(self, *, stream: utils.AnyStream | None = None):
+    def plan(self, *, stream: utils.AnyStream | int | None = None):
         """
         Plan the sparse direct solve (reordering to minimize fill-in, and symbolic
         factorization). The planning phase can be optionally configured through
@@ -1652,14 +1796,15 @@ iterative refinement during solve(), but it's the user's responsibility to check
         <https://github.com/NVIDIA/nvmath-python/tree/main/examples/sparse/advanced/direct_solver>`_
         directory.
         """  # noqa: W505
-        r = self._execute(phase=cudss.Phase.ANALYSIS, stream=stream)
-        self.solver_planned = True
-        return r
+        with self._device_scope:
+            r = self._execute(phase=cudss.Phase.ANALYSIS, stream=stream)
+            self.solver_planned = True
+            return r
 
     @utils.precondition(_check_valid_solver)
     @utils.precondition(_check_planned, "Factorization")
     @utils.precondition(_check_valid_operands, "Factorization")
-    def factorize(self, *, stream: utils.AnyStream | None = None):
+    def factorize(self, *, stream: utils.AnyStream | int | None = None):
         """
         Factorize the system of equations. Numerical factorization is required each time
         the values in the LHS change, unless (for example) iterative refinement is used
@@ -1718,15 +1863,16 @@ iterative refinement during solve(), but it's the user's responsibility to check
         <https://github.com/NVIDIA/nvmath-python/tree/main/examples/sparse/advanced/direct_solver>`_
         directory.
         """
-        r = self._execute(phase=cudss.Phase.FACTORIZATION, stream=stream)
-        self.solver_factorized = True
-        return r
+        with self._device_scope:
+            r = self._execute(phase=cudss.Phase.FACTORIZATION, stream=stream)
+            self.solver_factorized = True
+            return r
 
     @utils.precondition(_check_valid_solver)
     @utils.precondition(_check_planned, "Solver")
     @utils.precondition(_check_factorized, "Solver")
     @utils.precondition(_check_valid_operands, "Solver")
-    def solve(self, *, stream: utils.AnyStream | None = None):
+    def solve(self, *, stream: utils.AnyStream | int | None = None):
         """
         Solve the factorized system of equations.
 
@@ -1777,7 +1923,8 @@ iterative refinement during solve(), but it's the user's responsibility to check
         <https://github.com/NVIDIA/nvmath-python/tree/main/examples/sparse/advanced/direct_solver>`_
         directory.
         """
-        return self._execute(phase=cudss.Phase.SOLVE, stream=stream)
+        with self._device_scope:
+            return self._execute(phase=cudss.Phase.SOLVE, stream=stream)
 
     def _execute(self, *, phase: cudss.Phase, stream=None):
         """
@@ -1797,19 +1944,19 @@ iterative refinement during solve(), but it's the user's responsibility to check
         assert phase in (cudss.Phase.ANALYSIS, cudss.Phase.FACTORIZATION, cudss.Phase.SOLVE), "Internal error."
 
         log_info = self.logger.isEnabledFor(logging.INFO)
-        log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.stream_package)
-
+        scopes = self._cuda_scopes
+        # The public phase method already holds the device scope.
+        stream_holder = self._stream_resolver(stream)
         cudss.set_stream(self.handle, stream_holder.ptr)
 
         # Allocate result for only the solve phase and update the pointer.
         result = None
         if phase == cudss.Phase.SOLVE:
-            # The result can be either a single tensor or a sequence of tensors, depending
-            # on whether the RHS is explicitly batched.
+            # The result can be either a single tensor or a sequence of tensors,
+            # depending on whether the RHS is explicitly batched.
             result_allocator = self._allocate_batched_result if self.explicitly_batched_rhs else self._allocate_single_result
-            result = result_allocator(stream_holder, log_debug)
+            result = result_allocator(stream_holder, self.logger.isEnabledFor(logging.DEBUG))
 
             # Update the pointer values in the existing device buffers.
             cudss_utils.update_cudss_dense_ptr_wrapper(
@@ -1824,7 +1971,7 @@ iterative refinement during solve(), but it's the user's responsibility to check
             self.logger.info(f"Starting solver phase {phase.name}...")
             self.logger.info(f"{self.call_prologue}")
 
-        with utils.cuda_call_ctx(stream_holder, self.blocking, timing=log_info) as (
+        with scopes.launch_scope(stream_holder, timing=log_info) as (
             self.last_compute_event,
             elapsed,
         ):
@@ -1867,53 +2014,54 @@ iterative refinement during solve(), but it's the user's responsibility to check
 
         if not self.valid_state:
             return
+        with self._device_scope:
+            try:
+                # Ensure ordering with respect to the last computation
+                # to avoid race conditions when releasing internal resources.
+                if self.last_compute_event is not None:
+                    if self.resources_ptrs_alloc_stream is not None:
+                        self.resources_ptrs_alloc_stream.wait(self.last_compute_event)
+                    self.last_compute_event = None
 
-        try:
-            # Ensure ordering with respect to the last computation
-            # to avoid race conditions when releasing internal resources.
-            if self.last_compute_event is not None:
-                if self.resources_ptrs_alloc_stream is not None:
-                    self.resources_ptrs_alloc_stream.wait(self.last_compute_event)
-                self.last_compute_event = None
+                # Currently, workspace is allocated internally by the library.
 
-            # Currently, workspace is allocated internally by the library.
+                # Release internal resource references.
+                self.resources_a_dims = self.resources_a_ptrs = None
+                self.resources_b_dims = self.resources_b_ptrs = None
+                self.resources_x_dims = self.resources_x_ptrs = None
+                self.resources_ptrs_alloc_stream = None
+                self.a = self.b = None
 
-            # Release internal resource references.
-            self.resources_a_dims = self.resources_a_ptrs = None
-            self.resources_b_dims = self.resources_b_ptrs = None
-            self.resources_x_dims = self.resources_x_ptrs = None
-            self.resources_ptrs_alloc_stream = None
-            self.a = self.b = None
+                # Free matrix pointers.
+                cudss.matrix_destroy(self.x_ptr)
+                cudss.matrix_destroy(self.b_ptr)
+                cudss.matrix_destroy(self.a_ptr)
+                self.x_ptr = self.b_ptr = self.a_ptr = None
 
-            # Free matrix pointers.
-            cudss.matrix_destroy(self.x_ptr)
-            cudss.matrix_destroy(self.b_ptr)
-            cudss.matrix_destroy(self.a_ptr)
-            self.x_ptr = self.b_ptr = self.a_ptr = None
+                # Free config and data pointers.
+                cudss.data_destroy(self.handle, self.data_ptr)
+                cudss.config_destroy(self.config_ptr)
+                self.data_ptr = self.config_ptr = None
 
-            # Free config and data pointers.
-            cudss.data_destroy(self.handle, self.data_ptr)
-            cudss.config_destroy(self.config_ptr)
-            self.data_ptr = self.config_ptr = None
+                # Free handle if we own it.
+                if self.handle is not None and self.own_handle:
+                    cudss.destroy(self.handle)
+                    self.handle, self.own_handle = None, False
 
-            # Free handle if we own it.
-            if self.handle is not None and self.own_handle:
-                cudss.destroy(self.handle)
-                self.handle, self.own_handle = None, False
+                # Set all attributes to None except for logger and valid_state.
+                for attr in list(vars(self)):
+                    if attr not in {"logger", "valid_state"}:
+                        setattr(self, attr, None)
 
-            # Set all attributes to None except for logger and valid_state.
-            for attr in list(vars(self)):
-                if attr not in {"logger", "valid_state"}:
-                    setattr(self, attr, None)
+            except Exception as e:
+                self.logger.critical("Internal error: only part of the DirectSolver object's resources have been released.")
+                self.logger.critical(str(e))
+                raise e
+            finally:
+                self.valid_state = False
 
-        except Exception as e:
-            self.logger.critical("Internal error: only part of the DirectSolver object's resources have been released.")
-            self.logger.critical(str(e))
-            raise e
-        finally:
-            self.valid_state = False
-
-        self.logger.info("The DirectSolver object's resources have been released.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("The DirectSolver object's resources have been released.")
 
 
 @utils.docstring_decorator(SHARED_DSS_DOCUMENTATION, skip_missing=False)
@@ -2050,20 +2198,13 @@ def direct_solver(
         if solution_preferences is not None:
             update_config_with_preferences(solver.solution_config, solution_preferences)
 
-        # Stateless API calls are all executed on the same stream, so we can reuse the
-        # stream resolved in DirectSolver.__init__ (self._init_stream_holder) for plan,
-        # factorize, and solve. Otherwise, in the most common use case when stream = None
-        # is passed, package.cuda.get_current_stream() is repeatedly called inside each
-        # method with non-negligible overhead.
-        resolved_stream = solver._init_stream_holder.external if solver._init_stream_holder is not None else None
-
         # Planning and factorization information cannot be returned without making copies
         # because of scope (the interfaces need the solver object, which is released when
         # the function returns).
-        solver.plan(stream=resolved_stream)
+        solver.plan(stream=stream)
 
-        solver.factorize(stream=resolved_stream)
+        solver.factorize(stream=stream)
 
-        r = solver.solve(stream=resolved_stream)
+        r = solver.solve(stream=stream)
 
     return r

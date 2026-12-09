@@ -1,0 +1,22 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes
+ - Added the optional ``release_workspace`` argument to the generic dense
+   :meth:`~nvmath.linalg.DirectSolver.factorize` and
+   :meth:`~nvmath.linalg.DirectSolver.solve` methods.

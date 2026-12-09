@@ -1,0 +1,20 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+#features:
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations
+fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes
+ - Fixed usage of some distributed APIs with Box distribution being incorrectly reported as error when using torch.distributed as bootstrapping mechanism.

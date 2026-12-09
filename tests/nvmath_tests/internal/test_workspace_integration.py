@@ -23,11 +23,18 @@ Tests skip cleanly when CUDA or cupy is unavailable.
 import ctypes
 import logging
 
+import numpy as np
 import pytest
 from cuda.core import Device
 
 import nvmath.memory as nvmem
-from nvmath._internal.workspace import NumpyMemoryResource, Workspace, get_pinned_memory_resource
+from nvmath._internal.workspace import (
+    HostMemoryManager,
+    MirroredWorkspace,
+    Workspace,
+    get_pinned_memory_resource,
+    numpy_from_pointer,
+)
 from nvmath.internal import utils
 from nvmath.internal.memory import get_device_memory_resource
 from nvmath.memory import MemoryPointer
@@ -261,20 +268,95 @@ def test_pinned_h2d_d2h_roundtrip(stream_holder, cuda_device, logger):
     device_ws.release(None)
 
 
+def test_mirrored_workspace_roundtrip_manual_sync(stream_holder, cuda_device, logger):
+    """Real-CUDA round-trip through MirroredWorkspace with consumer-managed sync.
+    Fill host, copy_to_device, then manually drain last_copy_event before overwriting
+    the host (so the memset can't race the DMA still reading the pinned buffer),
+    copy_to_host, drain last_copy_event again, then read back. Restoring the original
+    pattern proves both manual syncs actually blocked against real events."""
+    mw = MirroredWorkspace(
+        get_pinned_memory_resource(0),
+        get_device_memory_resource(0),
+        logger,
+        device_id=0,
+        label="mirror-rt",
+    )
+    size = 256
+    mw.set_size(size)
+
+    with mw.allocate_perhaps(stream_holder, get_last_event=None):
+        host_buf = (ctypes.c_ubyte * size).from_address(mw.raw_ptr_host)
+        for i in range(size):
+            host_buf[i] = (i * 11 + 5) & 0xFF
+        expected = list(host_buf)
+
+        mw.copy_to_device(stream_holder)
+        # Drain last_copy_event before overwriting the host buffer so the memset
+        # can't race the DMA still reading the pinned buffer.
+        mw.last_copy_event.sync()
+        mw.last_copy_event = None
+        ctypes.memset(mw.raw_ptr_host, 0, size)
+
+        mw.copy_to_host(stream_holder)
+        # Drain last_copy_event before reading the host buffer.
+        mw.last_copy_event.sync()
+        mw.last_copy_event = None
+        readback = (ctypes.c_ubyte * size).from_address(mw.raw_ptr_host)
+        assert list(readback) == expected
+
+    mw.release(None)
+
+
+def test_mirrored_workspace_roundtrip_via_ndarray_view(stream_holder, cuda_device, logger):
+    """Same manual-sync round-trip as above, but fill and read back through
+    numpy_from_pointer(mw.raw_ptr_host, ...) — proving the numpy view composes with
+    consumer-managed last_copy_event syncing. The consumer drains last_copy_event
+    before each host access so neither the fill nor the readback races a copy."""
+    mw = MirroredWorkspace(
+        get_pinned_memory_resource(0),
+        get_device_memory_resource(0),
+        logger,
+        device_id=0,
+        label="mirror-rt-view",
+    )
+    count = 64
+    dtype = np.int32
+    mw.set_size(count * np.dtype(dtype).itemsize)
+
+    with mw.allocate_perhaps(stream_holder, get_last_event=None):
+        # Fill through a numpy view over the pinned host buffer.
+        fill = numpy_from_pointer(mw.raw_ptr_host, count, dtype)
+        expected = np.arange(count, dtype=dtype) * 7 - 3
+        fill[:] = expected
+
+        mw.copy_to_device(stream_holder)
+        # Drain before overwriting the host buffer.
+        mw.last_copy_event.sync()
+        mw.last_copy_event = None
+        fill[:] = 0
+
+        mw.copy_to_host(stream_holder)
+        # Drain before reading the result.
+        mw.last_copy_event.sync()
+        mw.last_copy_event = None
+        assert np.array_equal(fill, expected)
+
+    mw.release(None)
+
+
 # ---------------------------------------------------------------------------
-# NumpyMemoryResource — host-only path against the real cuda.core API
-# (no CUDA device required; runs whenever cuda.core is importable)
+# HostMemoryManager — host-only path against the real cuda.core-free API
+# (no CUDA device required; runs whenever numpy is importable)
 # ---------------------------------------------------------------------------
 
 
-def test_numpy_alloc_release_roundtrip(logger):
-    """End-to-end smoke for the host-only path against the real cuda.core
-    types: NumpyMemoryResource produces a real cuda.core.Buffer (via
-    Buffer.from_handle), Workspace state machine transitions Empty →
-    JustAllocated → ReuseHeld → Empty, and release() routes Buffer.close(None)
-    back to NumpyMemoryResource.deallocate without touching the CUDA driver."""
-    mr = NumpyMemoryResource()
-    ws = Workspace(mr, logger=logger, label="numpy-roundtrip")
+def test_host_memory_manager_alloc_release_roundtrip(logger):
+    """End-to-end smoke for the host-only path: HostMemoryManager produces a real
+    MemoryPointer (no cuda.core.Buffer involved), Workspace state machine transitions
+    Empty → JustAllocated → ReuseHeld → Empty, and release() frees it without
+    touching the CUDA driver."""
+    hm = HostMemoryManager()
+    ws = Workspace(hm, logger=logger, label="host-roundtrip")
     ws.set_size(4096)
 
     with ws.allocate_perhaps(None, get_last_event=None) as w:
@@ -291,11 +373,11 @@ def test_numpy_alloc_release_roundtrip(logger):
     assert ws.allocated_size == 0
 
 
-def test_numpy_reuse_short_circuits_second_alloc(logger):
+def test_host_memory_manager_reuse_short_circuits_second_alloc(logger):
     """Second `with` block at the same size reuses the buffer — same Python
-    object across both entries proves no fresh Buffer.from_handle call."""
-    mr = NumpyMemoryResource()
-    ws = Workspace(mr, logger=logger, label="numpy-reuse")
+    object across both entries proves no fresh memalloc_unordered call."""
+    hm = HostMemoryManager()
+    ws = Workspace(hm, logger=logger, label="host-reuse")
     ws.set_size(2048)
 
     with ws.allocate_perhaps(None, get_last_event=None):
@@ -307,17 +389,17 @@ def test_numpy_reuse_short_circuits_second_alloc(logger):
     ws.release(None)
 
 
-def test_numpy_grow_releases_old_and_allocates_new(logger):
+def test_host_memory_manager_grow_releases_old_and_allocates_new(logger, np_empty_spy):
     """Grow path: second `with` at a larger size releases the held buffer and
-    allocates a fresh one. Whitebox: verify against NumpyMemoryResource._held
-    that the old ptr is dropped and the new one held."""
-    mr = NumpyMemoryResource()
-    ws = Workspace(mr, logger=logger, label="numpy-grow")
+    allocates a fresh one. The old buffer's backing array must actually become
+    collectable; the new one must still be reachable through Workspace."""
+    hm = HostMemoryManager()
+    ws = Workspace(hm, logger=logger, label="host-grow")
 
     ws.set_size(1024)
     with ws.allocate_perhaps(None, get_last_event=None):
         small_ptr = ws.raw_ptr
-    assert small_ptr in mr._held
+    (small_ref,) = np_empty_spy
 
     ws.set_size(8192)
     with ws.allocate_perhaps(None, get_last_event=None):
@@ -325,20 +407,18 @@ def test_numpy_grow_releases_old_and_allocates_new(logger):
         assert big_ptr != small_ptr
         assert ws.allocated_size >= 8192
 
-    # Old buffer was released through Buffer.close(None) → MR.deallocate.
-    assert small_ptr not in mr._held
-    assert big_ptr in mr._held
+    # Old buffer was released on the grow path.
+    assert small_ref() is None
 
     ws.release(None)
-    assert big_ptr not in mr._held
 
 
-def test_numpy_host_writable_via_ctypes(logger):
+def test_host_memory_manager_writable_via_ctypes(logger):
     """raw_ptr is a real host-dereferenceable address: write a byte pattern
     via ctypes, read it back via a fresh ctypes view. Catches any regression
-    where NumpyMemoryResource handed Workspace a non-host pointer."""
-    mr = NumpyMemoryResource()
-    ws = Workspace(mr, logger=logger, label="numpy-host")
+    where HostMemoryManager handed Workspace a non-host pointer."""
+    hm = HostMemoryManager()
+    ws = Workspace(hm, logger=logger, label="host-writable")
     ws.set_size(64)
 
     with ws.allocate_perhaps(None, get_last_event=None) as w:
@@ -351,22 +431,21 @@ def test_numpy_host_writable_via_ctypes(logger):
     ws.release(None)
 
 
-def test_numpy_release_inside_block_with_none_event(logger):
+def test_host_memory_manager_release_inside_block_with_none_event(logger, np_empty_spy):
     """Mid-block release(None) on the host-only path: state transitions to
-    Empty, the `with` block exits cleanly, and there's no double-free
-    (Buffer.close(stream=None) routes through NumpyMemoryResource.deallocate
-    once)."""
-    mr = NumpyMemoryResource()
-    ws = Workspace(mr, logger=logger, label="numpy-release-mid")
+    Empty, the `with` block exits cleanly, and there's no double-free (the
+    backing array is released exactly once)."""
+    hm = HostMemoryManager()
+    ws = Workspace(hm, logger=logger, label="host-release-mid")
     ws.set_size(512)
 
     with ws.allocate_perhaps(None, get_last_event=None) as w:
-        ptr = w.raw_ptr
-        assert ptr in mr._held
+        (arr_ref,) = np_empty_spy
+        assert arr_ref() is not None
         w.release(None)
         assert w.ptr is None
         assert w.allocated_here is False
-        assert ptr not in mr._held  # deallocate fired exactly once
+        assert arr_ref() is None  # freed exactly once
 
     assert ws.ptr is None  # __exit__ on Empty is a no-op
 

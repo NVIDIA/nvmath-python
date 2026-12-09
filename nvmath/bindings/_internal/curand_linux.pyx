@@ -2,47 +2,65 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
-
-from libc.stdint cimport intptr_t, uintptr_t
-
-import threading
-
-from .utils import FunctionNotFoundError, NotSupportedError
-
-from cuda.pathfinder import load_nvidia_dynamic_lib
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
 
-###############################################################################
-# Extern
-###############################################################################
+# <<<< PREAMBLE CONTENT >>>>
 
-# You must 'from .utils import NotSupportedError' before using this template
+from libc.stdint cimport intptr_t
 
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlopen "dlopen"(const char*, int) nogil
+    const char* _cyb_dlerror "dlerror"() nogil
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    enum: _cyb_RTLD_NOW "RTLD_NOW"
+    enum: _cyb_RTLD_GLOBAL "RTLD_GLOBAL"
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
 
-cdef int get_cuda_version():
+import threading as _cyb_threading
+
+cdef int _cyb_get_cuda_version():
     cdef void* handle = NULL
     cdef int err, driver_ver = 0
 
     # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
+    handle = _cyb_dlopen('libcuda.so.1', _cyb_RTLD_NOW | _cyb_RTLD_GLOBAL)
     if handle == NULL:
-        err_msg = dlerror()
+        err_msg = _cyb_dlerror()
         raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
+    cuDriverGetVersion = _cyb_dlsym(handle, "cuDriverGetVersion")
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -51,14 +69,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_curand_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_curand_init = False
 
 cdef void* __curandCreateGenerator = NULL
 cdef void* __curandCreateGeneratorHost = NULL
@@ -90,245 +116,234 @@ cdef void* __curandGetScrambleConstants32 = NULL
 cdef void* __curandGetDirectionVectors64 = NULL
 cdef void* __curandGetScrambleConstants64 = NULL
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("curand")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_curand() except -1 nogil:
-    global __py_curand_init
-    if __py_curand_init:
-        return 0
-
+cdef int _init_curand() except -1 nogil:
+    global _cyb___py_curand_init
     cdef void* handle = NULL
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_curand_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_curand_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load function
+        driver_ver = _cyb_get_cuda_version()
         global __curandCreateGenerator
-        __curandCreateGenerator = dlsym(RTLD_DEFAULT, 'curandCreateGenerator')
+        __curandCreateGenerator = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandCreateGenerator')
         if __curandCreateGenerator == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandCreateGenerator = dlsym(handle, 'curandCreateGenerator')
+            __curandCreateGenerator = _cyb_dlsym(handle, 'curandCreateGenerator')
 
         global __curandCreateGeneratorHost
-        __curandCreateGeneratorHost = dlsym(RTLD_DEFAULT, 'curandCreateGeneratorHost')
+        __curandCreateGeneratorHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandCreateGeneratorHost')
         if __curandCreateGeneratorHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandCreateGeneratorHost = dlsym(handle, 'curandCreateGeneratorHost')
+            __curandCreateGeneratorHost = _cyb_dlsym(handle, 'curandCreateGeneratorHost')
 
         global __curandDestroyGenerator
-        __curandDestroyGenerator = dlsym(RTLD_DEFAULT, 'curandDestroyGenerator')
+        __curandDestroyGenerator = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandDestroyGenerator')
         if __curandDestroyGenerator == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandDestroyGenerator = dlsym(handle, 'curandDestroyGenerator')
+            __curandDestroyGenerator = _cyb_dlsym(handle, 'curandDestroyGenerator')
 
         global __curandGetVersion
-        __curandGetVersion = dlsym(RTLD_DEFAULT, 'curandGetVersion')
+        __curandGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGetVersion')
         if __curandGetVersion == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGetVersion = dlsym(handle, 'curandGetVersion')
+            __curandGetVersion = _cyb_dlsym(handle, 'curandGetVersion')
 
         global __curandGetProperty
-        __curandGetProperty = dlsym(RTLD_DEFAULT, 'curandGetProperty')
+        __curandGetProperty = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGetProperty')
         if __curandGetProperty == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGetProperty = dlsym(handle, 'curandGetProperty')
+            __curandGetProperty = _cyb_dlsym(handle, 'curandGetProperty')
 
         global __curandSetStream
-        __curandSetStream = dlsym(RTLD_DEFAULT, 'curandSetStream')
+        __curandSetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandSetStream')
         if __curandSetStream == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandSetStream = dlsym(handle, 'curandSetStream')
+            __curandSetStream = _cyb_dlsym(handle, 'curandSetStream')
 
         global __curandSetPseudoRandomGeneratorSeed
-        __curandSetPseudoRandomGeneratorSeed = dlsym(RTLD_DEFAULT, 'curandSetPseudoRandomGeneratorSeed')
+        __curandSetPseudoRandomGeneratorSeed = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandSetPseudoRandomGeneratorSeed')
         if __curandSetPseudoRandomGeneratorSeed == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandSetPseudoRandomGeneratorSeed = dlsym(handle, 'curandSetPseudoRandomGeneratorSeed')
+            __curandSetPseudoRandomGeneratorSeed = _cyb_dlsym(handle, 'curandSetPseudoRandomGeneratorSeed')
 
         global __curandSetGeneratorOffset
-        __curandSetGeneratorOffset = dlsym(RTLD_DEFAULT, 'curandSetGeneratorOffset')
+        __curandSetGeneratorOffset = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandSetGeneratorOffset')
         if __curandSetGeneratorOffset == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandSetGeneratorOffset = dlsym(handle, 'curandSetGeneratorOffset')
+            __curandSetGeneratorOffset = _cyb_dlsym(handle, 'curandSetGeneratorOffset')
 
         global __curandSetGeneratorOrdering
-        __curandSetGeneratorOrdering = dlsym(RTLD_DEFAULT, 'curandSetGeneratorOrdering')
+        __curandSetGeneratorOrdering = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandSetGeneratorOrdering')
         if __curandSetGeneratorOrdering == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandSetGeneratorOrdering = dlsym(handle, 'curandSetGeneratorOrdering')
+            __curandSetGeneratorOrdering = _cyb_dlsym(handle, 'curandSetGeneratorOrdering')
 
         global __curandSetQuasiRandomGeneratorDimensions
-        __curandSetQuasiRandomGeneratorDimensions = dlsym(RTLD_DEFAULT, 'curandSetQuasiRandomGeneratorDimensions')
+        __curandSetQuasiRandomGeneratorDimensions = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandSetQuasiRandomGeneratorDimensions')
         if __curandSetQuasiRandomGeneratorDimensions == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandSetQuasiRandomGeneratorDimensions = dlsym(handle, 'curandSetQuasiRandomGeneratorDimensions')
+            __curandSetQuasiRandomGeneratorDimensions = _cyb_dlsym(handle, 'curandSetQuasiRandomGeneratorDimensions')
 
         global __curandGenerate
-        __curandGenerate = dlsym(RTLD_DEFAULT, 'curandGenerate')
+        __curandGenerate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerate')
         if __curandGenerate == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerate = dlsym(handle, 'curandGenerate')
+            __curandGenerate = _cyb_dlsym(handle, 'curandGenerate')
 
         global __curandGenerateLongLong
-        __curandGenerateLongLong = dlsym(RTLD_DEFAULT, 'curandGenerateLongLong')
+        __curandGenerateLongLong = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateLongLong')
         if __curandGenerateLongLong == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateLongLong = dlsym(handle, 'curandGenerateLongLong')
+            __curandGenerateLongLong = _cyb_dlsym(handle, 'curandGenerateLongLong')
 
         global __curandGenerateUniform
-        __curandGenerateUniform = dlsym(RTLD_DEFAULT, 'curandGenerateUniform')
+        __curandGenerateUniform = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateUniform')
         if __curandGenerateUniform == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateUniform = dlsym(handle, 'curandGenerateUniform')
+            __curandGenerateUniform = _cyb_dlsym(handle, 'curandGenerateUniform')
 
         global __curandGenerateUniformDouble
-        __curandGenerateUniformDouble = dlsym(RTLD_DEFAULT, 'curandGenerateUniformDouble')
+        __curandGenerateUniformDouble = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateUniformDouble')
         if __curandGenerateUniformDouble == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateUniformDouble = dlsym(handle, 'curandGenerateUniformDouble')
+            __curandGenerateUniformDouble = _cyb_dlsym(handle, 'curandGenerateUniformDouble')
 
         global __curandGenerateNormal
-        __curandGenerateNormal = dlsym(RTLD_DEFAULT, 'curandGenerateNormal')
+        __curandGenerateNormal = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateNormal')
         if __curandGenerateNormal == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateNormal = dlsym(handle, 'curandGenerateNormal')
+            __curandGenerateNormal = _cyb_dlsym(handle, 'curandGenerateNormal')
 
         global __curandGenerateNormalDouble
-        __curandGenerateNormalDouble = dlsym(RTLD_DEFAULT, 'curandGenerateNormalDouble')
+        __curandGenerateNormalDouble = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateNormalDouble')
         if __curandGenerateNormalDouble == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateNormalDouble = dlsym(handle, 'curandGenerateNormalDouble')
+            __curandGenerateNormalDouble = _cyb_dlsym(handle, 'curandGenerateNormalDouble')
 
         global __curandGenerateLogNormal
-        __curandGenerateLogNormal = dlsym(RTLD_DEFAULT, 'curandGenerateLogNormal')
+        __curandGenerateLogNormal = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateLogNormal')
         if __curandGenerateLogNormal == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateLogNormal = dlsym(handle, 'curandGenerateLogNormal')
+            __curandGenerateLogNormal = _cyb_dlsym(handle, 'curandGenerateLogNormal')
 
         global __curandGenerateLogNormalDouble
-        __curandGenerateLogNormalDouble = dlsym(RTLD_DEFAULT, 'curandGenerateLogNormalDouble')
+        __curandGenerateLogNormalDouble = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateLogNormalDouble')
         if __curandGenerateLogNormalDouble == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateLogNormalDouble = dlsym(handle, 'curandGenerateLogNormalDouble')
+            __curandGenerateLogNormalDouble = _cyb_dlsym(handle, 'curandGenerateLogNormalDouble')
 
         global __curandCreatePoissonDistribution
-        __curandCreatePoissonDistribution = dlsym(RTLD_DEFAULT, 'curandCreatePoissonDistribution')
+        __curandCreatePoissonDistribution = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandCreatePoissonDistribution')
         if __curandCreatePoissonDistribution == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandCreatePoissonDistribution = dlsym(handle, 'curandCreatePoissonDistribution')
+            __curandCreatePoissonDistribution = _cyb_dlsym(handle, 'curandCreatePoissonDistribution')
 
         global __curandDestroyDistribution
-        __curandDestroyDistribution = dlsym(RTLD_DEFAULT, 'curandDestroyDistribution')
+        __curandDestroyDistribution = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandDestroyDistribution')
         if __curandDestroyDistribution == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandDestroyDistribution = dlsym(handle, 'curandDestroyDistribution')
+            __curandDestroyDistribution = _cyb_dlsym(handle, 'curandDestroyDistribution')
 
         global __curandGeneratePoisson
-        __curandGeneratePoisson = dlsym(RTLD_DEFAULT, 'curandGeneratePoisson')
+        __curandGeneratePoisson = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGeneratePoisson')
         if __curandGeneratePoisson == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGeneratePoisson = dlsym(handle, 'curandGeneratePoisson')
+            __curandGeneratePoisson = _cyb_dlsym(handle, 'curandGeneratePoisson')
 
         global __curandGeneratePoissonMethod
-        __curandGeneratePoissonMethod = dlsym(RTLD_DEFAULT, 'curandGeneratePoissonMethod')
+        __curandGeneratePoissonMethod = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGeneratePoissonMethod')
         if __curandGeneratePoissonMethod == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGeneratePoissonMethod = dlsym(handle, 'curandGeneratePoissonMethod')
+            __curandGeneratePoissonMethod = _cyb_dlsym(handle, 'curandGeneratePoissonMethod')
 
         global __curandGenerateBinomial
-        __curandGenerateBinomial = dlsym(RTLD_DEFAULT, 'curandGenerateBinomial')
+        __curandGenerateBinomial = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateBinomial')
         if __curandGenerateBinomial == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateBinomial = dlsym(handle, 'curandGenerateBinomial')
+            __curandGenerateBinomial = _cyb_dlsym(handle, 'curandGenerateBinomial')
 
         global __curandGenerateBinomialMethod
-        __curandGenerateBinomialMethod = dlsym(RTLD_DEFAULT, 'curandGenerateBinomialMethod')
+        __curandGenerateBinomialMethod = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateBinomialMethod')
         if __curandGenerateBinomialMethod == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateBinomialMethod = dlsym(handle, 'curandGenerateBinomialMethod')
+            __curandGenerateBinomialMethod = _cyb_dlsym(handle, 'curandGenerateBinomialMethod')
 
         global __curandGenerateSeeds
-        __curandGenerateSeeds = dlsym(RTLD_DEFAULT, 'curandGenerateSeeds')
+        __curandGenerateSeeds = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGenerateSeeds')
         if __curandGenerateSeeds == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGenerateSeeds = dlsym(handle, 'curandGenerateSeeds')
+            __curandGenerateSeeds = _cyb_dlsym(handle, 'curandGenerateSeeds')
 
         global __curandGetDirectionVectors32
-        __curandGetDirectionVectors32 = dlsym(RTLD_DEFAULT, 'curandGetDirectionVectors32')
+        __curandGetDirectionVectors32 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGetDirectionVectors32')
         if __curandGetDirectionVectors32 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGetDirectionVectors32 = dlsym(handle, 'curandGetDirectionVectors32')
+            __curandGetDirectionVectors32 = _cyb_dlsym(handle, 'curandGetDirectionVectors32')
 
         global __curandGetScrambleConstants32
-        __curandGetScrambleConstants32 = dlsym(RTLD_DEFAULT, 'curandGetScrambleConstants32')
+        __curandGetScrambleConstants32 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGetScrambleConstants32')
         if __curandGetScrambleConstants32 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGetScrambleConstants32 = dlsym(handle, 'curandGetScrambleConstants32')
+            __curandGetScrambleConstants32 = _cyb_dlsym(handle, 'curandGetScrambleConstants32')
 
         global __curandGetDirectionVectors64
-        __curandGetDirectionVectors64 = dlsym(RTLD_DEFAULT, 'curandGetDirectionVectors64')
+        __curandGetDirectionVectors64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGetDirectionVectors64')
         if __curandGetDirectionVectors64 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGetDirectionVectors64 = dlsym(handle, 'curandGetDirectionVectors64')
+            __curandGetDirectionVectors64 = _cyb_dlsym(handle, 'curandGetDirectionVectors64')
 
         global __curandGetScrambleConstants64
-        __curandGetScrambleConstants64 = dlsym(RTLD_DEFAULT, 'curandGetScrambleConstants64')
+        __curandGetScrambleConstants64 = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'curandGetScrambleConstants64')
         if __curandGetScrambleConstants64 == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __curandGetScrambleConstants64 = dlsym(handle, 'curandGetScrambleConstants64')
+            __curandGetScrambleConstants64 = _cyb_dlsym(handle, 'curandGetScrambleConstants64')
 
-        __py_curand_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_curand_init, 1)
         return 0
 
+cdef inline int _check_or_init_curand() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_curand_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_curand()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_curand()
     cdef dict data = {}
-
     global __curandCreateGenerator
     data["__curandCreateGenerator"] = <intptr_t>__curandCreateGenerator
 
@@ -415,16 +430,22 @@ cpdef dict _inspect_function_pointers():
 
     global __curandGetScrambleConstants64
     data["__curandGetScrambleConstants64"] = <intptr_t>__curandGetScrambleConstants64
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library(const int driver_ver) except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("curand")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

@@ -1,0 +1,6 @@
+---
+features:
+  - >
+    Improved the performance of internal CUDA stream handling, reducing the
+    per-operation overhead that the stateful APIs pay to resolve their stream
+    argument.

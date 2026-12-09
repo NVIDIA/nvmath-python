@@ -1,0 +1,6 @@
+---
+fixes:
+ - Fixed :meth:`nvmath.linalg.advanced.Matmul.reset_operands` accepting GPU operands with
+   lower memory alignment than the original operands, which could cause
+   :meth:`~nvmath.linalg.advanced.Matmul.execute` to fail with ``CUBLAS_STATUS_NOT_SUPPORTED``.
+   A ``ValueError`` is now raised instead.

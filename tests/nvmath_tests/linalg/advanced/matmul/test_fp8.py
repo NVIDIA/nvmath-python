@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import ctypes
+from itertools import combinations
 
 try:
     import torch
@@ -11,7 +13,7 @@ import pytest
 
 from nvmath.bindings import cublasLt as cublaslt
 from nvmath.internal.typemaps import NAME_TO_DATA_TYPE
-from nvmath.linalg.advanced import Matmul, MatmulQuantizationScales, matmul
+from nvmath.linalg.advanced import Algorithm, Matmul, MatmulQuantizationScales, MatmulReductionScheme, matmul
 
 from ...utils import assert_tensors_equal, matmul_with_random_autotune, pad_and_slice, sample_matrix
 from .fp8_utils import assert_fp8_equal, choose_scales, fp8_matmul_reference, generate_inputs
@@ -316,6 +318,27 @@ def test_tensor_scales(m, n, k, atype, btype, ctype, dtype, a_scale_kind, b_scal
         assert_fp8_equal(result, reference)
 
 
+def test_replan_reuses_quantization_scale_buffers():
+    a = torch.ones((16, 16), device="cpu").to(torch.float8_e4m3fn)
+    b_scale = torch.tensor([1.0], dtype=torch.float32, device="cpu")
+    scales = {"a": 2.0, "b": b_scale}
+    options = {"result_type": NAME_TO_DATA_TYPE["float16"]}
+
+    with Matmul(a, a.T, quantization_scales=scales, options=options) as mm:
+        mm.plan()
+        a_buffer = mm.quantization_scales_device["a"].tensor
+        b_buffer = mm.quantization_scales_device["b"].tensor
+
+        b_scale.fill_(3.0)
+        mm.plan()
+
+        assert mm.quantization_scales_device["a"].tensor is a_buffer
+        assert mm.quantization_scales_device["b"].tensor is b_buffer
+        result = mm.execute()
+
+    torch.testing.assert_close(result, torch.full_like(result, 16 * 2.0 * 3.0), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("atype,btype,ctype,dtype", SUPPORTED_TYPE_COMBINATIONS_WITH_FP8_D)
 @pytest.mark.parametrize(
     "m,n,k",
@@ -326,6 +349,7 @@ def test_tensor_scales(m, n, k, atype, btype, ctype, dtype, a_scale_kind, b_scal
 )
 @pytest.mark.parametrize(("stateless"), (True, False))
 @pytest.mark.parametrize(("use_cuda"), (True, False))
+@pytest.mark.filterwarnings("error:Some cuBLASLt versions may return an incorrect amax of zero:RuntimeWarning")
 def test_amax(m, n, k, atype, btype, ctype, dtype, stateless, use_cuda):
     """
     Test if amax is computed properly.
@@ -333,12 +357,15 @@ def test_amax(m, n, k, atype, btype, ctype, dtype, stateless, use_cuda):
     a, b, c, alpha, beta = generate_inputs(m, n, k, atype, btype, ctype, use_cuda=use_cuda)
     scales = choose_scales(a, b, c, atype, btype, ctype, dtype, alpha=alpha, beta=beta)
     options = {"result_type": NAME_TO_DATA_TYPE[dtype] if dtype else None, "result_amax": True}
+    preferences = {"reduction_scheme_mask": MatmulReductionScheme.NONE}
     if not stateless:
         with Matmul(a, b, c, alpha=alpha, beta=beta, quantization_scales=scales, options=options) as mm:
-            mm.plan()
+            mm.plan(preferences=preferences)
             result, aux = mm.execute()
     else:
-        result, aux = matmul_with_random_autotune(a, b, c, alpha=alpha, beta=beta, quantization_scales=scales, options=options)
+        result, aux = matmul_with_random_autotune(
+            a, b, c, alpha=alpha, beta=beta, quantization_scales=scales, options=options, preferences=preferences
+        )
     assert len(aux) == 1
     amax = aux["result_amax"]
     reference = fp8_matmul_reference(a, b, c, alpha=alpha, beta=beta, options=options, quantization_scales=scales)
@@ -353,6 +380,36 @@ def test_amax(m, n, k, atype, btype, ctype, dtype, stateless, use_cuda):
         quantization_scales={k: v if k != "d" else 1.0 for k, v in scales.items()},
     )
     assert_tensors_equal(amax, (not_scaled_reference.abs().max()), atol=0.01, rtol=1e-3)
+
+
+def test_amax_split_k_warning(monkeypatch, recwarn):
+    get_heuristic = cublaslt.matmul_algo_get_heuristic
+
+    def query(*args):
+        get_heuristic(*args)
+        num_results = ctypes.c_int32.from_address(args[-1]).value
+        # Give plan() split-K candidates regardless of the heuristic's choices.
+        for result in cublaslt.MatmulHeuristicResult.from_ptr(args[-2], num_results):
+            Algorithm(result).split_k = 2
+
+    monkeypatch.setattr(cublaslt, "matmul_algo_get_heuristic", query)
+    m = n = k = 16
+    a = torch.ones((m, k), device="cuda").to(torch.float8_e5m2)
+    b = torch.ones((n, k), device="cuda").to(torch.float8_e4m3fn).T
+    c = torch.ones((m, n), dtype=torch.bfloat16, device="cuda")
+    scales = {"a": 1.0, "b": 1.0, "d": 2.0}
+    options = {"result_type": NAME_TO_DATA_TYPE["float8_e5m2"], "result_amax": True}
+    with Matmul(a, b, c, beta=1.0, quantization_scales=scales, options=options) as mm:
+        algorithms = mm.plan()
+        warning = recwarn.pop(RuntimeWarning)
+        message = str(warning.message)
+        assert "'reduction_scheme_mask': nvmath.linalg.advanced.MatmulReductionScheme.NONE" in message
+        assert "split_k = 1" in message
+        assert "result_amax" in message
+        assert warning.filename == __file__
+
+        with pytest.warns(RuntimeWarning, match="reduction_scheme_mask"):
+            assert mm.plan(algorithms=algorithms) == algorithms
 
 
 @pytest.mark.parametrize("atype,btype,ctype,dtype", SUPPORTED_TYPE_COMBINATIONS)
@@ -721,3 +778,64 @@ def test_release_operands_quantization_scales():
     assert sys.getrefcount(scale_d) == initial_refcounts["scale_d"]
 
     mm.free()
+
+
+def test_release_operands_preserves_scale_container():
+    a = torch.ones((16, 16), device="cuda").to(torch.float8_e4m3fn)
+    scale_a = torch.ones(1, dtype=torch.float32, device="cuda")
+    scales = MatmulQuantizationScales(a=scale_a, b=2.0, d=1.0)
+
+    with Matmul(a, a.T, quantization_scales=scales) as mm:
+        assert mm.quantization_scales is not scales
+        assert mm.quantization_scales.a is scale_a
+        mm.release_operands()
+
+    assert scales.a is scale_a
+    assert (scales.b, scales.d) == (2.0, 1.0)
+
+
+@pytest.mark.parametrize("device", ("cuda", "cpu"))
+@pytest.mark.parametrize("scale_shape", (None, (), (1,)), ids=("scalar", "tensor0d", "tensor1d"))
+@pytest.mark.parametrize("reset_kind", ("checked", "unchecked"))
+def test_reset_after_release_requires_all_quantization_scales(device, scale_shape, reset_kind):
+    a = torch.ones((16, 16), device=device).to(torch.float8_e4m3fn)
+    b = a.T
+    scales = {"a": 1.0, "b": 1.0, "d": 1.0}
+    if scale_shape is not None:
+        scales = {name: torch.full(scale_shape, value, dtype=torch.float32, device=device) for name, value in scales.items()}
+
+    with Matmul(a, b, quantization_scales=scales) as mm:
+        mm.plan()
+        mm.release_operands()
+
+        # Exclude the complete set, which is valid after release.
+        for subset_size in range(len(scales)):
+            for names in combinations(scales, subset_size):
+                partial_scales = {name: scales[name] for name in names}
+                with pytest.raises(ValueError, match="Scale for (A|B|D) is not specified"):
+                    mm.reset_operands(a=a, b=b, quantization_scales=partial_scales)
+
+        with pytest.raises(RuntimeError, match="operands have been released"):
+            mm.execute()
+
+        reset = mm.reset_operands if reset_kind == "checked" else mm.reset_operands_unchecked
+        reset(a=a, b=b, quantization_scales=scales)
+        result = mm.execute().float()
+        torch.testing.assert_close(result, torch.full_like(result, 16), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("reset_kind", ("checked", "unchecked"))
+def test_reset_after_release_reuses_quantization_scales_object(reset_kind):
+    a = torch.ones((16, 16), device="cuda").to(torch.float8_e4m3fn)
+    b = a.T
+    scales = MatmulQuantizationScales(a=1.0, b=2.0, d=1.0)
+
+    with Matmul(a, b, quantization_scales=scales) as mm:
+        mm.plan()
+        mm.release_operands()
+        assert (scales.a, scales.b, scales.d) == (1.0, 2.0, 1.0)
+
+        reset = mm.reset_operands if reset_kind == "checked" else mm.reset_operands_unchecked
+        reset(a=a, b=b, quantization_scales=scales)
+        result = mm.execute().float()
+        torch.testing.assert_close(result, torch.full_like(result, 32), rtol=0, atol=0)

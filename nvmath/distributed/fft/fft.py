@@ -15,8 +15,12 @@ from typing import Any, Literal, cast
 import numpy as np
 
 import nvmath.distributed
-from nvmath import memory
+from nvmath._internal._strides_helpers import compute_strides
+from nvmath._internal.cuda_scopes import ThreadLocalCudaScopes
 from nvmath._internal.layout import is_overlapping_layout
+from nvmath._internal.stream.resolution import StatefulCudaStreamResolver, create_stream_resolver_for_stateful_api
+from nvmath._internal.utils import check_no_lazy_conjugation, lazy_conjugation_error
+from nvmath._internal.workspace import Workspace
 from nvmath.bindings import cufftMp as cufft  # type: ignore
 from nvmath.bindings import nvshmem  # type: ignore
 from nvmath.distributed._internal import tensor_wrapper
@@ -150,7 +154,7 @@ def _calculate_slab_shape_strides(global_extents, partition_dim, rank, nranks, g
     if global_extents_padded is not None:
         _, strides = _calculate_slab_shape_strides(global_extents_padded, partition_dim, rank, nranks)
     else:
-        strides = calculate_strides(slab_shape, reversed(range(len(global_extents))))
+        strides = compute_strides(slab_shape)
     return tuple(slab_shape), strides
 
 
@@ -284,20 +288,6 @@ def check_inplace_overlapping_layout(operand: utils.TensorHolder):
             f"In-place transform is not supported because the tensor with shape "
             f"{operand.shape} and strides {operand.strides} overlaps in memory."
         )
-
-
-def calculate_strides(shape, axis_order):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    strides = [None] * len(shape)
-
-    stride = 1
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return tuple(strides)
 
 
 def _allocate_with_padded_buffer(
@@ -561,11 +551,12 @@ def allocate_operand(
         raise ValueError(f"input dtype {input_dtype_name} is not compatible with FFT type {fft_type}")
 
     logger = logger if logger is not None else logging.getLogger()
-    logger.info(
-        f"Allocating {package.__name__} operand with shape {shape} and dtype "
-        f"{input_dtype_name} for FFT type {fft_type} on {memory_space}, with "
-        f"distribution {distribution}."
-    )
+    if logger.isEnabledFor(logging.INFO):
+        logger.info(
+            f"Allocating {package.__name__} operand with shape {shape} and dtype "
+            f"{input_dtype_name} for FFT type {fft_type} on {memory_space}, with "
+            f"distribution {distribution}."
+        )
 
     # Infer global shape.
     if isinstance(distribution, Slab):
@@ -665,12 +656,14 @@ def _alloc_and_copy_to_exespace_mirror(
     Allocate a CUDA symmetric-memory buffer, copy the CPU operand into it,
     and return a reference to the new device-side :class:`DistributedTensor`.
     """
+    package: ModuleType
     if user_operand.name == "numpy":
-        package: ModuleType = ndbuffer
+        package = ndbuffer
         dtype = user_operand.dtype
     else:
-        import torch as package
+        import torch
 
+        package = torch
         dtype = user_operand.tensor.dtype
 
     exespace_mirror_operand = _allocate_for_fft(
@@ -754,7 +747,13 @@ def _copy_to_exespace_mirror_or_identity(
         return exespace_mirror_operand, new_operand
 
 
-def _problem_spec_reducer(p1: _ProblemSpec, p2: _ProblemSpec):
+def _problem_spec_reducer(p1: _ProblemSpec | Exception, p2: _ProblemSpec | Exception):
+    # NOTE: This is a reduction function used as part of ProcessGroup.allreduce_object()
+    # and *must NOT* raise exceptions. The mpi4py `allreduce` implementation doesn't
+    # propagate exceptions to all processes and can deadlock. Instead, exceptions are
+    # propagated explicitly inside this function by *returning* them, and the
+    # `allreduce_object` caller on each process must check if the result is an
+    # Exception and then raise it.
     try:
         if isinstance(p1, Exception):
             return p1  # propagate exception
@@ -807,6 +806,11 @@ def _problem_spec_reducer(p1: _ProblemSpec, p2: _ProblemSpec):
                 if not is_box_1:
                     # Using cuFFTMp slab distribution.
                     slab = cast(Slab, p_spec.distribution)
+                    if slab.replication_factor > 1:
+                        return ValueError(
+                            f"Operand distribution with replication_factor > 1 is not supported "
+                            f"for distributed FFT. Got {slab}."
+                        )
                     if slab.partition_dim not in (0, 1):
                         return ValueError("The Slab partition dimension must be X or Y")
 
@@ -822,6 +826,14 @@ def _problem_spec_reducer(p1: _ProblemSpec, p2: _ProblemSpec):
                         return ValueError("Must provide a Box pair on every process")
 
                     input_box, output_box = cast(Sequence[Box], p_spec.distribution)
+
+                    for box, name in zip((input_box, output_box), ("input", "output"), strict=True):
+                        if box.replication_factor > 1:
+                            return ValueError(
+                                f"Operand distribution with replication_factor > 1 is not supported "
+                                f"for distributed FFT. Got {name} distribution {box} with "
+                                f"replication_factor > 1."
+                            )
 
                     p_spec.input_max_elements = math.prod(p_spec.shape)
                     input_box._global_shape_reduction_prologue(p_spec.rank, p_spec.shape)
@@ -910,6 +922,14 @@ class FFT:
 
         stream: {stream}
 
+    Thread Safety:
+        An :class:`FFT` instance should only be used by its creating thread; it is not safe
+        to use concurrently from multiple threads.
+
+    .. note::
+        PyTorch lazy flags, including conjugation (e.g., ``x.conj()``), are not supported
+        and must be resolved by the caller (see :ref:`pytorch-lazy-flags`).
+
     .. seealso::
         :meth:`plan`, :meth:`reset_operand`, :meth:`execute`,
         :meth:`release_operand`
@@ -943,7 +963,9 @@ class FFT:
 
         After allocating, we initialize the CuPy ndarray's memory:
 
-        >>> a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
+        >>> device_id = nvmath.distributed.get_context().device_id
+        >>> with cp.cuda.Device(device_id):
+        ...     a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
 
         We will define a 3-D C2C FFT operation, creating an FFT object encapsulating the
         above problem specification. Each process provides their own local operand (which
@@ -976,8 +998,12 @@ class FFT:
 
         Any symmetric memory that is owned by the user must be deleted explicitly (this is
         a collective call and must be called by all processes). Note that because operands
-        a and r1 share the same buffer, only one of them must be freed:
+        a and r1 share the same buffer, only one of them must be freed. Because the
+        execution is non-blocking by default for GPU operands, the stream that ran the
+        FFT must be synchronized before the buffer is freed:
 
+        >>> with cp.cuda.Device(device_id):
+        ...     cp.cuda.get_current_stream().synchronize()
         >>> nvmath.distributed.free_symmetric_memory(a)
 
         Note that all :class:`FFT` methods execute on the current stream by default.
@@ -1022,7 +1048,8 @@ class FFT:
             and self.operand is not None
             and self.operand.device == "cuda"
         ):
-            with utils.device_ctx(self.device_id):
+            # The constructor scope has exited before atomic invokes this rollback.
+            with self._cuda_scopes.device_scope:
                 self.operand.free_symmetric()
         return True
 
@@ -1066,7 +1093,10 @@ class FFT:
         # inconsistencies and to calculate the global shape. Importantly, this also does
         # collective error checking of the FFT input parameters, to ensure that all
         # processes fail on error of any one process, thus preventing deadlock.
-        problem_spec = _ProblemSpec(
+        # cuFFTMp cannot apply PyTorch's lazy conjugation flag, so a lazily conjugated
+        # operand is such an error as well, even when it is copied (consistent behavior
+        # across memory spaces).
+        problem_spec = lazy_conjugation_error(operand, name="an FFT operand") or _ProblemSpec(
             distribution=distribution,
             shape=list(operand.shape),
             is_C=is_C,
@@ -1096,10 +1126,12 @@ class FFT:
         self.result_data_type, self.compute_data_type = _get_fft_result_and_compute_types(operand.dtype, self.fft_abstract_type)
 
         self.logger = options.logger if options.logger is not None else logging.getLogger()
-        self.logger.info(f"The FFT type is {self.fft_abstract_type}.")
-        self.logger.info(
-            f"The input data type is {self.operand_data_type}, and the result data type is {self.result_data_type}."
-        )
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        if log_info:
+            self.logger.info(f"The FFT type is {self.fft_abstract_type}.")
+            self.logger.info(
+                f"The input data type is {self.operand_data_type}, and the result data type is {self.result_data_type}."
+            )
 
         # cuFFTMp doesn't support complex32.
         if self.result_data_type == "complex32":
@@ -1108,93 +1140,15 @@ class FFT:
         # Infer operand package, execution space, and memory space.
         execution_device_id: int = distributed_ctx.device_id
         if operand.device_id != "cpu":  # exec space matches the mem space
-            self.memory_space = "cuda"
+            self.memory_space: Literal["cuda", "cpu"] = "cuda"
             self.device_id = operand.device_id
             assert operand.device_id == execution_device_id
         else:  # we need to move inputs cpu -> gpu and outputs gpu -> cpu
             self.memory_space = "cpu"
             self.device_id = execution_device_id
-        self.execution_space = "cuda"
+        # Distributed FFT always executes on CUDA for now
+        self.execution_space: Literal["cuda"] = "cuda"
         self.operand_device_id = operand.device_id
-        self.internal_op_package = self._internal_operand_package(self.package)
-        stream_holder: StreamHolder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-
-        if self.memory_space == "cuda" and not operand.is_symmetric_memory:
-            raise TypeError("Distributed FFT requires GPU operand to be on symmetric memory")
-
-        self.logger.info(
-            f"The input tensor's memory space is {self.memory_space}, and the execution space "
-            f"is {self.execution_space}, with device {self.device_id}."
-        )
-
-        self.logger.info(f"The specified stream for the FFT ctor is {stream_holder and stream_holder.obj}")
-
-        # Infer the global extents.
-        if isinstance(distribution, Slab):
-            self.global_extents = cast(Slab, problem_spec.distribution)._global_shape_reduction_epilogue()
-            # Check that this process has the correct slab shape.
-            error = None
-            try:
-                distribution._bind(self.global_extents, shape=self.operand.shape)
-            except Exception as e:
-                error = e
-            error = process_group.allreduce_object(error, op=_reduce_exception)
-            if error:
-                raise error
-        else:
-            # Infer the global shape from the global input box.
-            self.global_extents = cast(Sequence[Box], problem_spec.distribution)[0]._global_shape_reduction_epilogue()
-
-            # This can't throw error since the local operand shape was already checked
-            # against the box shape in the ProblemSpec reducer.
-            distribution[0]._bind(self.global_extents, shape=self.operand.shape)
-
-            # The global number of elements must be compatible with the global shape.
-            if problem_spec.global_size != math.prod(self.global_extents):
-                raise ValueError(
-                    f"The global number of elements is incompatible with the inferred global shape {self.global_extents}"
-                )
-
-        for i in (0, 1):
-            if self.global_extents[i] < nranks:
-                raise ValueError(
-                    f"The FFT dimension {i} has global length {self.global_extents[i]} which "
-                    f"is smaller than the number of processes ({nranks})"
-                )
-
-        self.logger.info(f"The global FFT extents are {self.global_extents}.")
-
-        # Calculate the required buffer capacity (in number of elements) for this transform.
-        self.capacity: int = _calculate_capacity(problem_spec, self.global_extents, self.fft_abstract_type, nranks)
-
-        # Copy the operand to execution_space's device if needed.
-        self.operand, self.operand_backup = _alloc_and_copy_to_exespace_mirror_or_identity(
-            operand,
-            stream_holder,
-            self.execution_space,  # type: ignore[arg-type]
-            self.memory_space,  # type: ignore[arg-type]
-            self.device_id,
-            self.fft_abstract_type,
-            self.global_extents,
-            distribution,
-            self.capacity,
-            rank,
-            nranks,
-        )
-
-        # Track whether the user has called release_operand(). This flag is
-        # checked in _check_valid_operand to prevent execution after the user
-        # has released their operand. It is cleared by reset_operand().
-        self._operand_released = False
-
-        operand = self.operand
-        # Capture operand layout for consistency checks when resetting operands.
-        self.operand_layout = TensorLayout(shape=operand.shape, strides=operand.strides)
-
-        self.logger.info("The FFT will be performed in-place, with the result overwriting the input.")
-
-        # The result's package and device.
-        self.result_class: DistributedTensor = operand.__class__
 
         # Set blocking or non-blocking behavior.
         self.blocking = self.options.blocking is True or self.memory_space == "cpu"
@@ -1205,107 +1159,217 @@ class FFT:
                 "This call is non-blocking and will return immediately after the operation is launched on the device."
             )
 
-        if not isinstance(distribution, Slab):
-            # Redistribute only applies to cuFFTMp's default slab distribution.
-            self.options.redistribute = False
-            self.logger.info("Redistribute option is ignored when using box distribution.")
+        # As long as we restrict a stateful FFT object to be used only by its
+        # creating thread (see Thread Safety section in the docstring),
+        # we can cache `ThreadLocalCudaScopes(...).local` here once on the
+        # constructing thread, so that it always resolves to the same
+        # per-thread `_Scopes`.
+        self._cuda_scopes = ThreadLocalCudaScopes(self.device_id, self.blocking).local
 
-        # Set memory allocator.
-        self.allocator = NvshmemMemoryManager(self.device_id, self.logger)
+        with self._cuda_scopes.device_scope:
+            # Distributed FFT only supports CUDA execution for now, so the factory always
+            # returns a StatefulCudaStreamResolver, whose __call__ returns a StreamHolder
+            # rather than the protocol's StreamHolder | None. Casting once here lets mypy
+            # treat every resolver call as non-optional, so we can avoid having to use
+            # `type: ignore` or a None check. Relax if/when CPU execution is added.
+            self._stream_resolver = cast(
+                StatefulCudaStreamResolver,
+                create_stream_resolver_for_stateful_api(
+                    operand_package=self.package,
+                    operand_device_id=self.operand_device_id,
+                    execution_space=self.execution_space,
+                    execution_device_id=execution_device_id,
+                    logger=self.logger,
+                ),
+            )
+            stream_holder = self._stream_resolver(stream)
 
-        self.distribution: Slab | Sequence[Box] = distribution
-        # Map possible distributions to the corresponding operand TensorLayout.
-        self.distribution_layout: dict[Slab | Box, TensorLayout] = {}
-        # The subformat is an identifier that cuFFTMp uses to refer to an operand
-        # distribution. It can be one of:
-        # - cufftMp.XtSubFormat.FORMAT_INPLACE (refers to Slab.X)
-        # - cufftMp.XtSubFormat.FORMAT_INPLACE_SHUFFLED (refers to Slab.Y)
-        # - cufft.XtSubFormat.FORMAT_DISTRIBUTED_INPUT (the input box at FFT plan time)
-        # - cufft.XtSubFormat.FORMAT_DISTRIBUTED_OUTPUT (the output box at FFT plan time)
-        self.subformat: int = -1
-        if isinstance(distribution, Slab):
-            self.distribution_layout[distribution] = self.operand_layout
+            if self.memory_space == "cuda" and not operand.is_symmetric_memory:
+                raise TypeError("Distributed FFT requires GPU operand to be on symmetric memory")
+
+            if log_info:
+                self.logger.info(
+                    f"The input tensor's memory space is {self.memory_space}, and the execution space "
+                    f"is {self.execution_space}, with device {self.device_id}."
+                )
+
+                self.logger.info(f"The specified stream for the FFT ctor is {stream_holder}")
+
+            # Infer the global extents.
+            if isinstance(distribution, Slab):
+                self.global_extents = cast(Slab, problem_spec.distribution)._global_shape_reduction_epilogue()
+                # Check that this process has the correct slab shape.
+                error = None
+                try:
+                    distribution._bind(self.global_extents, shape=self.operand.shape)
+                except Exception as e:
+                    error = e
+                error = process_group.allreduce_object(error, op=_reduce_exception)
+                if error:
+                    raise error
+            else:
+                # Infer the global shape from the global input box.
+                self.global_extents = cast(Sequence[Box], problem_spec.distribution)[0]._global_shape_reduction_epilogue()
+
+                # This can't throw error since the local operand shape was already checked
+                # against the box shape in the ProblemSpec reducer.
+                distribution[0]._bind(self.global_extents, shape=self.operand.shape)
+
+                # The global number of elements must be compatible with the global shape.
+                if problem_spec.global_size != math.prod(self.global_extents):
+                    raise ValueError(
+                        f"The global number of elements is incompatible with the inferred global shape {self.global_extents}"
+                    )
+
+            for i in (0, 1):
+                if self.global_extents[i] < nranks:
+                    raise ValueError(
+                        f"The FFT dimension {i} has global length {self.global_extents[i]} which "
+                        f"is smaller than the number of processes ({nranks})"
+                    )
+
+            if log_info:
+                self.logger.info(f"The global FFT extents are {self.global_extents}.")
+
+            # Calculate the required buffer capacity (in number of elements)
+            # for this transform.
+            self.capacity: int = _calculate_capacity(problem_spec, self.global_extents, self.fft_abstract_type, nranks)
+
+            # Copy the operand to execution_space's device if needed.
+            self.operand, self.operand_backup = _alloc_and_copy_to_exespace_mirror_or_identity(
+                operand,
+                stream_holder,
+                self.execution_space,
+                self.memory_space,
+                self.device_id,
+                self.fft_abstract_type,
+                self.global_extents,
+                distribution,
+                self.capacity,
+                rank,
+                nranks,
+            )
+
+            # Track whether the user has called release_operand(). This flag is
+            # checked in _check_valid_operand to prevent execution after the user
+            # has released their operand. It is cleared by reset_operand().
+            self._operand_released = False
+
+            operand = self.operand
+            # Capture operand layout for consistency checks when resetting operands.
+            self.operand_layout = TensorLayout(shape=operand.shape, strides=operand.strides)
+
+            if log_info:
+                self.logger.info("The FFT will be performed in-place, with the result overwriting the input.")
+
+            # The result's package and device.
+            self.result_class: DistributedTensor = operand.__class__
+
+            if not isinstance(distribution, Slab):
+                # Redistribute only applies to cuFFTMp's default slab distribution.
+                self.options.redistribute = False
+                if log_info:
+                    self.logger.info("Redistribute option is ignored when using box distribution.")
+
+            # Set memory allocator.
+            self.allocator = NvshmemMemoryManager(self.device_id, self.logger)
+
+            self.distribution: Slab | Sequence[Box] = distribution
+            # Map possible distributions to the corresponding operand TensorLayout.
+            self.distribution_layout: dict[Slab | Box, TensorLayout] = {}
+            # The subformat is an identifier that cuFFTMp uses to refer to an operand
+            # distribution. It can be one of:
+            # - cufftMp.XtSubFormat.FORMAT_INPLACE (refers to Slab.X)
+            # - cufftMp.XtSubFormat.FORMAT_INPLACE_SHUFFLED (refers to Slab.Y)
+            # - cufft.XtSubFormat.FORMAT_DISTRIBUTED_INPUT (input box at FFT plan time)
+            # - cufft.XtSubFormat.FORMAT_DISTRIBUTED_OUTPUT (output box at FFT plan time)
+            self.subformat: int = -1
+            if isinstance(distribution, Slab):
+                self.distribution_layout[distribution] = self.operand_layout
+
+                if self.options.redistribute:
+                    from_axis, to_axis = ("X", "X") if distribution == Slab.X else ("Y", "Y")
+                else:
+                    from_axis, to_axis = ("X", "Y") if distribution == Slab.X else ("Y", "X")
+                if log_info:
+                    self.logger.info(
+                        f"The operand distribution is Slab, with input partitioned on {from_axis} axis "
+                        f"and output on {to_axis} (redistribute={self.options.redistribute})."
+                    )
+            else:
+                input_box, output_box = distribution
+                self.distribution_layout[input_box] = self.operand_layout
+
+                if log_info:
+                    self.logger.info(
+                        f"The operand distribution is based on custom input box {input_box} and output box {output_box}."
+                    )
+
+            # Infer result shape and strides.
+
+            self.global_result_extents = list(self.global_extents)
+            global_result_extents_padded = None
+            if self.fft_abstract_type == "R2C":
+                self.global_result_extents[-1] = self.global_result_extents[-1] // 2 + 1
+            elif self.fft_abstract_type == "C2R":
+                self.global_result_extents[-1] = (self.global_result_extents[-1] - 1) * 2
+                if options.last_axis_parity == "odd":
+                    self.global_result_extents[-1] += 1
+                global_result_extents_padded = list(self.global_result_extents)
+                global_result_extents_padded[-1] = self.global_extents[-1] * 2
+
+            if not isinstance(distribution, Slab):
+                global_boxes = cast(Sequence[Box], problem_spec.distribution)
+                lower, upper = global_boxes[1]
+                actual_global_result_extents = tuple(int(upper[i] - lower[i]) for i in range(self.operand_dim))
+                if actual_global_result_extents != tuple(self.global_result_extents):
+                    raise ValueError(
+                        "The global box derived from the output boxes doesn't have the expected shape: "
+                        f"global_input_box={problem_spec.distribution[0]}, global_output_box={problem_spec.distribution[1]}"  # type: ignore
+                    )
 
             if self.options.redistribute:
-                from_axis, to_axis = ("X", "X") if distribution == Slab.X else ("Y", "Y")
+                partition_dim = distribution.partition_dim  # type: ignore
+                if self.fft_abstract_type == "C2R":
+                    self.result_shape_padded, _ = _calculate_slab_shape_strides(
+                        global_result_extents_padded, partition_dim, rank, nranks
+                    )
+                self.result_shape, self.result_strides = _calculate_slab_shape_strides(
+                    self.global_result_extents, partition_dim, rank, nranks, global_result_extents_padded
+                )
+
+                # The input of the redistribute is the output of the FFT and will have these
+                # strides. Note the special strides of the C2R output based on the output's
+                # padded last axis.
+                _, self.intermediate_strides = _calculate_slab_shape_strides(
+                    self.global_result_extents, 1 - partition_dim, rank, nranks, global_result_extents_padded
+                )
+            elif not isinstance(self.distribution, Slab):
+                output_lower, output_upper = output_box
+                self.result_shape = tuple(output_upper[i] - output_lower[i] for i in range(self.operand_dim))
+                self.result_strides = compute_strides(self.result_shape)
+                self.distribution_layout[output_box] = TensorLayout(shape=self.result_shape, strides=self.result_strides)
+                output_box._bind(self.global_result_extents, shape=self.result_shape)
             else:
-                from_axis, to_axis = ("X", "Y") if distribution == Slab.X else ("Y", "X")
-            self.logger.info(
-                f"The operand distribution is Slab, with input partitioned on {from_axis} axis "
-                f"and output on {to_axis} (redistribute={self.options.redistribute})."
-            )
-        else:
-            input_box, output_box = distribution
-            self.distribution_layout[input_box] = self.operand_layout
-
-            self.logger.info(f"The operand distribution is based on custom input box {input_box} and output box {output_box}.")
-
-        # Infer result shape and strides.
-
-        self.global_result_extents = list(self.global_extents)
-        global_result_extents_padded = None
-        if self.fft_abstract_type == "R2C":
-            self.global_result_extents[-1] = self.global_result_extents[-1] // 2 + 1
-        elif self.fft_abstract_type == "C2R":
-            self.global_result_extents[-1] = (self.global_result_extents[-1] - 1) * 2
-            if options.last_axis_parity == "odd":
-                self.global_result_extents[-1] += 1
-            global_result_extents_padded = list(self.global_result_extents)
-            global_result_extents_padded[-1] = self.global_extents[-1] * 2
-
-        if not isinstance(distribution, Slab):
-            global_boxes = cast(Sequence[Box], problem_spec.distribution)
-            lower, upper = global_boxes[1]
-            actual_global_result_extents = tuple(int(upper[i] - lower[i]) for i in range(self.operand_dim))
-            if actual_global_result_extents != tuple(self.global_result_extents):
-                raise ValueError(
-                    "The global box derived from the output boxes doesn't have the expected shape: "
-                    f"global_input_box={problem_spec.distribution[0]}, global_output_box={problem_spec.distribution[1]}"  # type: ignore
+                result_partition_dim = 1 - distribution.partition_dim  # type: ignore
+                if self.fft_abstract_type == "C2R":
+                    self.result_shape_padded, _ = _calculate_slab_shape_strides(
+                        global_result_extents_padded, result_partition_dim, rank, nranks
+                    )
+                self.result_shape, self.result_strides = _calculate_slab_shape_strides(
+                    self.global_result_extents, result_partition_dim, rank, nranks, global_result_extents_padded
+                )
+                self.distribution_layout[Slab.X if distribution == Slab.Y else Slab.Y] = TensorLayout(
+                    shape=self.result_shape, strides=self.result_strides
                 )
 
-        if self.options.redistribute:
-            partition_dim = distribution.partition_dim  # type: ignore
-            if self.fft_abstract_type == "C2R":
-                self.result_shape_padded, _ = _calculate_slab_shape_strides(
-                    global_result_extents_padded, partition_dim, rank, nranks
-                )
-            self.result_shape, self.result_strides = _calculate_slab_shape_strides(
-                self.global_result_extents, partition_dim, rank, nranks, global_result_extents_padded
-            )
+            # Obtain the result operand (the one that will be returned to the user with the
+            # expected shape and dtype on this rank according to the FFT type and operand
+            # distributions). Note that since the FFT is inplace, the result operand shares
+            # the same buffer with the input operand.
+            self._update_result_view_attributes(collective_error_checking=True)
 
-            # The input of the redistribute is the output of the FFT and will have these
-            # strides. Note the special strides of the C2R output based on the output's
-            # padded last axis.
-            _, self.intermediate_strides = _calculate_slab_shape_strides(
-                self.global_result_extents, 1 - partition_dim, rank, nranks, global_result_extents_padded
-            )
-        elif not isinstance(self.distribution, Slab):
-            output_lower, output_upper = output_box
-            self.result_shape = tuple(output_upper[i] - output_lower[i] for i in range(self.operand_dim))
-            self.result_strides = calculate_strides(self.result_shape, reversed(range(self.operand_dim)))
-            self.distribution_layout[output_box] = TensorLayout(shape=self.result_shape, strides=self.result_strides)
-            output_box._bind(self.global_result_extents, shape=self.result_shape)
-        else:
-            result_partition_dim = 1 - distribution.partition_dim  # type: ignore
-            if self.fft_abstract_type == "C2R":
-                self.result_shape_padded, _ = _calculate_slab_shape_strides(
-                    global_result_extents_padded, result_partition_dim, rank, nranks
-                )
-            self.result_shape, self.result_strides = _calculate_slab_shape_strides(
-                self.global_result_extents, result_partition_dim, rank, nranks, global_result_extents_padded
-            )
-            self.distribution_layout[Slab.X if distribution == Slab.Y else Slab.Y] = TensorLayout(
-                shape=self.result_shape, strides=self.result_strides
-            )
-
-        # Obtain the result operand (the one that will be returned to the user with the
-        # expected shape and dtype on this rank according to the FFT type and operand
-        # distributions). Note that since the FFT is inplace, the result operand shares
-        # the same buffer with the input operand.
-        self._update_result_view_attributes(collective_error_checking=True)
-
-        # Create handle.
-        with utils.device_ctx(self.device_id):
+            # Create handle.
             self.handle = cufft.create()
             # Dummy handle to create a cufft descriptor with initial tiny data buffer.
             # We'll reuse this descriptor to call cufft.xt_exec_descriptor, by
@@ -1314,32 +1378,34 @@ class FFT:
             if self.options.redistribute:
                 self.reshape_handle = cufft.create_reshape()
 
-        # Set stream for the FFT.
-        with utils.device_ctx(self.device_id):
-            cufft.set_stream(self.handle, stream_holder.ptr)  # type: ignore[union-attr]
+            # Set stream for the FFT.
+            cufft.set_stream(self.handle, stream_holder.ptr)
 
-        # Plan attributes.
-        cufft.set_auto_allocation(self.handle, 0)
+            # Plan attributes.
+            cufft.set_auto_allocation(self.handle, 0)
 
-        self.fft_planned = False
-        # Descriptor to call cufft.xt_exec_descriptor (by setting the
-        # data pointer and subformat in the descriptor before execute).
-        self.memory_desc = None
-        # Pointer to tiny data buffer of descriptor when first created.
-        self.dummy_desc_data_ptr = None
+            self.fft_planned = False
+            # Descriptor to call cufft.xt_exec_descriptor (by setting the
+            # data pointer and subformat in the descriptor before execute).
+            self.memory_desc = None
+            # Pointer to tiny data buffer of descriptor when first created.
+            self.dummy_desc_data_ptr = None
 
-        # Workspace attributes.
-        self.workspace_ptr: None | memory.MemoryPointer = None
-        self.workspace_size = 0
-        self._workspace_allocated_here = False
-        self.reshaped_operand = None
+            # Workspace.
+            self._workspace = Workspace(
+                self.allocator,
+                self.logger,
+                label="cuFFTMp workspace",
+                on_allocated=lambda ptr: cufft.set_work_area(self.handle, ptr),
+            )
+            self.reshaped_operand = None
 
-        # Attributes to establish stream ordering.
-        self.workspace_stream = None
-        self.last_compute_event = None
+            # Attributes to establish stream ordering.
+            self.last_compute_event = None
 
-        self.valid_state = True
-        self.logger.info("The distributed FFT operation has been created.")
+            self.valid_state = True
+            if log_info:
+                self.logger.info("The distributed FFT operation has been created.")
 
     def __enter__(self):
         return self
@@ -1359,20 +1425,15 @@ class FFT:
         Free resources allocated in planning.
         """
         if self.memory_desc is not None:
-            with utils.device_ctx(self.device_id):
+            # The plan scope has exited before atomic invokes this rollback.
+            with self._cuda_scopes.device_scope:
                 cufft.xt_free(self.memory_desc)
             self.memory_desc = None
 
         self.fft_planned = False
         return True
 
-    def _internal_operand_package(self, package_name):
-        if self.execution_space == "cuda":
-            return package_name if package_name != "numpy" else "cuda"
-        else:
-            return package_name if package_name != "cupy" else "cupy_host"
-
-    def _allocate_reshape_operand(self, exec_stream_holder: StreamHolder | None, log_debug):
+    def _allocate_reshape_operand(self, exec_stream_holder: StreamHolder, log_debug):
         if log_debug:
             self.logger.debug("Beginning empty tensor creation to hold redistribute value...")
             self.logger.debug(
@@ -1463,137 +1524,143 @@ class FFT:
         log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
         if self.fft_planned:
-            self.logger.debug("The FFT has already been planned, and redoing the plan is not supported.")
+            if log_debug:
+                self.logger.debug("The FFT has already been planned, and redoing the plan is not supported.")
             return
 
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-        self.workspace_stream = stream_holder.obj
+        scopes = self._cuda_scopes
+        # Make the execution device current up front so all device work below runs under it.
+        with scopes.device_scope:
+            stream_holder = self._stream_resolver(stream)
 
-        # Set stream for the FFT.
-        with utils.device_ctx(self.device_id):
+            # Set stream for the FFT.
             cufft.set_stream(self.handle, stream_holder.ptr)
 
-        check_inplace_overlapping_layout(self.operand)
-        if self.operand_backup is not None:
-            check_inplace_overlapping_layout(self.operand_backup)
+            check_inplace_overlapping_layout(self.operand)
+            if self.operand_backup is not None:
+                check_inplace_overlapping_layout(self.operand_backup)
 
-        if log_debug:
-            self.logger.debug(
-                f"The operand CUDA type is {NAME_TO_DATA_TYPE[self.operand_data_type].name}, and the result CUDA type is "
-                f"{NAME_TO_DATA_TYPE[self.result_data_type].name}."
-            )
-            self.logger.debug(f"The CUDA type used for compute is {NAME_TO_DATA_TYPE[self.compute_data_type].name}.")
-        if log_info:
-            self.logger.info("Starting distributed FFT planning...")
-
-        planner = None
-        if self.operand_dim == 2:
-            planner = cufft.make_plan2d
-        elif self.operand_dim == 3:
-            planner = cufft.make_plan3d
-        else:
-            raise AssertionError("Internal error: unsupported dimensionality for distributed FFT in plan().")
-
-        if self.options.redistribute:
-            # Plan a reshape of the FFT output back to the original slab distribution of the
-            # FFT input.
-            from_partition_dim, to_partition_dim = (1, 0) if self.distribution == Slab.X else (0, 1)
-            # cuFFTMP reshape API only supports 3D, so we broadcast 2D operands.
-            X, Y = self.global_result_extents[:2]
-            Z = self.global_result_extents[2] if self.operand_dim == 3 else 1
-            global_shape = (X, Y, Z)
-            reshape_input_box = _calculate_local_box(global_shape, from_partition_dim, self.rank, self.nranks)
-            reshape_output_box = _calculate_local_box(global_shape, to_partition_dim, self.rank, self.nranks)
-            lower, upper = reshape_input_box
-            reshape_input_strides = (
-                self.intermediate_strides if self.operand_dim == 3 else tuple(self.intermediate_strides) + (1,)
-            )
-            reshape_output_strides = self.result_strides if self.operand_dim == 3 else tuple(self.result_strides) + (1,)
-
-        with utils.cuda_call_ctx(stream_holder, blocking=True, timing=log_info) as (
-            self.last_compute_event,
-            elapsed,
-        ):
-            if isinstance(self.distribution, Slab):
-                self.subformat = self.distribution._cufftmp_value
-            else:
-                if self.fft_abstract_type == "C2R":
-                    # C2R plans only support CUFFT_XT_FORMAT_DISTRIBUTED_OUTPUT,
-                    # i.e., (lower_input, upper_input) should describe the real data
-                    # distribution and (lower_output, upper_output) the complex data
-                    # distribution.
-                    lower_input, upper_input = self.distribution[1]
-                    lower_output, upper_output = self.distribution[0]
-                    strides_input = self.result_strides
-                    strides_output = self.operand_layout.strides
-                else:
-                    lower_input, upper_input = self.distribution[0]
-                    lower_output, upper_output = self.distribution[1]
-                    strides_input = self.operand_layout.strides
-                    strides_output = self.result_strides
-
-                cufft.xt_set_distribution(
-                    self.handle,
-                    self.operand_dim,
-                    lower_input,
-                    upper_input,
-                    lower_output,
-                    upper_output,
-                    strides_input,
-                    strides_output,
+            if log_debug:
+                self.logger.debug(
+                    f"The operand CUDA type is {NAME_TO_DATA_TYPE[self.operand_data_type].name}, and the result CUDA type is "
+                    f"{NAME_TO_DATA_TYPE[self.result_data_type].name}."
                 )
-                self.box_to_subformat = {}
-                self.box_to_subformat[Box(lower_input, upper_input)] = cufft.XtSubFormat.FORMAT_DISTRIBUTED_INPUT
-                self.box_to_subformat[Box(lower_output, upper_output)] = cufft.XtSubFormat.FORMAT_DISTRIBUTED_OUTPUT
-                self.subformat = (
-                    cufft.XtSubFormat.FORMAT_DISTRIBUTED_INPUT
-                    if self.fft_abstract_type != "C2R"
-                    else cufft.XtSubFormat.FORMAT_DISTRIBUTED_OUTPUT
-                )
+                self.logger.debug(f"The CUDA type used for compute is {NAME_TO_DATA_TYPE[self.compute_data_type].name}.")
+            if log_info:
+                self.logger.info("Starting distributed FFT planning...")
 
-            fft_concrete_type = _get_fft_concrete_type(self.operand_data_type, self.fft_abstract_type)
-            self.logger.debug(f"The FFT concrete type is {fft_concrete_type.name}.")
-            # NVSHMEM is already initialized (no need to pass MPI comm to the library).
-            cufft.attach_comm(self.handle, cufft.MpCommType.COMM_NONE, 0)
-            if self.fft_abstract_type == "C2R":
-                self.workspace_size = planner(self.handle, *self.global_result_extents, fft_concrete_type)
+            planner = None
+            if self.operand_dim == 2:
+                planner = cufft.make_plan2d
+            elif self.operand_dim == 3:
+                planner = cufft.make_plan3d
             else:
-                self.workspace_size = planner(self.handle, *self.global_extents, fft_concrete_type)
-
-            # Create memory descriptor using dummy handle.
-            _ = planner(self.memory_desc_handle, *[1] * self.operand_dim, fft_concrete_type)
-            self.memory_desc = cufft.xt_malloc(self.memory_desc_handle, cufft.XtSubFormat.FORMAT_INPLACE)
+                raise AssertionError("Internal error: unsupported dimensionality for distributed FFT in plan().")
 
             if self.options.redistribute:
-                nullptr = 0
-                cufft.make_reshape(
-                    self.reshape_handle,
-                    self.result_operand.itemsize,
-                    3,
-                    reshape_input_box[0],
-                    reshape_input_box[1],
-                    reshape_input_strides,
-                    reshape_output_box[0],
-                    reshape_output_box[1],
-                    reshape_output_strides,
-                    nullptr,
-                    cufft.MpCommType.COMM_NONE,
+                # Plan a reshape of the FFT output back to the original slab distribution
+                # of the FFT input.
+                from_partition_dim, to_partition_dim = (1, 0) if self.distribution == Slab.X else (0, 1)
+                # cuFFTMP reshape API only supports 3D, so we broadcast 2D operands.
+                X, Y = self.global_result_extents[:2]
+                Z = self.global_result_extents[2] if self.operand_dim == 3 else 1
+                global_shape = (X, Y, Z)
+                reshape_input_box = _calculate_local_box(global_shape, from_partition_dim, self.rank, self.nranks)
+                reshape_output_box = _calculate_local_box(global_shape, to_partition_dim, self.rank, self.nranks)
+                lower, upper = reshape_input_box
+                reshape_input_strides = (
+                    self.intermediate_strides if self.operand_dim == 3 else tuple(self.intermediate_strides) + (1,)
                 )
-                reshape_workspace_size = cufft.get_reshape_size(self.reshape_handle)
-                self.workspace_size = max(self.workspace_size, reshape_workspace_size)
+                reshape_output_strides = self.result_strides if self.operand_dim == 3 else tuple(self.result_strides) + (1,)
 
-        self.logger.debug(
-            f"The workspace required on process {self.rank} for the distributed"
-            f" FFT operation is {formatters.MemoryStr(self.workspace_size)}."
-        )
+            with scopes.launch_scope(stream_holder, timing=log_info, blocking=True) as (
+                self.last_compute_event,
+                elapsed,
+            ):
+                if isinstance(self.distribution, Slab):
+                    self.subformat = self.distribution._cufftmp_value
+                else:
+                    if self.fft_abstract_type == "C2R":
+                        # C2R plans only support CUFFT_XT_FORMAT_DISTRIBUTED_OUTPUT,
+                        # i.e., (lower_input, upper_input) should describe the real data
+                        # distribution and (lower_output, upper_output) the complex data
+                        # distribution.
+                        lower_input, upper_input = self.distribution[1]
+                        lower_output, upper_output = self.distribution[0]
+                        strides_input = self.result_strides
+                        strides_output = self.operand_layout.strides
+                    else:
+                        lower_input, upper_input = self.distribution[0]
+                        lower_output, upper_output = self.distribution[1]
+                        strides_input = self.operand_layout.strides
+                        strides_output = self.result_strides
 
-        # Store memory descriptor's buffer pointer, to be able to free it later.
-        self.dummy_desc_data_ptr = cufft.set_descriptor_data(self.memory_desc, 0, self.subformat)
+                    cufft.xt_set_distribution(
+                        self.handle,
+                        self.operand_dim,
+                        lower_input,
+                        upper_input,
+                        lower_output,
+                        upper_output,
+                        strides_input,
+                        strides_output,
+                    )
+                    self.box_to_subformat = {}
+                    self.box_to_subformat[Box(lower_input, upper_input)] = cufft.XtSubFormat.FORMAT_DISTRIBUTED_INPUT
+                    self.box_to_subformat[Box(lower_output, upper_output)] = cufft.XtSubFormat.FORMAT_DISTRIBUTED_OUTPUT
+                    self.subformat = (
+                        cufft.XtSubFormat.FORMAT_DISTRIBUTED_INPUT
+                        if self.fft_abstract_type != "C2R"
+                        else cufft.XtSubFormat.FORMAT_DISTRIBUTED_OUTPUT
+                    )
 
-        self.fft_planned = True
+                fft_concrete_type = _get_fft_concrete_type(self.operand_data_type, self.fft_abstract_type)
+                if log_debug:
+                    self.logger.debug(f"The FFT concrete type is {fft_concrete_type.name}.")
+                # NVSHMEM is already initialized (no need to pass MPI comm to the library).
+                cufft.attach_comm(self.handle, cufft.MpCommType.COMM_NONE, 0)
+                if self.fft_abstract_type == "C2R":
+                    workspace_size = planner(self.handle, *self.global_result_extents, fft_concrete_type)
+                else:
+                    workspace_size = planner(self.handle, *self.global_extents, fft_concrete_type)
 
-        if log_info and elapsed.data is not None:
-            self.logger.info(f"The FFT planning phase took {elapsed.data:.3f} ms to complete.")
+                # Create memory descriptor using dummy handle.
+                _ = planner(self.memory_desc_handle, *[1] * self.operand_dim, fft_concrete_type)
+                self.memory_desc = cufft.xt_malloc(self.memory_desc_handle, cufft.XtSubFormat.FORMAT_INPLACE)
+
+                if self.options.redistribute:
+                    nullptr = 0
+                    cufft.make_reshape(
+                        self.reshape_handle,
+                        self.result_operand.itemsize,
+                        3,
+                        reshape_input_box[0],
+                        reshape_input_box[1],
+                        reshape_input_strides,
+                        reshape_output_box[0],
+                        reshape_output_box[1],
+                        reshape_output_strides,
+                        nullptr,
+                        cufft.MpCommType.COMM_NONE,
+                    )
+                    reshape_workspace_size = cufft.get_reshape_size(self.reshape_handle)
+                    workspace_size = max(workspace_size, reshape_workspace_size)
+
+                self._workspace.set_size(workspace_size)
+
+            if log_debug:
+                self.logger.debug(
+                    f"The workspace required on process {self.rank} for the distributed"
+                    f" FFT operation is {formatters.MemoryStr(self._workspace.size)}."
+                )
+
+            # Store memory descriptor's buffer pointer, to be able to free it later.
+            self.dummy_desc_data_ptr = cufft.set_descriptor_data(self.memory_desc, 0, self.subformat)
+
+            self.fft_planned = True
+
+            if log_info and elapsed.data is not None:
+                self.logger.info(f"The FFT planning phase took {elapsed.data:.3f} ms to complete.")
 
     def _validate_reset_operand(self, operand, input_distribution, stream):
         """
@@ -1614,6 +1681,8 @@ class FFT:
         if self.package != wrapped.name:
             raise TypeError(f"Library package mismatch: '{self.package}' => '{wrapped.name}'")
 
+        check_no_lazy_conjugation(wrapped, name="an FFT operand")
+
         utils.check_attribute_match(self.operand_data_type, wrapped.dtype, "data type")
 
         if len(wrapped.shape) != self.operand_dim:
@@ -1622,8 +1691,9 @@ class FFT:
                 f"match the FFT number of dimensions ({self.operand_dim})"
             )
 
-        stream_holder: StreamHolder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-        self.logger.info(f"The specified stream for reset_operand() is {stream_holder and stream_holder.obj}.")
+        stream_holder = self._stream_resolver(stream)
+        if self.logger.isEnabledFor(logging.INFO):
+            self.logger.info(f"The specified stream for reset_operand() is {stream_holder}.")
 
         # In principle, we could support memory_space change,
         # but to handle it properly we need to update self.memory_space and
@@ -1689,6 +1759,14 @@ class FFT:
                 f"Expected operand shape {expected_shape} for {distribution} "
                 f"with global shape {self.global_extents}, got {tuple(wrapped.shape)}"
             )
+
+        # GPU replacements must match the strides expected by the cuFFTMp plan.
+        if self.memory_space == "cuda":
+            layout = self.operand_layout if distribution_unchanged else self.distribution_layout[d]
+            expected_strides = tuple(layout.strides)
+            actual_strides = tuple(wrapped.strides)
+            if actual_strides != expected_strides:
+                raise ValueError(f"Expected operand strides {expected_strides} for {distribution}, got {actual_strides}")
 
         return distribution, distribution_unchanged
 
@@ -1780,7 +1858,7 @@ class FFT:
         """
         log_info = enable_logging and self.logger.isEnabledFor(logging.INFO)
 
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
+        stream_holder = self._stream_resolver(stream)
         operand_wrapped = tensor_wrapper.wrap_operand(operand)
         if self._operand_released:
             # release_operand() freed the symmetric memory but kept the
@@ -1855,7 +1933,7 @@ class FFT:
             # Cross-space: two wrappers track the operand:
             # - self.operand: points to the GPU mirror in symmetric memory, used by cufftMp
             # - self.operand_backup: points to the user's CPU tensor, for result copy-back
-            stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
+            stream_holder = self._stream_resolver(stream)
             operand_wrapped = tensor_wrapper.wrap_operand(operand)
             if self._operand_released:
                 # release_operand() freed the symmetric memory but kept the
@@ -1943,8 +2021,8 @@ class FFT:
                 - The package that the new operand belongs to.
                 - The memory space of the new operand (CPU or GPU).
                 - The device that the new operand belongs to if it is on GPU.
-                - The operand shape must be consistent with the specified
-                  ``distribution`` (see below).
+                - The operand shape and strides must be compatible with the FFT
+                  plan for the specified ``distribution`` (see below).
 
             distribution: {distribution} This argument is required.
                 The distribution must be compatible with the one used at plan time:
@@ -1975,14 +2053,21 @@ class FFT:
             >>> process_group = nvmath.distributed.get_context().process_group
             >>> nranks = process_group.nranks
 
-            Create a 3-D complex128 ndarray on GPU symmetric memory, distributed according
-            to the Slab distribution on the X axis (the global shape is (128, 128, 128)):
+            Create 3-D complex128 ndarrays on GPU symmetric memory, distributed according
+            to the Slab distribution on the X axis (the global shape is (128, 128, 128)).
+            Allocating symmetric memory is a collective call that is not ordered with
+            respect to the streams running the FFT, so both operands are allocated while
+            no execution is in flight:
 
             >>> from nvmath.distributed.distribution import Slab
             >>> shape = 128 // nranks, 128, 128
             >>> dtype = cp.complex128
             >>> a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=dtype)
-            >>> a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
+            >>> b = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=dtype)
+            >>> device_id = nvmath.distributed.get_context().device_id
+            >>> with cp.cuda.Device(device_id):
+            ...     a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
+            ...     b[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
 
             Create an FFT object as a context manager
 
@@ -1993,13 +2078,22 @@ class FFT:
             ...     # Execute the FFT to get the first result.
             ...     r1 = f.execute()
             ...
-            ...     # Reset the operand to a new CuPy ndarray.
-            ...     b = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=dtype)
-            ...     b[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
+            ...     # Reset the operand to the other CuPy ndarray.
             ...     f.reset_operand(b, distribution=Slab.X)
             ...
             ...     # Execute to get the new result corresponding to the updated operand.
             ...     r2 = f.execute()
+
+            Any symmetric memory that is owned by the user must be freed explicitly (this
+            is a collective call and must be called by all processes). Note that, because
+            the distributed FFT is inplace, ``r1`` and ``r2`` share the buffers of ``a``
+            and ``b`` respectively, so only ``a`` and ``b`` must be freed. Because the
+            execution is non-blocking by default for GPU operands, the stream that ran
+            the FFT must be synchronized before the buffers are freed:
+
+            >>> with cp.cuda.Device(device_id):
+            ...     cp.cuda.get_current_stream().synchronize()
+            >>> nvmath.distributed.free_symmetric_memory(a, b)
 
             With :meth:`reset_operand`, minimal overhead is achieved as problem
             specification and planning are only performed once.
@@ -2012,6 +2106,8 @@ class FFT:
             incur no additional copies under the additional constraints below:
 
                 - The operand's distribution is the same.
+                - The operand is on the GPU (more precisely, the operand memory space should
+                  be accessible from the execution space).
 
             For more details, please refer to `inplace update example
             <https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/fft/example06_stateful_reset_inplace.py>`_.
@@ -2019,28 +2115,32 @@ class FFT:
         .. seealso::
             :meth:`release_operand`
         """
-        self.logger.info("Resetting operand...")
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        if log_info:
+            self.logger.info("Resetting operand...")
 
-        if operand is None:
-            raise ValueError("reset_operand() requires a valid operand.")
+        with self._cuda_scopes.device_scope:
+            if operand is None:
+                raise ValueError("reset_operand() requires a valid operand.")
 
-        distribution, distribution_unchanged = self._validate_reset_operand(operand, distribution, stream)
+            distribution, distribution_unchanged = self._validate_reset_operand(operand, distribution, stream)
 
-        # When the distribution is unchanged, we can skip a lot of boilerplate
-        # code and logic for re-layouting the operand and result.
-        # This always applies to R2C/C2R since the distribution is fixed by design
-        # and to C2C with the same distribution. Only C2C with a changed distribution
-        # falls through to the full path.
-        if distribution_unchanged:
-            if self.execution_space == self.memory_space:
-                self._reset_operand_same_distribution_same_space(operand)
+            # When the distribution is unchanged, we can skip a lot of boilerplate
+            # code and logic for re-layouting the operand and result.
+            # This always applies to R2C/C2R since the distribution is fixed by design
+            # and to C2C with the same distribution. Only C2C with a changed distribution
+            # falls through to the full path.
+            if distribution_unchanged:
+                if self.execution_space == self.memory_space:
+                    self._reset_operand_same_distribution_same_space(operand)
+                else:
+                    self._reset_operand_same_distribution_cross_space(operand, stream)
             else:
-                self._reset_operand_same_distribution_cross_space(operand, stream)
-        else:
-            self._bind_and_apply_distribution(distribution)
-            self._reset_operand_new_distribution(operand, stream)
+                self._bind_and_apply_distribution(distribution)
+                self._reset_operand_new_distribution(operand, stream)
 
-        self.logger.info("The operand has been reset to the specified operand.")
+            if log_info:
+                self.logger.info("The operand has been reset to the specified operand.")
 
     def reset_operand_unchecked(
         self,
@@ -2052,26 +2152,27 @@ class FFT:
         """
         {reset_operand_unchecked}
         """
-        # Convert to internal form before comparing so that equivalent
-        # distributions of different types are recognized as equal.
-        if isinstance(distribution, Distribution):
-            distribution = distribution.to(Slab, ndim=self.operand_dim, copy=True)
-        else:
-            distribution = tuple(cast(Box, box.copy()) for box in distribution)
-
-        # When the distribution is unchanged, we can skip a lot of boilerplate
-        # code and logic for re-layouting the operand and result.
-        # This always applies to R2C/C2R since the distribution is fixed by design
-        # and to C2C with the same distribution. Only C2C with a changed distribution
-        # falls through to the full path.
-        if self.distribution == distribution:
-            if self.execution_space == self.memory_space:
-                self._reset_operand_same_distribution_same_space(operand, enable_logging=False)
+        with self._cuda_scopes.device_scope:
+            # Convert to internal form before comparing so that equivalent
+            # distributions of different types are recognized as equal.
+            if isinstance(distribution, Distribution):
+                distribution = distribution.to(Slab, ndim=self.operand_dim, copy=True)
             else:
-                self._reset_operand_same_distribution_cross_space(operand, stream, enable_logging=False)
-        else:
-            self._bind_and_apply_distribution(distribution)
-            self._reset_operand_new_distribution(operand, stream, enable_logging=False)
+                distribution = tuple(cast(Box, box.copy()) for box in distribution)
+
+            # When the distribution is unchanged, we can skip a lot of boilerplate
+            # code and logic for re-layouting the operand and result.
+            # This always applies to R2C/C2R since the distribution is fixed by design
+            # and to C2C with the same distribution. Only C2C with a changed distribution
+            # falls through to the full path.
+            if self.distribution == distribution:
+                if self.execution_space == self.memory_space:
+                    self._reset_operand_same_distribution_same_space(operand, enable_logging=False)
+                else:
+                    self._reset_operand_same_distribution_cross_space(operand, stream, enable_logging=False)
+            else:
+                self._bind_and_apply_distribution(distribution)
+                self._reset_operand_new_distribution(operand, stream, enable_logging=False)
 
     @utils.precondition(_check_valid_fft)
     def release_operand(self):
@@ -2079,41 +2180,44 @@ class FFT:
         {release_operand}
         """
         if self._operand_released:
-            self.logger.info("Operand has already been released; nothing to do.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("Operand has already been released; nothing to do.")
             return
 
-        # Note that if/when possible, we keep the TensorHolder wrappers alive
-        # and only release the internal tensor reference. This is useful when
-        # reset_operand_unchecked is called subsequently because it can reuse
-        # the existing wrappers, saving overhead.
-        if self.execution_space == self.memory_space:
-            # Same-space: self.operand is the user's tensor, and
-            # self.result_operand is a view of it (or the same object
-            # for C2C when shape/dtype match). Both must be released.
-            self.operand.tensor = None
-            self.result_operand.tensor = None
-        else:
-            # Cross space:
-            # self.operand_backup = user's tensor
-            # self.cpu_result_operand = view of self.operand_backup (for result copy-back)
-            # self.operand = internal nvshmem device mirror
-            # self.result_operand = view of self.operand (shares nvshmem buffer)
-            # Release user references and free the nvshmem mirror.
-            # Cross-space execution is always blocking, so no synchronization
-            # is needed before freeing the operand.
-            self.operand_backup.tensor = None
-            self.cpu_result_operand.tensor = None
-            # Free nvshmem before clearing self.operand.tensor — self.result_operand
-            # may alias self.operand (C2C with matching shape/dtype), so clearing
-            # result_operand.tensor first would also null self.operand.tensor.
-            with utils.device_ctx(self.device_id):
-                self.operand.free_symmetric()
-            self.operand.tensor = None
-            if self.result_operand is not self.operand:
+        with self._cuda_scopes.device_scope:
+            # Note that if/when possible, we keep the TensorHolder wrappers alive
+            # and only release the internal tensor reference. This is useful when
+            # reset_operand_unchecked is called subsequently because it can reuse
+            # the existing wrappers, saving overhead.
+            if self.execution_space == self.memory_space:
+                # Same-space: self.operand is the user's tensor, and
+                # self.result_operand is a view of it (or the same object
+                # for C2C when shape/dtype match). Both must be released.
+                self.operand.tensor = None
                 self.result_operand.tensor = None
+            else:
+                # Cross space:
+                # self.operand_backup = user's tensor
+                # self.cpu_result_operand = view of self.operand_backup
+                # (for result copy-back)
+                # self.operand = internal nvshmem device mirror
+                # self.result_operand = view of self.operand (shares nvshmem buffer)
+                # Release user references and free the nvshmem mirror.
+                # Cross-space execution is always blocking, so no synchronization
+                # is needed before freeing the operand.
+                self.operand_backup.tensor = None
+                self.cpu_result_operand.tensor = None
+                # Free nvshmem before clearing self.operand.tensor — self.result_operand
+                # may alias self.operand (C2C with matching shape/dtype), so clearing
+                # result_operand.tensor first would also null self.operand.tensor.
+                self.operand.free_symmetric()
+                self.operand.tensor = None
+                if self.result_operand is not self.operand:
+                    self.result_operand.tensor = None
 
-        self._operand_released = True
-        self.logger.info("User-provided operand has been released.")
+            self._operand_released = True
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("User-provided operand has been released.")
 
     def _check_planned(self, *args, **kwargs):
         """ """
@@ -2130,111 +2234,18 @@ class FFT:
                 f"operand before performing the {what.lower()}."
             )
 
-    def _free_workspace_memory(self, exception: Exception | None = None) -> bool:
+    def _release_reshaped_operand(self) -> None:
         """
-        Free workspace by releasing the MemoryPointer object and reshape operand.
+        Free the reshape operand (symmetric memory), which is allocated and released
+        alongside the workspace. Must be called with the device scope already set.
         """
-        if self.workspace_ptr is None:
-            return True
-
-        with utils.device_ctx(self.device_id):
-            # Calling nvshmem_free on memory that's still in use is not safe
-            # (nvshmem_free is not stream-ordered), so we need to wait for the
-            # computation to finish.
-            if self.workspace_stream is not None:
-                self.workspace_stream.sync()
-            self.workspace_ptr.free()
-            if self.reshaped_operand is not None:
-                self.reshaped_operand.free_symmetric()
-        self.workspace_ptr = None
-        self.reshaped_operand = None
-        self.logger.debug("[_free_workspace_memory] The workspace has been released.")
-
-        return True
-
-    @utils.precondition(_check_valid_fft)
-    @utils.precondition(_check_planned, "Workspace memory allocation")
-    @utils.atomic(_free_workspace_memory, method=True)
-    def _allocate_workspace_memory(self, stream_holder: StreamHolder):
-        """
-        Allocate workspace memory using the specified allocator.
-        """
-
-        assert self._workspace_allocated_here is False, "Internal Error."
-
-        self.logger.debug("Allocating workspace for performing the FFT...")
-        with utils.device_ctx(self.device_id), stream_holder.ctx:
-            try:
-                self.workspace_ptr = self.allocator.memalloc(self.workspace_size)  # type: ignore[union-attr]
-                if self.options.redistribute:
-                    self.reshaped_operand = self._allocate_reshape_operand(
-                        stream_holder, self.logger.isEnabledFor(logging.DEBUG)
-                    )
-                self._workspace_allocated_here = True
-            except TypeError as e:
-                message = (
-                    "The method 'memalloc' in the allocator object must conform to the interface in the "
-                    "'BaseCUDAMemoryManager' protocol."
-                )
-                raise TypeError(message) from e
-            raw_workspace_ptr = utils.get_ptr_from_memory_pointer(self.workspace_ptr)
-            cufft.set_work_area(self.handle, raw_workspace_ptr)
-
-        self.workspace_stream = stream_holder.obj
-        self.logger.debug(
-            f"Finished allocating device workspace of size {formatters.MemoryStr(self.workspace_size)} in the context "
-            f"of stream {self.workspace_stream}."
-        )
-
-    def _allocate_workspace_memory_perhaps(self, stream_holder: StreamHolder):
-        """
-        Allocate workspace memory using the specified allocator, if it hasn't already been
-        done.
-        """
-        if self.execution_space != "cuda" or self.workspace_ptr is not None:
-            return
-
-        return self._allocate_workspace_memory(stream_holder)
-
-    @utils.precondition(_check_valid_fft)
-    def _free_workspace_memory_perhaps(self, release_workspace):
-        """
-        Free workspace memory if if 'release_workspace' is True.
-        """
-        if not release_workspace:
-            return
-
-        # Establish ordering wrt the computation and free workspace if it's more than the
-        # specified cache limit.
-        if self.last_compute_event is not None:
-            with utils.device_ctx(self.device_id):
-                self.workspace_stream.wait(self.last_compute_event)
-            self.logger.debug("Established ordering with respect to the computation before releasing the workspace.")
-            self.last_compute_event = None
-
-        self.logger.debug("[_free_workspace_memory_perhaps] The workspace memory will be released.")
-        self._free_workspace_memory()
-
-        return True
-
-    def _release_workspace_memory_perhaps(self, exception: Exception | None = None) -> bool:
-        """
-        Free workspace memory if it was allocated in this call
-        (self._workspace_allocated_here == True) when an exception occurs.
-        """
-        release_workspace = self._workspace_allocated_here
-        self.logger.debug(
-            f"[_release_workspace_memory_perhaps] The release_workspace flag is set to {release_workspace} based upon "
-            "the value of 'workspace_allocated_here'."
-        )
-        self._free_workspace_memory_perhaps(release_workspace)
-        self._workspace_allocated_here = False
-        return True
+        if self.reshaped_operand is not None:
+            self.reshaped_operand.free_symmetric()
+            self.reshaped_operand = None
 
     @utils.precondition(_check_valid_fft)
     @utils.precondition(_check_planned, "Execution")
     @utils.precondition(_check_valid_operand, "Execution")
-    @utils.atomic(_release_workspace_memory_perhaps, method=True)
     def execute(
         self,
         *,
@@ -2287,76 +2298,85 @@ class FFT:
         """
 
         log_info = self.logger.isEnabledFor(logging.INFO)
-        log_debug = self.logger.isEnabledFor(logging.DEBUG)
 
-        if direction is None:
-            direction = _get_fft_default_direction(self.fft_abstract_type)
-        else:
-            direction = _get_validate_direction(direction, self.fft_abstract_type)
+        scopes = self._cuda_scopes
+        # Make the execution device current up front so all device work below runs under it.
+        with scopes.device_scope:
+            if direction is None:
+                direction = _get_fft_default_direction(self.fft_abstract_type)
+            else:
+                direction = _get_validate_direction(direction, self.fft_abstract_type)
 
-        stream_holder: StreamHolder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
+            stream_holder = self._stream_resolver(stream)
 
-        # Set stream for the FFT.
-        with utils.device_ctx(self.device_id):
+            # Set stream for the FFT.
             cufft.set_stream(self.handle, stream_holder.ptr)
 
-        # Allocate workspace if needed.
-        self._allocate_workspace_memory_perhaps(stream_holder)
-        # cuFFTMp only supports inplace transform.
-        result_ptr = self.operand.data_ptr
+            # cuFFTMp only supports inplace transform.
+            result_ptr = self.operand.data_ptr
 
-        if log_info:
-            self.logger.info(
-                f"Starting distributed FFT {self.fft_abstract_type} calculation in the {direction.name} direction..."  # type: ignore[union-attr]
-            )
-            self.logger.info(f"{self.call_prologue}")
-
-        with utils.cuda_call_ctx(stream_holder, self.blocking, timing=log_info) as (
-            self.last_compute_event,
-            elapsed,
-        ):
-            if log_debug:
-                self.logger.debug("The cuFFTMp execution function is 'xt_exec_descriptor'.")
-            if sync_symmetric_memory:
-                nvshmem.sync_all_on_stream(stream_holder.ptr)
-                if log_info:
-                    self.logger.info(
-                        "sync_symmetric_memory is enabled (this may incur redundant multi-GPU "
-                        "synchronization, please refer to the documentation for more information)"
-                    )
-            elif log_info:
-                self.logger.info("sync_symmetric_memory is disabled")
-            cufft.set_descriptor_data(self.memory_desc, result_ptr, self.subformat)
-            cufft.xt_exec_descriptor(self.handle, self.memory_desc, self.memory_desc, direction)
-            if self.options.redistribute:
-                raw_workspace_ptr = utils.get_ptr_from_memory_pointer(self.workspace_ptr)
-                assert self.reshaped_operand is not None
-                cufft.exec_reshape_async(
-                    self.reshape_handle, self.reshaped_operand.data_ptr, result_ptr, raw_workspace_ptr, stream_holder.ptr
+            if log_info:
+                self.logger.info(
+                    f"Starting distributed FFT {self.fft_abstract_type} calculation in the {direction.name} direction..."  # type: ignore[union-attr]
                 )
-                # Copy back to original GPU operand.
-                self.result_operand.copy_(self.reshaped_operand, stream_holder=stream_holder)
+                self.logger.info(f"{self.call_prologue}")
 
-        if log_info and elapsed.data is not None:
-            reshape_addendum = "along with output redistribution" if self.options.redistribute else ""
-            self.logger.info(f"The distributed FFT calculation {reshape_addendum} took {elapsed.data:.3f} ms to complete.")
+            with self._workspace.allocate_perhaps(stream_holder, get_last_event=lambda: self.last_compute_event) as ws:
+                try:
+                    if ws.allocated_here and self.options.redistribute:
+                        self.reshaped_operand = self._allocate_reshape_operand(
+                            stream_holder, self.logger.isEnabledFor(logging.DEBUG)
+                        )
 
-        # Establish ordering wrt the computation and free workspace if it's more than the
-        # specified cache limit.
-        self._free_workspace_memory_perhaps(release_workspace)
+                    with scopes.launch_scope(stream_holder, timing=log_info) as (
+                        self.last_compute_event,
+                        elapsed,
+                    ):
+                        if self.logger.isEnabledFor(logging.DEBUG):
+                            self.logger.debug("The cuFFTMp execution function is 'xt_exec_descriptor'.")
+                        if sync_symmetric_memory:
+                            nvshmem.sync_all_on_stream(stream_holder.ptr)
+                            if log_info:
+                                self.logger.info(
+                                    "sync_symmetric_memory is enabled (this may incur redundant multi-GPU "
+                                    "synchronization, please refer to the documentation for more information)"
+                                )
+                        elif log_info:
+                            self.logger.info("sync_symmetric_memory is disabled")
+                        cufft.set_descriptor_data(self.memory_desc, result_ptr, self.subformat)
+                        cufft.xt_exec_descriptor(self.handle, self.memory_desc, self.memory_desc, direction)
+                        if self.options.redistribute:
+                            assert self.reshaped_operand is not None
+                            cufft.exec_reshape_async(
+                                self.reshape_handle, self.reshaped_operand.data_ptr, result_ptr, ws.raw_ptr, stream_holder.ptr
+                            )
+                            # Copy back to original GPU operand.
+                            self.result_operand.copy_(self.reshaped_operand, stream_holder=stream_holder)
+                except BaseException:
+                    if ws.allocated_here:
+                        stream_holder.obj.sync()
+                        self._release_reshaped_operand()
+                    raise
 
-        # reset workspace allocation tracking to False at the end of the methods where
-        # workspace memory is potentially allocated. This is necessary to prevent any
-        # exceptions raised before method entry from using stale tracking values.
-        self._workspace_allocated_here = False
+                if log_info and elapsed.data is not None:
+                    reshape_addendum = "along with output redistribution" if self.options.redistribute else ""
+                    self.logger.info(
+                        f"The distributed FFT calculation {reshape_addendum} took {elapsed.data:.3f} ms to complete."
+                    )
 
-        # Return the result.
-        if self.memory_space == self.execution_space:
-            out = self.result_operand
-        else:
-            self.cpu_result_operand.copy_(self.result_operand, stream_holder=stream_holder)
-            out = self.cpu_result_operand
-        return out.tensor
+                # Establish ordering wrt the computation and free workspace if requested.
+                if release_workspace:
+                    ws.release(self.last_compute_event)
+                    self.last_compute_event = None
+                    self._release_reshaped_operand()
+
+            # Return the result.
+            if self.memory_space == self.execution_space:
+                out = self.result_operand
+            else:
+                self.cpu_result_operand.copy_(self.result_operand, stream_holder=stream_holder)
+                out = self.cpu_result_operand
+            return out.tensor
 
     def free(self):
         """Free FFT resources.
@@ -2369,17 +2389,14 @@ class FFT:
         if not self.valid_state:
             return
 
-        try:
-            # Future operations on the workspace stream should be ordered after the
-            # computation.
-            if self.last_compute_event is not None and self.workspace_stream is not None:
-                with utils.device_ctx(self.device_id):
-                    self.workspace_stream.wait(self.last_compute_event)
+        # Make the device current up front so the workspace/symmetric-memory frees
+        # and library teardown below all run under the correct device.
+        with self._cuda_scopes.device_scope:
+            try:
+                self._workspace.release(self.last_compute_event)
                 self.last_compute_event = None
+                self._release_reshaped_operand()
 
-            self._free_workspace_memory()
-
-            with utils.device_ctx(self.device_id):
                 if self.memory_desc is not None:
                     if self.dummy_desc_data_ptr is not None:
                         cufft.set_descriptor_data(self.memory_desc, self.dummy_desc_data_ptr, self.subformat)
@@ -2404,20 +2421,21 @@ class FFT:
                     # If _operand_released is True, release_operand() already freed it.
                     self.operand.free_symmetric()
 
-            # Set all attributes to None except for logger and valid_state
-            _keep = {"logger", "valid_state"}
-            for attr in list(vars(self)):
-                if attr not in _keep:
-                    setattr(self, attr, None)
+                # Set all attributes to None except for logger and valid_state
+                _keep = {"logger", "valid_state"}
+                for attr in list(vars(self)):
+                    if attr not in _keep:
+                        setattr(self, attr, None)
 
-        except Exception as e:
-            self.logger.critical("Internal error: only part of the FFT object's resources have been released.")
-            self.logger.critical(str(e))
-            raise e
-        finally:
-            self.valid_state = False
+            except Exception as e:
+                self.logger.critical("Internal error: only part of the FFT object's resources have been released.")
+                self.logger.critical(str(e))
+                raise e
+            finally:
+                self.valid_state = False
 
-        self.logger.info("The FFT object's resources have been released.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("The FFT object's resources have been released.")
 
 
 def _fft(
@@ -2476,10 +2494,10 @@ def _fft(
         >>> from nvmath.distributed.distribution import Slab
         >>> shape = 256, 256 // nranks, 256
         >>> dtype = cp.complex128
-        >>> a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=dtype)
-        >>> a[:] = cp.random.rand(*shape, dtype=cp.float64) + 1j * cp.random.rand(
-        ...     *shape, dtype=cp.float64
-        ... )
+        >>> device_id = nvmath.distributed.get_context().device_id
+        >>> with cp.cuda.Device(device_id):
+        ...     a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=dtype)
+        ...     a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
 
         Perform a 3-D C2C FFT using :func:`fft`. The result `r` is also a CuPy complex128
         ndarray:
@@ -2492,14 +2510,31 @@ def _fft(
         provided to the FFT operation. This can be done if the FFT operand is computed on a
         different stream, for example:
 
-        >>> s = cp.cuda.Stream()
-        >>> with s:
-        ...     a = nvmath.distributed.allocate_symmetric_memory(shape, cp, dtype=dtype)
-        ...     a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
-        >>> r = nvmath.distributed.fft.fft(a, stream=s)
+        >>> with cp.cuda.Device(device_id):
+        ...     e = cp.cuda.get_current_stream().record()
+        ...     s = cp.cuda.Stream()
+        ...     s.wait_event(e)
+        ...     with s:
+        ...         a[:] = cp.random.rand(*shape) + 1j * cp.random.rand(*shape)
+        >>> r = nvmath.distributed.fft.fft(a, distribution=Slab.Y, stream=s)
 
         The operation above runs on stream `s` and is ordered with respect to the input
-        computation.
+        computation. Establishing the ordering between streams is the user's
+        responsibility: because the operand is refilled in place, `s` is made to wait on
+        an event recorded on the current stream, so that the fill cannot overlap the
+        previous execution, which may still be in flight and uses the same buffer. For a
+        more complete example using several streams and events, see the `FFT streams example
+        <https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/fft/example07_streams.py>`_.
+
+        Any symmetric memory that is owned by the user must be freed explicitly (this is a
+        collective call and must be called by all processes). Note that, because the
+        distributed FFT is inplace, `r` shares the same buffer as `a`, so only `a` must be
+        freed.
+
+        >>> with cp.cuda.Device(device_id):
+        ...     cp.cuda.get_current_stream().synchronize()
+        ...     s.synchronize()
+        >>> nvmath.distributed.free_symmetric_memory(a)
 
         Create a NumPy ndarray on the CPU.
 
@@ -2690,15 +2725,17 @@ def irfft(
 
         >>> process_group = nvmath.distributed.get_context().process_group
         >>> nranks = process_group.nranks
-        >>> from nvmath.distributed.fft import Slab
+        >>> from nvmath.distributed.distribution import Slab
 
-        Create a 3-D symmetric complex128 ndarray on GPU symmetric memory:
+        Create a 3-D float64 ndarray on GPU symmetric memory:
 
         >>> shape = 512 // nranks, 768, 256
-        >>> a = nvmath.distributed.allocate_operand(
+        >>> device_id = nvmath.distributed.get_context().device_id
+        >>> a = nvmath.distributed.fft.allocate_operand(
         ...     shape, cp, input_dtype=cp.float64, distribution=Slab.X, fft_type="R2C"
         ... )
-        >>> a[:] = cp.random.rand(*shape, dtype=cp.float64)
+        >>> with cp.cuda.Device(device_id):
+        ...     a[:] = cp.random.rand(*shape, dtype=cp.float64)
         >>> b = nvmath.distributed.fft.rfft(a, distribution=Slab.X)
 
         Perform a 3-D C2R FFT using the :func:`irfft` wrapper. The result `r` is a CuPy
@@ -2707,6 +2744,16 @@ def irfft(
         >>> r = nvmath.distributed.fft.irfft(b, distribution=Slab.X)
         >>> r.dtype
         dtype('float64')
+
+        Any symmetric memory that is owned by the user must be freed explicitly (this is a
+        collective call and must be called by all processes). Note that, because the
+        distributed FFT is inplace, `a`, `b` and `r` all share the same buffer, so only one
+        of them must be freed. Because execution is non-blocking by default for GPU
+        operands, synchronize the stream that ran the FFT before freeing the buffer:
+
+        >>> with cp.cuda.Device(device_id):
+        ...     cp.cuda.get_current_stream().synchronize()
+        >>> nvmath.distributed.free_symmetric_memory(a)
 
     Notes:
 

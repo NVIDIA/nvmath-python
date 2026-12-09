@@ -26,6 +26,12 @@ from nvmath.linalg._internal.enum_to_tuples import (
 )
 from nvmath.linalg.advanced._configuration import AlgorithmCapabilities
 
+# A heuristic result's address is used as the address of its algo, which requires algo to
+# be the first member of cublasLtMatmulHeuristicResult_t. The dtype offsets are computed
+# by the bindings from the compiled struct, so this checks the actual layout.
+_fields = matmul_heuristic_result_dtype.fields
+assert _fields is not None and _fields["algo"][1] == 0, "Internal error."
+
 
 class Algorithm:
     """

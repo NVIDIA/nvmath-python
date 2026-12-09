@@ -309,6 +309,10 @@ Functions
    xgetrf
    xgetrf_buffer_size
    xgetrs
+   xhetrf
+   xhetrf_buffer_size
+   xhetrs
+   xhetrs_buffer_size
    xlarft
    xlarft_buffer_size
    xpolar
@@ -329,10 +333,14 @@ Functions
    xsyevj_set_max_sweeps
    xsyevj_set_sort_eig
    xsyevj_set_tolerance
+   xsygv_strided_batched
+   xsygv_strided_batched_buffer_size
    xsygvd
    xsygvd_buffer_size
    xsygvdx
    xsygvdx_buffer_size
+   xsytrf
+   xsytrf_buffer_size
    xsytrs
    xsytrs_buffer_size
    xtrtri

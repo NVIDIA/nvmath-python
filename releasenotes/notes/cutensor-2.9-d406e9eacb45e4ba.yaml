@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    Updated the :mod:`nvmath.bindings.cutensor` bindings to support up to version 2.9.0.
+dependencies:
+  - |
+    ``nvmath-python`` now requires cuTENSOR >=2.8.0 (previously >=2.5.0) for
+    :mod:`nvmath.tensor`, while the new :mod:`nvmath.distributed.tensor` APIs
+    require cuTENSOR >=2.9.0.

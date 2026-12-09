@@ -1,6 +1,0 @@
----
-issues:
-  - |
-    ``numba-cuda-mlir`` older than 0.5.2 generates code for compute capability 10.0 and
-    newer that NVVM from CUDA 13.5 rejects. Use ``numba-cuda-mlir`` 0.5.2 or newer with
-    CUDA 13.5.

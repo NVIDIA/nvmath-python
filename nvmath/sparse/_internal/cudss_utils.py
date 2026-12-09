@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 from nvmath.bindings import cudss
 from nvmath.internal.ndbuffer import NDBuffer
 from nvmath.internal.tensor_ifc_ndbuffer import NDBufferTensor
@@ -77,7 +78,7 @@ def wrap_sparse_tensors(tensor_type, attr_name_map, native_operands):
     return tuple(tensor_type.create_from_tensor(o, attr_name_map=attr_name_map) for o in native_operands)
 
 
-def create_cudss_dense_matrix(cuda_value_type, rhs):
+def create_cudss_dense_matrix(cuda_value_type, rhs, *, strides):
     # The rhs should be a wrapped (TensorHolder object) matrix or vector in a memory space
     # consistent with the execution mode.
     shape = rhs.shape
@@ -86,22 +87,25 @@ def create_cudss_dense_matrix(cuda_value_type, rhs):
     m = shape[0]
     n = shape[1] if len(shape) == 2 else 1
 
-    # Only column-major is supported.
-    ld = m
-
+    ld = strides[1] if n > 1 else m
     rhs_ptr = cudss.matrix_create_dn(m, n, ld, rhs.data_ptr, cuda_value_type, cudss.Layout.COL_MAJOR)
     return [], [], rhs_ptr
 
 
-def create_cudss_dense_explicit_batch(cuda_index_type, cuda_value_type, index_type, rhs, stream_holder):
+def create_cudss_dense_explicit_batch(cuda_index_type, cuda_value_type, index_type, rhs, stream_holder, *, strides):
     # The rhs should be a sequence of wrapped (TensorHolder object) matrix or vector in a
     # memory space consistent with the execution mode.
     assert isinstance(rhs, Sequence), "Internal error."
 
     batch_count = len(rhs)
 
-    m = wrap_operand(np.array([r.shape[0] for r in rhs], dtype=index_type))
-    n = wrap_operand(np.array([r.shape[1] if len(r.shape) == 2 else 1 for r in rhs], dtype=index_type))
+    shapes = [r.shape for r in rhs]
+    rows = [shape[0] for shape in shapes]
+    cols = [shape[1] if len(shape) == 2 else 1 for shape in shapes]
+    leading_dims = [s[1] if ncols > 1 else nrows for s, nrows, ncols in zip(strides, rows, cols, strict=True)]
+    m = wrap_operand(np.array(rows, dtype=index_type))
+    n = wrap_operand(np.array(cols, dtype=index_type))
+    ld = wrap_operand(np.array(leading_dims, dtype=index_type))
 
     # Take device ID of the first matrix, since it's the same for all.
     device_id = rhs[0].device_id
@@ -111,41 +115,56 @@ def create_cudss_dense_explicit_batch(cuda_index_type, cuda_value_type, index_ty
     p = wrap_operand(np.array([r.data_ptr for r in rhs], dtype=np.uint64))
     p = p.to(device_id=device_id, stream_holder=stream_holder)
 
-    # LD is the same as M, since only column-major is supported.
     rhs_ptr = cudss.matrix_create_batch_dn(
-        batch_count, m.data_ptr, n.data_ptr, m.data_ptr, p.data_ptr, cuda_index_type, cuda_value_type, cudss.Layout.COL_MAJOR
+        batch_count, m.data_ptr, n.data_ptr, ld.data_ptr, p.data_ptr, cuda_index_type, cuda_value_type, cudss.Layout.COL_MAJOR
     )
 
-    return [m, n], [_BatchPtrData(p)], rhs_ptr
+    return [m, n, ld], [_BatchPtrData(p)], rhs_ptr
 
 
-def create_cudss_dense_implicit_batch(cuda_index_type, cuda_value_type, index_type, batch_indices, rhs, stream_holder):
+def create_cudss_dense_implicit_batch(
+    cuda_index_type, cuda_value_type, index_type, batch_indices, rhs, stream_holder, *, strides
+):
     # The rhs should be a wrapped (TensorHolder object) NDarray 3D or greater dimension.
     assert len(rhs.shape) > 2, "Internal error."
 
     # Create a sequence of samples in the batch.
-    # Explicitly unpack indices to avoid tensor[*b, ...] (support 3.10).
     unpacked_indices = [tuple(b) + (...,) for b in batch_indices]
     rhs_sequence = [rhs.tensor[u] for u in unpacked_indices]
 
     # Wrap the samples using the lightweight interface, since we've already checked.
     rhs_sequence = wrap_dense_tensors(rhs.__class__, rhs_sequence)
 
-    return create_cudss_dense_explicit_batch(cuda_index_type, cuda_value_type, index_type, rhs_sequence, stream_holder)
+    matrix_strides = (strides[-2:],) * len(rhs_sequence)
+    return create_cudss_dense_explicit_batch(
+        cuda_index_type, cuda_value_type, index_type, rhs_sequence, stream_holder, strides=matrix_strides
+    )
 
 
-def create_cudss_dense_wrapper(cuda_index_type, cuda_value_type, index_type, batch_indices, rhs, stream_holder):
-    # A convenience function to forward to the right implementation.
-
+def create_cudss_dense_wrapper(
+    cuda_index_type, cuda_value_type, index_type, batch_indices, rhs, stream_holder, *, make_compact=False
+):
+    # Use the same planned strides for the descriptor and for later allocation of X.
     if isinstance(rhs, Sequence):
-        return create_cudss_dense_explicit_batch(cuda_index_type, cuda_value_type, index_type, rhs, stream_holder)
-
-    if len(rhs.shape) > 2:
-        return create_cudss_dense_implicit_batch(
-            cuda_index_type, cuda_value_type, index_type, batch_indices, rhs, stream_holder
+        strides = tuple(compute_strides(r.shape, "F") if make_compact else r.strides for r in rhs)
+        descriptor = create_cudss_dense_explicit_batch(
+            cuda_index_type, cuda_value_type, index_type, rhs, stream_holder, strides=strides
         )
+    elif len(rhs.shape) > 2:
+        strides = rhs.strides
+        if make_compact:
+            # Pack each result matrix before advancing along any batch axis.
+            row_axis = len(rhs.shape) - 2
+            batch_order = compute_axis_order(strides[:-2], rhs.shape[:-2])
+            strides = compute_strides(rhs.shape, (row_axis, row_axis + 1, *batch_order))
+        descriptor = create_cudss_dense_implicit_batch(
+            cuda_index_type, cuda_value_type, index_type, batch_indices, rhs, stream_holder, strides=strides
+        )
+    else:
+        strides = compute_strides(rhs.shape, "F") if make_compact else rhs.strides
+        descriptor = create_cudss_dense_matrix(cuda_value_type, rhs, strides=strides)
 
-    return create_cudss_dense_matrix(cuda_value_type, rhs)
+    return (*descriptor, strides)
 
 
 def update_cudss_dense_matrix_ptr(rhs_ptr, new_rhs):
@@ -172,7 +191,6 @@ def update_cudss_dense_implicit_batch_ptr(rhs_ptr, batch_indices, new_rhs, strea
     assert len(new_rhs.shape) > 2, "Internal error."
 
     # Create a sequence of samples in the batch.
-    # Explicitly unpack indices to avoid tensor[*b, ...] (support 3.10).
     unpacked_indices = [tuple(b) + (...,) for b in batch_indices]
     rhs_sequence = [new_rhs.tensor[u] for u in unpacked_indices]
 
@@ -306,7 +324,6 @@ def create_cudss_csr_implicit_batch(
     m = wrap_operand(np.full(batch_count, shape[0], dtype=index_type))
     n = wrap_operand(np.full(batch_count, shape[1], dtype=index_type))
 
-    # Explicitly unpack indices to avoid tensor[*b, ...] (support 3.10).
     unpacked_indices = [tuple(b) + (...,) for b in batch_indices]
 
     # Create a sequence of wrapped samples in the batch for each of the constituent dense
@@ -471,7 +488,6 @@ def update_cudss_csr_implicit_batch_ptr(lhs_ptr, batch_indices, new_lhs, stream_
     # explicit batch implementation. This is because we can't rely on having the native
     # LHS tensor after copying across memory spaces.
 
-    # Explicitly unpack indices to avoid tensor[*b, ...] (support 3.10).
     unpacked_indices = [tuple(b) + (...,) for b in batch_indices]
 
     # Create a sequence of wrapped samples in the batch for each of the constituent dense

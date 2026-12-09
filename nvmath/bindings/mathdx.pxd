@@ -87,6 +87,11 @@ ctypedef cufftdxThreadLinearization _CufftdxThreadLinearization
 ctypedef cufftdxTransposition _CufftdxTransposition
 ctypedef cufftdxThreadLayout _CufftdxThreadLayout
 ctypedef cusolverdxJob _CusolverdxJob
+ctypedef nvcompdxAlgorithm _NvcompdxAlgorithm
+ctypedef nvcompdxDirection _NvcompdxDirection
+ctypedef nvcompdxBlockWarpCompleteness _NvcompdxBlockWarpCompleteness
+ctypedef nvcompdxOperatorType _NvcompdxOperatorType
+ctypedef nvcompdxTraitType _NvcompdxTraitType
 
 
 ###############################################################################
@@ -203,3 +208,23 @@ cpdef cublasdx_finalize_codes(long long int code, size_t count, handles)
 cpdef cufftdx_finalize_codes(long long int code, size_t count, handles)
 cpdef cusolverdx_finalize_codes(long long int code, size_t count, handles)
 cpdef curanddx_finalize_codes(long long int code, size_t count, handles)
+cpdef tuple nvcompdx_get_version()
+cpdef long long int nvcompdx_create_descriptor() except? 0
+cpdef nvcompdx_set_operator_int64(long long int handle, int op, long long int value)
+cpdef nvcompdx_set_operator_int64s(long long int handle, int op, size_t count, array)
+cpdef nvcompdx_set_option_str(long long int handle, int opt, value)
+cpdef long long int nvcompdx_get_trait_int64(long long int handle, int trait) except? 0
+cpdef nvcompdx_get_trait_int64s(long long int handle, int trait, size_t count, values)
+cpdef size_t nvcompdx_get_trait_str_size(long long int handle, int trait) except? 0
+cpdef nvcompdx_get_trait_str(long long int handle, int trait, size_t size, value)
+cpdef size_t nvcompdx_get_ltoir_size(long long int handle) except? 0
+cpdef nvcompdx_get_ltoir(long long int handle, size_t size, lto)
+cpdef size_t nvcompdx_get_universal_fatbin_size(long long int handle) except? 0
+cpdef nvcompdx_get_universal_fatbin(long long int handle, size_t fatbin_size, fatbin)
+cpdef nvcompdx_finalize_code(long long int code, long long int handle)
+cpdef nvcompdx_finalize_codes(long long int code, size_t count, handles)
+cpdef nvcompdx_destroy_descriptor(long long int handle)
+cpdef str nvcompdx_operator_type_to_str(int op)
+cpdef str nvcompdx_trait_type_to_str(int trait)
+cpdef str nvcompdx_algorithm_to_str(int algo)
+cpdef str nvcompdx_direction_to_str(int dir)

@@ -2,15 +2,26 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 25.5, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated with version 25.5. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport intptr_t
+from libcpp.vector cimport vector as _cyb_vector
+from nvmath.bindings._internal.utils cimport (
+    get_resource_ptr as _cyb_get_resource_ptr,
+    nullable_unique_ptr as _cyb_nullable_unique_ptr,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
 from libc.stdint cimport int64_t
 from libcpp.vector cimport vector
 
 from .._internal.utils cimport get_resource_ptr, nullable_unique_ptr
-
-from enum import IntEnum as _IntEnum
 
 
 ###############################################################################
@@ -297,17 +308,20 @@ cpdef int destroy(Plan plan) except -1:
 
 cpdef int get_version() except? -1:
     """See `nvpl_fft_get_version`."""
-    return nvpl_fft_get_version()
+    cdef int ret
+    with nogil:
+        ret = nvpl_fft_get_version()
+    return ret
 
 
 cpdef intptr_t plan_many_c2c_double(int rank, n, int batch, intptr_t in_, inembed, int istride, int idist, intptr_t out, onembed, int ostride, int odist, int sign, unsigned flags) except? 0:
     """See `fftw_plan_many_dft`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef intptr_t ret
     with nogil:
         ret = <intptr_t>fftw_plan_many_dft(rank, <const int*>(_n_.data()), batch, <fftw_complex*>in_, <const int*>(_inembed_.data()), istride, idist, <fftw_complex*>out, <const int*>(_onembed_.data()), ostride, odist, sign, flags)
@@ -317,12 +331,12 @@ cpdef intptr_t plan_many_c2c_double(int rank, n, int batch, intptr_t in_, inembe
 
 cpdef intptr_t plan_many_r2c_double(int rank, n, int batch, intptr_t in_, inembed, int istride, int idist, intptr_t out, onembed, int ostride, int odist, unsigned flags) except? 0:
     """See `fftw_plan_many_dft_r2c`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef intptr_t ret
     with nogil:
         ret = <intptr_t>fftw_plan_many_dft_r2c(rank, <const int*>(_n_.data()), batch, <double*>in_, <const int*>(_inembed_.data()), istride, idist, <fftw_complex*>out, <const int*>(_onembed_.data()), ostride, odist, flags)
@@ -332,12 +346,12 @@ cpdef intptr_t plan_many_r2c_double(int rank, n, int batch, intptr_t in_, inembe
 
 cpdef intptr_t plan_many_c2r_double(int rank, n, int batch, intptr_t in_, inembed, int istride, int idist, intptr_t out, onembed, int ostride, int odist, unsigned flags) except? 0:
     """See `fftw_plan_many_dft_c2r`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef intptr_t ret
     with nogil:
         ret = <intptr_t>fftw_plan_many_dft_c2r(rank, <const int*>(_n_.data()), batch, <fftw_complex*>in_, <const int*>(_inembed_.data()), istride, idist, <double*>out, <const int*>(_onembed_.data()), ostride, odist, flags)
@@ -347,27 +361,30 @@ cpdef intptr_t plan_many_c2r_double(int rank, n, int batch, intptr_t in_, inembe
 
 cpdef void execute_c2c_double(intptr_t plan, intptr_t idata, intptr_t odata) except*:
     """See `fftw_execute_dft`."""
-    fftw_execute_dft(<const fftw_plan>plan, <fftw_complex*>idata, <fftw_complex*>odata)
+    with nogil:
+        fftw_execute_dft(<const fftw_plan>plan, <fftw_complex*>idata, <fftw_complex*>odata)
 
 
 cpdef void execute_r2c_double(intptr_t plan, intptr_t idata, intptr_t odata) except*:
     """See `fftw_execute_dft_r2c`."""
-    fftw_execute_dft_r2c(<const fftw_plan>plan, <double*>idata, <fftw_complex*>odata)
+    with nogil:
+        fftw_execute_dft_r2c(<const fftw_plan>plan, <double*>idata, <fftw_complex*>odata)
 
 
 cpdef void execute_c2r_double(intptr_t plan, intptr_t idata, intptr_t odata) except*:
     """See `fftw_execute_dft_c2r`."""
-    fftw_execute_dft_c2r(<const fftw_plan>plan, <fftw_complex*>idata, <double*>odata)
+    with nogil:
+        fftw_execute_dft_c2r(<const fftw_plan>plan, <fftw_complex*>idata, <double*>odata)
 
 
 cpdef intptr_t plan_many_c2c_float(int rank, n, int batch, intptr_t in_, inembed, int istride, int idist, intptr_t out, onembed, int ostride, int odist, int sign, unsigned flags) except? 0:
     """See `fftwf_plan_many_dft`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef intptr_t ret
     with nogil:
         ret = <intptr_t>fftwf_plan_many_dft(rank, <const int*>(_n_.data()), batch, <fftwf_complex*>in_, <const int*>(_inembed_.data()), istride, idist, <fftwf_complex*>out, <const int*>(_onembed_.data()), ostride, odist, sign, flags)
@@ -377,12 +394,12 @@ cpdef intptr_t plan_many_c2c_float(int rank, n, int batch, intptr_t in_, inembed
 
 cpdef intptr_t plan_many_r2c_float(int rank, n, int batch, intptr_t in_, inembed, int istride, int idist, intptr_t out, onembed, int ostride, int odist, unsigned flags) except? 0:
     """See `fftwf_plan_many_dft_r2c`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef intptr_t ret
     with nogil:
         ret = <intptr_t>fftwf_plan_many_dft_r2c(rank, <const int*>(_n_.data()), batch, <float*>in_, <const int*>(_inembed_.data()), istride, idist, <fftwf_complex*>out, <const int*>(_onembed_.data()), ostride, odist, flags)
@@ -392,12 +409,12 @@ cpdef intptr_t plan_many_r2c_float(int rank, n, int batch, intptr_t in_, inembed
 
 cpdef intptr_t plan_many_c2r_float(int rank, n, int batch, intptr_t in_, inembed, int istride, int idist, intptr_t out, onembed, int ostride, int odist, unsigned flags) except? 0:
     """See `fftwf_plan_many_dft_c2r`."""
-    cdef nullable_unique_ptr[ vector[int] ] _n_
-    get_resource_ptr[int](_n_, n, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _inembed_
-    get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
-    cdef nullable_unique_ptr[ vector[int] ] _onembed_
-    get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _n_
+    _cyb_get_resource_ptr[int](_n_, n, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _inembed_
+    _cyb_get_resource_ptr[int](_inembed_, inembed, <int*>NULL)
+    cdef _cyb_nullable_unique_ptr[ _cyb_vector[int] ] _onembed_
+    _cyb_get_resource_ptr[int](_onembed_, onembed, <int*>NULL)
     cdef intptr_t ret
     with nogil:
         ret = <intptr_t>fftwf_plan_many_dft_c2r(rank, <const int*>(_n_.data()), batch, <fftwf_complex*>in_, <const int*>(_inembed_.data()), istride, idist, <float*>out, <const int*>(_onembed_.data()), ostride, odist, flags)
@@ -407,17 +424,20 @@ cpdef intptr_t plan_many_c2r_float(int rank, n, int batch, intptr_t in_, inembed
 
 cpdef void execute_c2c_float(intptr_t plan, intptr_t idata, intptr_t odata) except*:
     """See `fftwf_execute_dft`."""
-    fftwf_execute_dft(<const fftwf_plan>plan, <fftwf_complex*>idata, <fftwf_complex*>odata)
+    with nogil:
+        fftwf_execute_dft(<const fftwf_plan>plan, <fftwf_complex*>idata, <fftwf_complex*>odata)
 
 
 cpdef void execute_r2c_float(intptr_t plan, intptr_t idata, intptr_t odata) except*:
     """See `fftwf_execute_dft_r2c`."""
-    fftwf_execute_dft_r2c(<const fftwf_plan>plan, <float*>idata, <fftwf_complex*>odata)
+    with nogil:
+        fftwf_execute_dft_r2c(<const fftwf_plan>plan, <float*>idata, <fftwf_complex*>odata)
 
 
 cpdef void execute_c2r_float(intptr_t plan, intptr_t idata, intptr_t odata) except*:
     """See `fftwf_execute_dft_c2r`."""
-    fftwf_execute_dft_c2r(<const fftwf_plan>plan, <fftwf_complex*>idata, <float*>odata)
+    with nogil:
+        fftwf_execute_dft_c2r(<const fftwf_plan>plan, <fftwf_complex*>idata, <float*>odata)
 
 
 cpdef int init_threads_double() except 0:
@@ -440,12 +460,14 @@ cpdef int init_threads_float() except 0:
 
 cpdef void plan_with_nthreads_double(int nthreads) except*:
     """See `fftw_plan_with_nthreads`."""
-    fftw_plan_with_nthreads(nthreads)
+    with nogil:
+        fftw_plan_with_nthreads(nthreads)
 
 
 cpdef void plan_with_nthreads_float(int nthreads) except*:
     """See `fftwf_plan_with_nthreads`."""
-    fftwf_plan_with_nthreads(nthreads)
+    with nogil:
+        fftwf_plan_with_nthreads(nthreads)
 
 
 cpdef int planner_nthreads_double() except? 0:
@@ -468,19 +490,23 @@ cpdef int planner_nthreads_float() except? 0:
 
 cpdef void cleanup_threads_double() except*:
     """See `fftw_cleanup_threads`."""
-    fftw_cleanup_threads()
+    with nogil:
+        fftw_cleanup_threads()
 
 
 cpdef void cleanup_threads_float() except*:
     """See `fftwf_cleanup_threads`."""
-    fftwf_cleanup_threads()
+    with nogil:
+        fftwf_cleanup_threads()
 
 
 cpdef void destroy_plan_double(intptr_t plan) except*:
     """See `fftw_destroy_plan`."""
-    fftw_destroy_plan(<fftw_plan>plan)
+    with nogil:
+        fftw_destroy_plan(<fftw_plan>plan)
 
 
 cpdef void destroy_plan_float(intptr_t plan) except*:
     """See `fftwf_destroy_plan`."""
-    fftwf_destroy_plan(<fftwf_plan>plan)
+    with nogil:
+        fftwf_destroy_plan(<fftwf_plan>plan)

@@ -13,7 +13,9 @@ from itertools import chain
 from ...internal import formatters, tensor_wrapper
 from .data import WHITESPACE_UNICODE
 
-DISALLOWED_LABELS = {".", "-", ">"}
+# A comma separates input terms, so it can never be a mode label. Listing it here
+# is what makes it an error in the output term, where nothing consumes it.
+DISALLOWED_LABELS = {".", "-", ">", ","}
 native_to_str = lambda native: "'" + "".join(s if s is not Ellipsis else "..." for s in native) + "'"
 
 
@@ -95,11 +97,20 @@ expression.""")
             f"{location}: {native_to_str(inputs[location])}" for location, predicate in enumerate(checks) if predicate is False
         ]
         incorrect = formatters.array2string(incorrect)
-        message = f"""Incorrect term.
+        message = f"""Incorrect input term.
 Whitespace characters and characters from the set {DISALLOWED_LABELS} cannot be
 used as mode labels in a summation expression.
-The incorrectly specified terms as a sequence of "position: term" are:
+The incorrectly specified input terms as a sequence of "position: term" are:
 \n{incorrect}"""
+        raise ValueError(message)
+
+    # The output is a single term, so nothing splits it on ',' the way the input
+    # section is split. Without this check a comma there becomes a mode label.
+    if output is not None and not check_single(output):
+        message = f"""Incorrect output term.
+Whitespace characters and characters from the set {DISALLOWED_LABELS} cannot be
+used as mode labels in a summation expression.
+The incorrectly specified output term is: {native_to_str(output)}"""
         raise ValueError(message)
 
     return inputs, output
@@ -164,8 +175,13 @@ is: \n{mismatch}"""
 def map_modes(user_inputs, user_output, num_extra_labels, morpher):
     """
     Map modes in user-defined inputs and output to ordinals, leaving ellipsis
-    for later processing. Create extra mode labels in anticipation of ellipsis
-    replacement. Create the forward as well as inverse maps.
+    for later processing. Character mode labels in the ASCII range are converted
+    to their ASCII integer equivalent (e.g., 'i' -> 105) so that the ids passed
+    to cuTENSOR(Mp) can be printed with char() (e.g. cuTENSORMp assumes printable
+    ASCII modes in its log path). Non-ASCII labels receive sequential ids placed
+    above all used code points to avoid collision. Create extra mode labels in
+    anticipation of ellipsis replacement. Create the forward as well as inverse
+    maps.
 
     Args:
         user_inputs: Einsum expression in "neutral format"
@@ -181,13 +197,18 @@ def map_modes(user_inputs, user_output, num_extra_labels, morpher):
             reverse map, largest label).
     """
 
-    ordinal = 0
-    mode_map_user_to_ord = {}
-    for modes in user_inputs:
-        for mode in modes:
-            if mode not in mode_map_user_to_ord:
-                mode_map_user_to_ord[mode] = ordinal
-                ordinal += 1
+    # Distinct labels in order of first appearance.
+    labels = list(dict.fromkeys(chain(*user_inputs)))
+
+    # ASCII character labels map to their ASCII integer equivalent (e.g., 'i' -> 105).
+    # Non-character labels map to sequential ids starting just above every used code point.
+    char_labels = [mode for mode in labels if isinstance(mode, str) and len(mode) == 1 and mode.isascii()]
+    mode_map_user_to_ord = {mode: ord(mode) for mode in char_labels}
+    ordinal = max(mode_map_user_to_ord.values(), default=-1) + 1
+    for mode in labels:
+        if mode not in mode_map_user_to_ord:
+            mode_map_user_to_ord[mode] = ordinal
+            ordinal += 1
 
     mode_map_user_to_ord.update((f"__{i}__", i) for i in range(ordinal, ordinal + num_extra_labels))
     label_end = ordinal + num_extra_labels

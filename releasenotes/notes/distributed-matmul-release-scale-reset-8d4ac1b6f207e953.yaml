@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    After ``release_operands()``, distributed advanced matmul's ``reset_operands()``
+    now correctly raises ``ValueError`` if any required operand scale is missing from
+    ``quantization_scales``.

@@ -58,18 +58,20 @@ order on the release-notes page:
 | ------------------ | ----------------- | ------------------------------------------------------- |
 | Prelude            | `release_summary` | A short paragraph describing the release theme          |
 | Breaking Changes   | `api`             | Backwards-incompatible API changes                      |
-| Deprecations       | `deprecations`    | APIs newly marked deprecated                            |
+| Deprecations       | `deprecations`    | APIs newly marked deprecated (announce future breaks)   |
 | New Features       | `features`        | User-visible additions                                  |
 | Bugs Fixed         | `fixes`           | User-visible bug fixes                                  |
 | Known Issues       | `issues`          | Unfixed problems users should be aware of               |
 | Security Issues    | `security`        | CVE-class fixes and disclosures                         |
 | Documentation Changes | `doc`          | Notable documentation updates                           |
+| Dependency Changes | `dependencies`    | Changes to supported versions of dependencies           |
 
-Each section's body is a YAML list. Use `|` for multi-line entries so
-RST formatting is preserved:
+Except for `release_summary`, each section's body is a YAML list. Use `|` for multi-line
+entries so RST formatting is preserved:
 
 ```yaml
 ---
+release_summary: There were many great changes in this release!
 features:
   - |
     Add :py:func:`nvmath.fft.fft` support for FP8 input tensors on
@@ -83,8 +85,8 @@ The chosen section also drives the semver bump heuristic (see
 
 - `api` → major bump
 - `features`, `deprecations` → minor bump
-- `fixes`, `security`, `doc` → patch bump
-- `issues` → no bump (known issues do not warrant a release)
+- `fixes`, `security`, `dependencies` → patch bump
+- `issues`, `doc` → no bump
 
 ---
 
@@ -102,9 +104,9 @@ cause notes to be attributed to the wrong release or omitted entirely.
 | Release tag          | `vX.Y.Z` with optional PEP 440 pre-release      | `v0.10.0`, `v0.10.1`, `v1.0.0`      |
 | Pre-release tag      | `vX.Y.Z` + `aN` / `bN` / `rcN`                  | `v0.10.0rc0`, `v0.10.0rc1`, `v1.0.0b1` |
 
-Reno strips the pre-release suffix (`aN` / `bN` / `rcN`) when bucketing
-notes, so `v0.10.0rc0`, `v0.10.0rc1`, and `v0.10.0` all collapse under a
-single "v0.10.0" heading on the rendered notes page.
+Once a release tag is created, reno will collapse all pre-release tags into a
+single-heading. For example, `v0.10.0rc0` and `v0.10.0rc1` will be collected separately
+until `v0.10.0` is created. Then all three will be collected together.
 
 ### Branching procedure
 
@@ -156,6 +158,23 @@ git push origin release-0.10.x v0.10.0
 No `reno build` step exists — reno renders notes live at docs-build
 time from git history plus the YAML fragments. Tagging is the entire
 release operation as far as release notes are concerned.
+
+### Main branch clean-up
+
+After a note is included in a release, it is no longer needed on the main branch. Remove
+already-used notes (and only already-used notes) by using git to remove the notes from the
+release branch, then cherry-picking the removals to the main branch. The notes should remain
+on the release branch so that the docs may be regenerated.
+
+```bash
+git switch release-0.10.x
+git rm releasenotes/notes/*
+git commit -m "DOC: Remove all notes shipped in v0.10.0"
+git switch main
+git cherry-pick -x release-0.10.x
+git switch release-0.10.x
+git revert --no-edit HEAD
+```
 
 ### Patch releases
 

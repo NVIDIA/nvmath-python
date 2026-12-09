@@ -2,47 +2,68 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
-
-from libc.stdint cimport intptr_t, uintptr_t
-
-import threading
-
-from .utils import FunctionNotFoundError, NotSupportedError
-
-from cuda.pathfinder import load_nvidia_dynamic_lib
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
 
-###############################################################################
-# Extern
-###############################################################################
+# <<<< PREAMBLE CONTENT >>>>
 
-# You must 'from .utils import NotSupportedError' before using this template
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+)
 
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlopen "dlopen"(const char*, int) nogil
+    const char* _cyb_dlerror "dlerror"() nogil
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    enum: _cyb_RTLD_NOW "RTLD_NOW"
+    enum: _cyb_RTLD_GLOBAL "RTLD_GLOBAL"
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
 
-cdef int get_cuda_version():
+import threading as _cyb_threading
+
+cdef int _cyb_get_cuda_version():
     cdef void* handle = NULL
     cdef int err, driver_ver = 0
 
     # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
+    handle = _cyb_dlopen('libcuda.so.1', _cyb_RTLD_NOW | _cyb_RTLD_GLOBAL)
     if handle == NULL:
-        err_msg = dlerror()
+        err_msg = _cyb_dlerror()
         raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
+    cuDriverGetVersion = _cyb_dlsym(handle, "cuDriverGetVersion")
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -51,14 +72,22 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cusolverSp_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusolverSp_init = False
 
 cdef void* __cusolverSpCreate = NULL
 cdef void* __cusolverSpDestroy = NULL
@@ -123,476 +152,465 @@ cdef void* __cusolverSpDcsrqrsvBatched = NULL
 cdef void* __cusolverSpCcsrqrsvBatched = NULL
 cdef void* __cusolverSpZcsrqrsvBatched = NULL
 
-
-cdef void* load_library(const int driver_ver) except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusolver")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cusolverSp() except -1 nogil:
-    global __py_cusolverSp_init
-    if __py_cusolverSp_init:
-        return 0
-
+cdef int _init_cusolverSp() except -1 nogil:
+    global _cyb___py_cusolverSp_init
     cdef void* handle = NULL
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusolverSp_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusolverSp_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load function
+        driver_ver = _cyb_get_cuda_version()
         global __cusolverSpCreate
-        __cusolverSpCreate = dlsym(RTLD_DEFAULT, 'cusolverSpCreate')
+        __cusolverSpCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCreate')
         if __cusolverSpCreate == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCreate = dlsym(handle, 'cusolverSpCreate')
+            __cusolverSpCreate = _cyb_dlsym(handle, 'cusolverSpCreate')
 
         global __cusolverSpDestroy
-        __cusolverSpDestroy = dlsym(RTLD_DEFAULT, 'cusolverSpDestroy')
+        __cusolverSpDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDestroy')
         if __cusolverSpDestroy == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDestroy = dlsym(handle, 'cusolverSpDestroy')
+            __cusolverSpDestroy = _cyb_dlsym(handle, 'cusolverSpDestroy')
 
         global __cusolverSpSetStream
-        __cusolverSpSetStream = dlsym(RTLD_DEFAULT, 'cusolverSpSetStream')
+        __cusolverSpSetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpSetStream')
         if __cusolverSpSetStream == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpSetStream = dlsym(handle, 'cusolverSpSetStream')
+            __cusolverSpSetStream = _cyb_dlsym(handle, 'cusolverSpSetStream')
 
         global __cusolverSpGetStream
-        __cusolverSpGetStream = dlsym(RTLD_DEFAULT, 'cusolverSpGetStream')
+        __cusolverSpGetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpGetStream')
         if __cusolverSpGetStream == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpGetStream = dlsym(handle, 'cusolverSpGetStream')
+            __cusolverSpGetStream = _cyb_dlsym(handle, 'cusolverSpGetStream')
 
         global __cusolverSpXcsrissymHost
-        __cusolverSpXcsrissymHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrissymHost')
+        __cusolverSpXcsrissymHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrissymHost')
         if __cusolverSpXcsrissymHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrissymHost = dlsym(handle, 'cusolverSpXcsrissymHost')
+            __cusolverSpXcsrissymHost = _cyb_dlsym(handle, 'cusolverSpXcsrissymHost')
 
         global __cusolverSpScsrlsvluHost
-        __cusolverSpScsrlsvluHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsrlsvluHost')
+        __cusolverSpScsrlsvluHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrlsvluHost')
         if __cusolverSpScsrlsvluHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrlsvluHost = dlsym(handle, 'cusolverSpScsrlsvluHost')
+            __cusolverSpScsrlsvluHost = _cyb_dlsym(handle, 'cusolverSpScsrlsvluHost')
 
         global __cusolverSpDcsrlsvluHost
-        __cusolverSpDcsrlsvluHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrlsvluHost')
+        __cusolverSpDcsrlsvluHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrlsvluHost')
         if __cusolverSpDcsrlsvluHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrlsvluHost = dlsym(handle, 'cusolverSpDcsrlsvluHost')
+            __cusolverSpDcsrlsvluHost = _cyb_dlsym(handle, 'cusolverSpDcsrlsvluHost')
 
         global __cusolverSpCcsrlsvluHost
-        __cusolverSpCcsrlsvluHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrlsvluHost')
+        __cusolverSpCcsrlsvluHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrlsvluHost')
         if __cusolverSpCcsrlsvluHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrlsvluHost = dlsym(handle, 'cusolverSpCcsrlsvluHost')
+            __cusolverSpCcsrlsvluHost = _cyb_dlsym(handle, 'cusolverSpCcsrlsvluHost')
 
         global __cusolverSpZcsrlsvluHost
-        __cusolverSpZcsrlsvluHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrlsvluHost')
+        __cusolverSpZcsrlsvluHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrlsvluHost')
         if __cusolverSpZcsrlsvluHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrlsvluHost = dlsym(handle, 'cusolverSpZcsrlsvluHost')
+            __cusolverSpZcsrlsvluHost = _cyb_dlsym(handle, 'cusolverSpZcsrlsvluHost')
 
         global __cusolverSpScsrlsvqr
-        __cusolverSpScsrlsvqr = dlsym(RTLD_DEFAULT, 'cusolverSpScsrlsvqr')
+        __cusolverSpScsrlsvqr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrlsvqr')
         if __cusolverSpScsrlsvqr == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrlsvqr = dlsym(handle, 'cusolverSpScsrlsvqr')
+            __cusolverSpScsrlsvqr = _cyb_dlsym(handle, 'cusolverSpScsrlsvqr')
 
         global __cusolverSpDcsrlsvqr
-        __cusolverSpDcsrlsvqr = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrlsvqr')
+        __cusolverSpDcsrlsvqr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrlsvqr')
         if __cusolverSpDcsrlsvqr == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrlsvqr = dlsym(handle, 'cusolverSpDcsrlsvqr')
+            __cusolverSpDcsrlsvqr = _cyb_dlsym(handle, 'cusolverSpDcsrlsvqr')
 
         global __cusolverSpCcsrlsvqr
-        __cusolverSpCcsrlsvqr = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrlsvqr')
+        __cusolverSpCcsrlsvqr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrlsvqr')
         if __cusolverSpCcsrlsvqr == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrlsvqr = dlsym(handle, 'cusolverSpCcsrlsvqr')
+            __cusolverSpCcsrlsvqr = _cyb_dlsym(handle, 'cusolverSpCcsrlsvqr')
 
         global __cusolverSpZcsrlsvqr
-        __cusolverSpZcsrlsvqr = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrlsvqr')
+        __cusolverSpZcsrlsvqr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrlsvqr')
         if __cusolverSpZcsrlsvqr == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrlsvqr = dlsym(handle, 'cusolverSpZcsrlsvqr')
+            __cusolverSpZcsrlsvqr = _cyb_dlsym(handle, 'cusolverSpZcsrlsvqr')
 
         global __cusolverSpScsrlsvqrHost
-        __cusolverSpScsrlsvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsrlsvqrHost')
+        __cusolverSpScsrlsvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrlsvqrHost')
         if __cusolverSpScsrlsvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrlsvqrHost = dlsym(handle, 'cusolverSpScsrlsvqrHost')
+            __cusolverSpScsrlsvqrHost = _cyb_dlsym(handle, 'cusolverSpScsrlsvqrHost')
 
         global __cusolverSpDcsrlsvqrHost
-        __cusolverSpDcsrlsvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrlsvqrHost')
+        __cusolverSpDcsrlsvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrlsvqrHost')
         if __cusolverSpDcsrlsvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrlsvqrHost = dlsym(handle, 'cusolverSpDcsrlsvqrHost')
+            __cusolverSpDcsrlsvqrHost = _cyb_dlsym(handle, 'cusolverSpDcsrlsvqrHost')
 
         global __cusolverSpCcsrlsvqrHost
-        __cusolverSpCcsrlsvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrlsvqrHost')
+        __cusolverSpCcsrlsvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrlsvqrHost')
         if __cusolverSpCcsrlsvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrlsvqrHost = dlsym(handle, 'cusolverSpCcsrlsvqrHost')
+            __cusolverSpCcsrlsvqrHost = _cyb_dlsym(handle, 'cusolverSpCcsrlsvqrHost')
 
         global __cusolverSpZcsrlsvqrHost
-        __cusolverSpZcsrlsvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrlsvqrHost')
+        __cusolverSpZcsrlsvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrlsvqrHost')
         if __cusolverSpZcsrlsvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrlsvqrHost = dlsym(handle, 'cusolverSpZcsrlsvqrHost')
+            __cusolverSpZcsrlsvqrHost = _cyb_dlsym(handle, 'cusolverSpZcsrlsvqrHost')
 
         global __cusolverSpScsrlsvcholHost
-        __cusolverSpScsrlsvcholHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsrlsvcholHost')
+        __cusolverSpScsrlsvcholHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrlsvcholHost')
         if __cusolverSpScsrlsvcholHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrlsvcholHost = dlsym(handle, 'cusolverSpScsrlsvcholHost')
+            __cusolverSpScsrlsvcholHost = _cyb_dlsym(handle, 'cusolverSpScsrlsvcholHost')
 
         global __cusolverSpDcsrlsvcholHost
-        __cusolverSpDcsrlsvcholHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrlsvcholHost')
+        __cusolverSpDcsrlsvcholHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrlsvcholHost')
         if __cusolverSpDcsrlsvcholHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrlsvcholHost = dlsym(handle, 'cusolverSpDcsrlsvcholHost')
+            __cusolverSpDcsrlsvcholHost = _cyb_dlsym(handle, 'cusolverSpDcsrlsvcholHost')
 
         global __cusolverSpCcsrlsvcholHost
-        __cusolverSpCcsrlsvcholHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrlsvcholHost')
+        __cusolverSpCcsrlsvcholHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrlsvcholHost')
         if __cusolverSpCcsrlsvcholHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrlsvcholHost = dlsym(handle, 'cusolverSpCcsrlsvcholHost')
+            __cusolverSpCcsrlsvcholHost = _cyb_dlsym(handle, 'cusolverSpCcsrlsvcholHost')
 
         global __cusolverSpZcsrlsvcholHost
-        __cusolverSpZcsrlsvcholHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrlsvcholHost')
+        __cusolverSpZcsrlsvcholHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrlsvcholHost')
         if __cusolverSpZcsrlsvcholHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrlsvcholHost = dlsym(handle, 'cusolverSpZcsrlsvcholHost')
+            __cusolverSpZcsrlsvcholHost = _cyb_dlsym(handle, 'cusolverSpZcsrlsvcholHost')
 
         global __cusolverSpScsrlsvchol
-        __cusolverSpScsrlsvchol = dlsym(RTLD_DEFAULT, 'cusolverSpScsrlsvchol')
+        __cusolverSpScsrlsvchol = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrlsvchol')
         if __cusolverSpScsrlsvchol == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrlsvchol = dlsym(handle, 'cusolverSpScsrlsvchol')
+            __cusolverSpScsrlsvchol = _cyb_dlsym(handle, 'cusolverSpScsrlsvchol')
 
         global __cusolverSpDcsrlsvchol
-        __cusolverSpDcsrlsvchol = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrlsvchol')
+        __cusolverSpDcsrlsvchol = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrlsvchol')
         if __cusolverSpDcsrlsvchol == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrlsvchol = dlsym(handle, 'cusolverSpDcsrlsvchol')
+            __cusolverSpDcsrlsvchol = _cyb_dlsym(handle, 'cusolverSpDcsrlsvchol')
 
         global __cusolverSpCcsrlsvchol
-        __cusolverSpCcsrlsvchol = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrlsvchol')
+        __cusolverSpCcsrlsvchol = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrlsvchol')
         if __cusolverSpCcsrlsvchol == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrlsvchol = dlsym(handle, 'cusolverSpCcsrlsvchol')
+            __cusolverSpCcsrlsvchol = _cyb_dlsym(handle, 'cusolverSpCcsrlsvchol')
 
         global __cusolverSpZcsrlsvchol
-        __cusolverSpZcsrlsvchol = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrlsvchol')
+        __cusolverSpZcsrlsvchol = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrlsvchol')
         if __cusolverSpZcsrlsvchol == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrlsvchol = dlsym(handle, 'cusolverSpZcsrlsvchol')
+            __cusolverSpZcsrlsvchol = _cyb_dlsym(handle, 'cusolverSpZcsrlsvchol')
 
         global __cusolverSpScsrlsqvqrHost
-        __cusolverSpScsrlsqvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsrlsqvqrHost')
+        __cusolverSpScsrlsqvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrlsqvqrHost')
         if __cusolverSpScsrlsqvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrlsqvqrHost = dlsym(handle, 'cusolverSpScsrlsqvqrHost')
+            __cusolverSpScsrlsqvqrHost = _cyb_dlsym(handle, 'cusolverSpScsrlsqvqrHost')
 
         global __cusolverSpDcsrlsqvqrHost
-        __cusolverSpDcsrlsqvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrlsqvqrHost')
+        __cusolverSpDcsrlsqvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrlsqvqrHost')
         if __cusolverSpDcsrlsqvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrlsqvqrHost = dlsym(handle, 'cusolverSpDcsrlsqvqrHost')
+            __cusolverSpDcsrlsqvqrHost = _cyb_dlsym(handle, 'cusolverSpDcsrlsqvqrHost')
 
         global __cusolverSpCcsrlsqvqrHost
-        __cusolverSpCcsrlsqvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrlsqvqrHost')
+        __cusolverSpCcsrlsqvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrlsqvqrHost')
         if __cusolverSpCcsrlsqvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrlsqvqrHost = dlsym(handle, 'cusolverSpCcsrlsqvqrHost')
+            __cusolverSpCcsrlsqvqrHost = _cyb_dlsym(handle, 'cusolverSpCcsrlsqvqrHost')
 
         global __cusolverSpZcsrlsqvqrHost
-        __cusolverSpZcsrlsqvqrHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrlsqvqrHost')
+        __cusolverSpZcsrlsqvqrHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrlsqvqrHost')
         if __cusolverSpZcsrlsqvqrHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrlsqvqrHost = dlsym(handle, 'cusolverSpZcsrlsqvqrHost')
+            __cusolverSpZcsrlsqvqrHost = _cyb_dlsym(handle, 'cusolverSpZcsrlsqvqrHost')
 
         global __cusolverSpScsreigvsiHost
-        __cusolverSpScsreigvsiHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsreigvsiHost')
+        __cusolverSpScsreigvsiHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsreigvsiHost')
         if __cusolverSpScsreigvsiHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsreigvsiHost = dlsym(handle, 'cusolverSpScsreigvsiHost')
+            __cusolverSpScsreigvsiHost = _cyb_dlsym(handle, 'cusolverSpScsreigvsiHost')
 
         global __cusolverSpDcsreigvsiHost
-        __cusolverSpDcsreigvsiHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsreigvsiHost')
+        __cusolverSpDcsreigvsiHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsreigvsiHost')
         if __cusolverSpDcsreigvsiHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsreigvsiHost = dlsym(handle, 'cusolverSpDcsreigvsiHost')
+            __cusolverSpDcsreigvsiHost = _cyb_dlsym(handle, 'cusolverSpDcsreigvsiHost')
 
         global __cusolverSpCcsreigvsiHost
-        __cusolverSpCcsreigvsiHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsreigvsiHost')
+        __cusolverSpCcsreigvsiHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsreigvsiHost')
         if __cusolverSpCcsreigvsiHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsreigvsiHost = dlsym(handle, 'cusolverSpCcsreigvsiHost')
+            __cusolverSpCcsreigvsiHost = _cyb_dlsym(handle, 'cusolverSpCcsreigvsiHost')
 
         global __cusolverSpZcsreigvsiHost
-        __cusolverSpZcsreigvsiHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsreigvsiHost')
+        __cusolverSpZcsreigvsiHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsreigvsiHost')
         if __cusolverSpZcsreigvsiHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsreigvsiHost = dlsym(handle, 'cusolverSpZcsreigvsiHost')
+            __cusolverSpZcsreigvsiHost = _cyb_dlsym(handle, 'cusolverSpZcsreigvsiHost')
 
         global __cusolverSpScsreigvsi
-        __cusolverSpScsreigvsi = dlsym(RTLD_DEFAULT, 'cusolverSpScsreigvsi')
+        __cusolverSpScsreigvsi = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsreigvsi')
         if __cusolverSpScsreigvsi == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsreigvsi = dlsym(handle, 'cusolverSpScsreigvsi')
+            __cusolverSpScsreigvsi = _cyb_dlsym(handle, 'cusolverSpScsreigvsi')
 
         global __cusolverSpDcsreigvsi
-        __cusolverSpDcsreigvsi = dlsym(RTLD_DEFAULT, 'cusolverSpDcsreigvsi')
+        __cusolverSpDcsreigvsi = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsreigvsi')
         if __cusolverSpDcsreigvsi == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsreigvsi = dlsym(handle, 'cusolverSpDcsreigvsi')
+            __cusolverSpDcsreigvsi = _cyb_dlsym(handle, 'cusolverSpDcsreigvsi')
 
         global __cusolverSpCcsreigvsi
-        __cusolverSpCcsreigvsi = dlsym(RTLD_DEFAULT, 'cusolverSpCcsreigvsi')
+        __cusolverSpCcsreigvsi = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsreigvsi')
         if __cusolverSpCcsreigvsi == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsreigvsi = dlsym(handle, 'cusolverSpCcsreigvsi')
+            __cusolverSpCcsreigvsi = _cyb_dlsym(handle, 'cusolverSpCcsreigvsi')
 
         global __cusolverSpZcsreigvsi
-        __cusolverSpZcsreigvsi = dlsym(RTLD_DEFAULT, 'cusolverSpZcsreigvsi')
+        __cusolverSpZcsreigvsi = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsreigvsi')
         if __cusolverSpZcsreigvsi == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsreigvsi = dlsym(handle, 'cusolverSpZcsreigvsi')
+            __cusolverSpZcsreigvsi = _cyb_dlsym(handle, 'cusolverSpZcsreigvsi')
 
         global __cusolverSpScsreigsHost
-        __cusolverSpScsreigsHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsreigsHost')
+        __cusolverSpScsreigsHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsreigsHost')
         if __cusolverSpScsreigsHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsreigsHost = dlsym(handle, 'cusolverSpScsreigsHost')
+            __cusolverSpScsreigsHost = _cyb_dlsym(handle, 'cusolverSpScsreigsHost')
 
         global __cusolverSpDcsreigsHost
-        __cusolverSpDcsreigsHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsreigsHost')
+        __cusolverSpDcsreigsHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsreigsHost')
         if __cusolverSpDcsreigsHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsreigsHost = dlsym(handle, 'cusolverSpDcsreigsHost')
+            __cusolverSpDcsreigsHost = _cyb_dlsym(handle, 'cusolverSpDcsreigsHost')
 
         global __cusolverSpCcsreigsHost
-        __cusolverSpCcsreigsHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsreigsHost')
+        __cusolverSpCcsreigsHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsreigsHost')
         if __cusolverSpCcsreigsHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsreigsHost = dlsym(handle, 'cusolverSpCcsreigsHost')
+            __cusolverSpCcsreigsHost = _cyb_dlsym(handle, 'cusolverSpCcsreigsHost')
 
         global __cusolverSpZcsreigsHost
-        __cusolverSpZcsreigsHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsreigsHost')
+        __cusolverSpZcsreigsHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsreigsHost')
         if __cusolverSpZcsreigsHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsreigsHost = dlsym(handle, 'cusolverSpZcsreigsHost')
+            __cusolverSpZcsreigsHost = _cyb_dlsym(handle, 'cusolverSpZcsreigsHost')
 
         global __cusolverSpXcsrsymrcmHost
-        __cusolverSpXcsrsymrcmHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrsymrcmHost')
+        __cusolverSpXcsrsymrcmHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrsymrcmHost')
         if __cusolverSpXcsrsymrcmHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrsymrcmHost = dlsym(handle, 'cusolverSpXcsrsymrcmHost')
+            __cusolverSpXcsrsymrcmHost = _cyb_dlsym(handle, 'cusolverSpXcsrsymrcmHost')
 
         global __cusolverSpXcsrsymmdqHost
-        __cusolverSpXcsrsymmdqHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrsymmdqHost')
+        __cusolverSpXcsrsymmdqHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrsymmdqHost')
         if __cusolverSpXcsrsymmdqHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrsymmdqHost = dlsym(handle, 'cusolverSpXcsrsymmdqHost')
+            __cusolverSpXcsrsymmdqHost = _cyb_dlsym(handle, 'cusolverSpXcsrsymmdqHost')
 
         global __cusolverSpXcsrsymamdHost
-        __cusolverSpXcsrsymamdHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrsymamdHost')
+        __cusolverSpXcsrsymamdHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrsymamdHost')
         if __cusolverSpXcsrsymamdHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrsymamdHost = dlsym(handle, 'cusolverSpXcsrsymamdHost')
+            __cusolverSpXcsrsymamdHost = _cyb_dlsym(handle, 'cusolverSpXcsrsymamdHost')
 
         global __cusolverSpXcsrmetisndHost
-        __cusolverSpXcsrmetisndHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrmetisndHost')
+        __cusolverSpXcsrmetisndHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrmetisndHost')
         if __cusolverSpXcsrmetisndHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrmetisndHost = dlsym(handle, 'cusolverSpXcsrmetisndHost')
+            __cusolverSpXcsrmetisndHost = _cyb_dlsym(handle, 'cusolverSpXcsrmetisndHost')
 
         global __cusolverSpScsrzfdHost
-        __cusolverSpScsrzfdHost = dlsym(RTLD_DEFAULT, 'cusolverSpScsrzfdHost')
+        __cusolverSpScsrzfdHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrzfdHost')
         if __cusolverSpScsrzfdHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrzfdHost = dlsym(handle, 'cusolverSpScsrzfdHost')
+            __cusolverSpScsrzfdHost = _cyb_dlsym(handle, 'cusolverSpScsrzfdHost')
 
         global __cusolverSpDcsrzfdHost
-        __cusolverSpDcsrzfdHost = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrzfdHost')
+        __cusolverSpDcsrzfdHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrzfdHost')
         if __cusolverSpDcsrzfdHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrzfdHost = dlsym(handle, 'cusolverSpDcsrzfdHost')
+            __cusolverSpDcsrzfdHost = _cyb_dlsym(handle, 'cusolverSpDcsrzfdHost')
 
         global __cusolverSpCcsrzfdHost
-        __cusolverSpCcsrzfdHost = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrzfdHost')
+        __cusolverSpCcsrzfdHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrzfdHost')
         if __cusolverSpCcsrzfdHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrzfdHost = dlsym(handle, 'cusolverSpCcsrzfdHost')
+            __cusolverSpCcsrzfdHost = _cyb_dlsym(handle, 'cusolverSpCcsrzfdHost')
 
         global __cusolverSpZcsrzfdHost
-        __cusolverSpZcsrzfdHost = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrzfdHost')
+        __cusolverSpZcsrzfdHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrzfdHost')
         if __cusolverSpZcsrzfdHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrzfdHost = dlsym(handle, 'cusolverSpZcsrzfdHost')
+            __cusolverSpZcsrzfdHost = _cyb_dlsym(handle, 'cusolverSpZcsrzfdHost')
 
         global __cusolverSpXcsrperm_bufferSizeHost
-        __cusolverSpXcsrperm_bufferSizeHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrperm_bufferSizeHost')
+        __cusolverSpXcsrperm_bufferSizeHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrperm_bufferSizeHost')
         if __cusolverSpXcsrperm_bufferSizeHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrperm_bufferSizeHost = dlsym(handle, 'cusolverSpXcsrperm_bufferSizeHost')
+            __cusolverSpXcsrperm_bufferSizeHost = _cyb_dlsym(handle, 'cusolverSpXcsrperm_bufferSizeHost')
 
         global __cusolverSpXcsrpermHost
-        __cusolverSpXcsrpermHost = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrpermHost')
+        __cusolverSpXcsrpermHost = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrpermHost')
         if __cusolverSpXcsrpermHost == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrpermHost = dlsym(handle, 'cusolverSpXcsrpermHost')
+            __cusolverSpXcsrpermHost = _cyb_dlsym(handle, 'cusolverSpXcsrpermHost')
 
         global __cusolverSpCreateCsrqrInfo
-        __cusolverSpCreateCsrqrInfo = dlsym(RTLD_DEFAULT, 'cusolverSpCreateCsrqrInfo')
+        __cusolverSpCreateCsrqrInfo = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCreateCsrqrInfo')
         if __cusolverSpCreateCsrqrInfo == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCreateCsrqrInfo = dlsym(handle, 'cusolverSpCreateCsrqrInfo')
+            __cusolverSpCreateCsrqrInfo = _cyb_dlsym(handle, 'cusolverSpCreateCsrqrInfo')
 
         global __cusolverSpDestroyCsrqrInfo
-        __cusolverSpDestroyCsrqrInfo = dlsym(RTLD_DEFAULT, 'cusolverSpDestroyCsrqrInfo')
+        __cusolverSpDestroyCsrqrInfo = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDestroyCsrqrInfo')
         if __cusolverSpDestroyCsrqrInfo == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDestroyCsrqrInfo = dlsym(handle, 'cusolverSpDestroyCsrqrInfo')
+            __cusolverSpDestroyCsrqrInfo = _cyb_dlsym(handle, 'cusolverSpDestroyCsrqrInfo')
 
         global __cusolverSpXcsrqrAnalysisBatched
-        __cusolverSpXcsrqrAnalysisBatched = dlsym(RTLD_DEFAULT, 'cusolverSpXcsrqrAnalysisBatched')
+        __cusolverSpXcsrqrAnalysisBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpXcsrqrAnalysisBatched')
         if __cusolverSpXcsrqrAnalysisBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpXcsrqrAnalysisBatched = dlsym(handle, 'cusolverSpXcsrqrAnalysisBatched')
+            __cusolverSpXcsrqrAnalysisBatched = _cyb_dlsym(handle, 'cusolverSpXcsrqrAnalysisBatched')
 
         global __cusolverSpScsrqrBufferInfoBatched
-        __cusolverSpScsrqrBufferInfoBatched = dlsym(RTLD_DEFAULT, 'cusolverSpScsrqrBufferInfoBatched')
+        __cusolverSpScsrqrBufferInfoBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrqrBufferInfoBatched')
         if __cusolverSpScsrqrBufferInfoBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrqrBufferInfoBatched = dlsym(handle, 'cusolverSpScsrqrBufferInfoBatched')
+            __cusolverSpScsrqrBufferInfoBatched = _cyb_dlsym(handle, 'cusolverSpScsrqrBufferInfoBatched')
 
         global __cusolverSpDcsrqrBufferInfoBatched
-        __cusolverSpDcsrqrBufferInfoBatched = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrqrBufferInfoBatched')
+        __cusolverSpDcsrqrBufferInfoBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrqrBufferInfoBatched')
         if __cusolverSpDcsrqrBufferInfoBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrqrBufferInfoBatched = dlsym(handle, 'cusolverSpDcsrqrBufferInfoBatched')
+            __cusolverSpDcsrqrBufferInfoBatched = _cyb_dlsym(handle, 'cusolverSpDcsrqrBufferInfoBatched')
 
         global __cusolverSpCcsrqrBufferInfoBatched
-        __cusolverSpCcsrqrBufferInfoBatched = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrqrBufferInfoBatched')
+        __cusolverSpCcsrqrBufferInfoBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrqrBufferInfoBatched')
         if __cusolverSpCcsrqrBufferInfoBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrqrBufferInfoBatched = dlsym(handle, 'cusolverSpCcsrqrBufferInfoBatched')
+            __cusolverSpCcsrqrBufferInfoBatched = _cyb_dlsym(handle, 'cusolverSpCcsrqrBufferInfoBatched')
 
         global __cusolverSpZcsrqrBufferInfoBatched
-        __cusolverSpZcsrqrBufferInfoBatched = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrqrBufferInfoBatched')
+        __cusolverSpZcsrqrBufferInfoBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrqrBufferInfoBatched')
         if __cusolverSpZcsrqrBufferInfoBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrqrBufferInfoBatched = dlsym(handle, 'cusolverSpZcsrqrBufferInfoBatched')
+            __cusolverSpZcsrqrBufferInfoBatched = _cyb_dlsym(handle, 'cusolverSpZcsrqrBufferInfoBatched')
 
         global __cusolverSpScsrqrsvBatched
-        __cusolverSpScsrqrsvBatched = dlsym(RTLD_DEFAULT, 'cusolverSpScsrqrsvBatched')
+        __cusolverSpScsrqrsvBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpScsrqrsvBatched')
         if __cusolverSpScsrqrsvBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpScsrqrsvBatched = dlsym(handle, 'cusolverSpScsrqrsvBatched')
+            __cusolverSpScsrqrsvBatched = _cyb_dlsym(handle, 'cusolverSpScsrqrsvBatched')
 
         global __cusolverSpDcsrqrsvBatched
-        __cusolverSpDcsrqrsvBatched = dlsym(RTLD_DEFAULT, 'cusolverSpDcsrqrsvBatched')
+        __cusolverSpDcsrqrsvBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpDcsrqrsvBatched')
         if __cusolverSpDcsrqrsvBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpDcsrqrsvBatched = dlsym(handle, 'cusolverSpDcsrqrsvBatched')
+            __cusolverSpDcsrqrsvBatched = _cyb_dlsym(handle, 'cusolverSpDcsrqrsvBatched')
 
         global __cusolverSpCcsrqrsvBatched
-        __cusolverSpCcsrqrsvBatched = dlsym(RTLD_DEFAULT, 'cusolverSpCcsrqrsvBatched')
+        __cusolverSpCcsrqrsvBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpCcsrqrsvBatched')
         if __cusolverSpCcsrqrsvBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpCcsrqrsvBatched = dlsym(handle, 'cusolverSpCcsrqrsvBatched')
+            __cusolverSpCcsrqrsvBatched = _cyb_dlsym(handle, 'cusolverSpCcsrqrsvBatched')
 
         global __cusolverSpZcsrqrsvBatched
-        __cusolverSpZcsrqrsvBatched = dlsym(RTLD_DEFAULT, 'cusolverSpZcsrqrsvBatched')
+        __cusolverSpZcsrqrsvBatched = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverSpZcsrqrsvBatched')
         if __cusolverSpZcsrqrsvBatched == NULL:
             if handle == NULL:
                 handle = load_library(driver_ver)
-            __cusolverSpZcsrqrsvBatched = dlsym(handle, 'cusolverSpZcsrqrsvBatched')
+            __cusolverSpZcsrqrsvBatched = _cyb_dlsym(handle, 'cusolverSpZcsrqrsvBatched')
 
-        __py_cusolverSp_init = True
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusolverSp_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusolverSp() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusolverSp_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusolverSp()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusolverSp()
     cdef dict data = {}
-
     global __cusolverSpCreate
     data["__cusolverSpCreate"] = <intptr_t>__cusolverSpCreate
 
@@ -778,16 +796,22 @@ cpdef dict _inspect_function_pointers():
 
     global __cusolverSpZcsrqrsvBatched
     data["__cusolverSpZcsrqrsvBatched"] = <intptr_t>__cusolverSpZcsrqrsvBatched
-
-    func_ptrs = data
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library(const int driver_ver) except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusolver")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################

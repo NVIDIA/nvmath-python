@@ -1,0 +1,5 @@
+---
+dependencies:
+  - |
+    Added support for cuSOLVERMp up to and including 0.10 (distributed dense direct
+    solver).

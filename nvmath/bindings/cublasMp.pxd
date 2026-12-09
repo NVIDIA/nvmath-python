@@ -2,9 +2,20 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated with version 0.8.0, generator version 0.3.1.dev1303+g031f1197f. Do not modify it directly.
+# This code was automatically generated with version 0.8.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from .cycublasMp cimport *
 
@@ -13,12 +24,15 @@ from .cycublasMp cimport *
 # Types
 ###############################################################################
 
-ctypedef ncclComm_t ncclComm
+ctypedef ncclComm_t NcclComm
 ctypedef cublasMpHandle_t Handle
 ctypedef cublasMpGrid_t Grid
 ctypedef cublasMpMatrixDescriptor_t MatrixDescriptor
 ctypedef cublasMpMatmulDescriptor_t MatmulDescriptor
 ctypedef cublasMpLoggerCallback_t LoggerCallback
+
+# Backward-compatibility aliases for pre-UpperCamelCase opaque type names.
+ctypedef NcclComm ncclComm
 
 ctypedef cudaStream_t Stream
 ctypedef cudaDataType DataType

@@ -1,0 +1,6 @@
+---
+fixes:
+  - >
+    Fixed a failure in tensor contraction when calling ``execute()`` after
+    ``release_operands()`` and ``reset_operands()`` with an explicit host
+    ``out`` operand.

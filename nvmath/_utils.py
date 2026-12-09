@@ -5,6 +5,7 @@
 import logging
 import re
 import sys
+import threading
 from enum import IntEnum
 from functools import cache
 
@@ -86,27 +87,43 @@ PLATFORM_LINUX = sys.platform.startswith("linux")
 PLATFORM_WIN = sys.platform.startswith("win32")
 
 
+_preload_lock = threading.Lock()
+_libs_preloaded = False
+
+
 def module_init_force_cupy_lib_load():
     """
     Attempt to preload libraries at module import time. We want to do it before
     cupy, since it does not know how to properly search for libraries:
     https://github.com/cupy/cupy/issues/9127
     Fail silently if preload fails.
-    """
-    from nvmath.bindings import _internal
 
-    libs = ("cublas", "cufft", "curand", "cusolverDn", "cusparse", "cutensor")
-    for lib in libs:
+    Idempotent and thread-safe: called redundantly from more than one entry
+    point, and the "done" flag is only set after the preload below finishes.
+    """
+    global _libs_preloaded
+    if _libs_preloaded:
+        return
+    with _preload_lock:
+        if _libs_preloaded:
+            return
+
+        from nvmath.bindings import _internal
+
+        libs = ("cublas", "cufft", "curand", "cusolverDn", "cusparse", "cutensor")
+        for lib in libs:
+            try:
+                mod = getattr(_internal, lib)
+                mod._inspect_function_pointers()
+            except (_internal.utils.NotSupportedError, RuntimeError):
+                pass
+
         try:
-            mod = getattr(_internal, lib)
-            mod._inspect_function_pointers()
-        except (_internal.utils.NotSupportedError, RuntimeError):
+            pathfinder.load_nvidia_dynamic_lib("nvrtc")
+        except pathfinder.DynamicLibNotFoundError:
             pass
 
-    try:
-        pathfinder.load_nvidia_dynamic_lib("nvrtc")
-    except pathfinder.DynamicLibNotFoundError:
-        pass
+        _libs_preloaded = True
 
 
 @cache

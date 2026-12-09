@@ -40,6 +40,6 @@ cp.cuda.get_current_stream().synchronize()
 
 print(x)
 
-# Check if the result is numpy array as well.
+# Check if the result is CuPy ndarray as well.
 print(f"Inputs were of types {type(a)} and {type(b)} and the result is of type {type(x)}.")
 assert isinstance(x, cp.ndarray)

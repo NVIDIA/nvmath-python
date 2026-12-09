@@ -1,0 +1,6 @@
+---
+features:
+ - >
+  Generic matrix multiplications now automatically switch to ILP64 when a matrix
+  dimension, leading dimension, stride, or batch count exceeds the 32-bit integer limit.
+  ILP64 requires a cuBLAS (GPU) or NVPL BLAS (CPU) that provides the ``*_64`` functions.

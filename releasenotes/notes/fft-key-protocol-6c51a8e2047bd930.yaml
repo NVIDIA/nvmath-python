@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    Added ``nvmath.fft.FFTKey``, a hashable protocol for keys that identify FFT
+    problem specifications for caching and plan reuse.
+    The public FFT key API annotations now use this protocol.

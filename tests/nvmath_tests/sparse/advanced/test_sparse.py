@@ -205,6 +205,52 @@ def test_matrix_solve(framework, exec_space, operand_placement, sparse_array_typ
     check(a, b, x)
 
 
+@pytest.mark.parametrize(("package", "sparse_package"), [("numpy", "scipy.sparse"), ("cupy", "cupyx.scipy.sparse")])
+def test_matrix_solve_padded_rhs(package, sparse_package):
+    xp = pytest.importorskip(package)
+    sparse = pytest.importorskip(sparse_package)
+    a = 2 * sparse.eye(3, format="csr", dtype=xp.float64)
+    b = xp.full((6, 2), -123.0, order="F")[:3, :]
+    b[:, 0], b[:, 1] = 2, -4
+
+    x = nvmath.sparse.advanced.direct_solver(a, b)
+    xp.testing.assert_array_equal(x, b / 2)
+
+
+@pytest.mark.parametrize("hybrid_memory_mode", [False, True], ids=["cuda", "hybrid-memory"])
+@pytest.mark.parametrize(
+    ("package", "sparse_package", "batch_layout"),
+    [
+        ("numpy", "scipy.sparse", "sequence"),
+        ("cupy", "cupyx.scipy.sparse", "sequence"),
+        ("cupy", "cupyx.scipy.sparse", "tensor"),
+        ("cupy", "cupyx.scipy.sparse", "interleaved"),
+    ],
+)
+def test_batched_matrix_solve_padded_rhs(package, sparse_package, batch_layout, hybrid_memory_mode):
+    xp = pytest.importorskip(package)
+    sparse = pytest.importorskip(sparse_package)
+    batch_size, rows, columns = 4, 3, 2
+    scales = [2**i for i in range(batch_size)]
+    a = [scale * sparse.eye(rows, format="csr", dtype=xp.float64) for scale in scales]
+
+    if batch_layout == "sequence":
+        b = [xp.full((6 + i, columns), -123.0, order="F")[:rows, :] for i in range(batch_size)]
+    elif batch_layout == "tensor":
+        b = xp.full((batch_size, columns, 6), -123.0)[..., :rows].transpose(0, 2, 1)
+    else:
+        # A batch axis strides between the row and column axes.
+        b = xp.empty((columns, batch_size, rows), dtype=xp.float64).transpose(1, 2, 0)
+    for i, member in enumerate(b):
+        member[:, 0], member[:, 1] = 2 + i, -4 - i
+
+    execution = get_exec_cuda_options(hybrid_memory_mode, None, True, "dict", "dict")
+    x = nvmath.sparse.advanced.direct_solver(a, b, execution=execution)
+    for scale, rhs, solution in zip(scales, b, x, strict=True):
+        xp.testing.assert_array_equal(solution, rhs / scale)
+        assert solution.strides == (solution.itemsize, rows * solution.itemsize)
+
+
 @pytest.mark.parametrize(
     (
         "framework",
@@ -1426,6 +1472,52 @@ def test_reset_implicit_batch_device_pointers(reset_target, use_unchecked):
 
 
 @pytest.mark.parametrize(
+    "memory_space,execution",
+    [("cuda", "cuda"), ("cpu", "hybrid"), ("cpu", "cuda")],
+)
+def test_lazy_conjugation_rhs(memory_space, execution):
+    """
+    cuDSS cannot fuse PyTorch's lazy conjugation of the RHS, so it is rejected in the
+    constructor and in reset_operands(), whether or not the RHS is copied across memory
+    spaces.
+    """
+    torch = pytest.importorskip("torch")
+
+    n = 8
+    torch.manual_seed(0)
+    dense = torch.rand(n, n, dtype=torch.complex128) + 3.0 * torch.eye(n, dtype=torch.complex128)
+    csr = dense.to_sparse_csr()
+    a = torch.sparse_csr_tensor(
+        csr.crow_indices().to(torch.int32),
+        csr.col_indices().to(torch.int32),
+        csr.values(),
+        size=csr.size(),
+    ).to(memory_space)
+    b = torch.rand(n, dtype=torch.complex128, device=memory_space)
+    b_conj = torch.rand(n, dtype=torch.complex128, device=memory_space).conj()
+    assert b_conj.is_conj()
+    match = "PyTorch lazy conjugation of operand 'b'"
+
+    with pytest.raises(ValueError, match=match):
+        nvmath.sparse.advanced.DirectSolver(a, b_conj, execution=execution)
+    with nvmath.sparse.advanced.DirectSolver(a, b, execution=execution) as solver:
+        solver.plan()
+        a_before = solver.a
+        # A rejected RHS must leave the LHS and the plan unchanged.
+        with pytest.raises(ValueError, match=match):
+            solver.reset_operands(a=a.clone(), b=b_conj)
+        assert solver.a is a_before
+        assert solver.solver_planned
+
+        # A resolved RHS is accepted.
+        solver.factorize()
+        solver.reset_operands(b=b_conj.resolve_conj())
+        x = solver.solve()
+        residual = torch.sparse.mm(a, x.reshape(n, 1)).reshape(n) - b_conj.resolve_conj()
+        assert residual.norm().item() < 1e-10
+
+
+@pytest.mark.parametrize(
     (
         "framework",
         "exec_space",
@@ -1627,12 +1719,13 @@ def test_matrix_solve_always_blocking(framework, exec_space, operand_placement, 
     stream = get_custom_stream(framework) if operand_placement == OperandPlacement.device else None
     other_stream = get_custom_stream(framework) if operand_placement == OperandPlacement.device else None
 
-    a = create_random_sparse_matrix(
-        framework, operand_placement, sparse_array_type, n, n, None, dtype, seed=42, index_dtype=index_type
-    )
-    ref_a = a.copy() if framework != Framework.torch else a.clone()
-    b = create_dense_rhs(framework2tensor_framework[framework], operand_placement, rhs_k, dtype)
-    b_ref = b.copy() if framework != Framework.torch else b.clone()
+    with use_stream_or_dummy_ctx(framework, stream):
+        a = create_random_sparse_matrix(
+            framework, operand_placement, sparse_array_type, n, n, None, dtype, seed=42, index_dtype=index_type
+        )
+        ref_a = a.copy() if framework != Framework.torch else a.clone()
+        b = create_dense_rhs(framework2tensor_framework[framework], operand_placement, rhs_k, dtype)
+        b_ref = b.copy() if framework != Framework.torch else b.clone()
 
     with nvmath.sparse.advanced.DirectSolver(
         a, b, options={"blocking": True}, execution=exec_space.nvname, stream=stream
@@ -2120,4 +2213,45 @@ def test_reset_operands_all_none(with_release):
             with_release=with_release,
             single_operand=False,
             obj=solver,
+        )
+
+
+@pytest.mark.skipif(not HAS_CUPY_SPARSE, reason="cupy.sparse is not available")
+def test_reset_rejects_changed_operand_metadata():
+    a = sp.csr_matrix(2 * cp.eye(4, dtype=cp.float64))
+    b = cp.ones((4, 2), dtype=cp.float64, order="F")
+    with nvmath.sparse.advanced.DirectSolver(a, b) as solver:
+        with pytest.raises(TypeError, match="dtype for 'a'"):
+            solver.reset_operands(a=sp.csr_matrix(cp.eye(4, dtype=cp.float32)))
+        with pytest.raises(TypeError, match="index type for 'a'"):
+            different_index_type = a.copy()
+            different_index_type.indices = different_index_type.indices.astype(cp.int64)
+            different_index_type.indptr = different_index_type.indptr.astype(cp.int64)
+            solver.reset_operands(a=different_index_type)
+        with pytest.raises(TypeError, match="strides of 'b'"):
+            solver.reset_operands(b=cp.ones((4, 2), dtype=cp.float64, order="C"))
+
+
+def _hybrid_test_operands():
+    import numpy as np
+    import scipy.sparse as scipy_sparse
+
+    return scipy_sparse.csr_matrix(2 * np.eye(3)), np.ones(3)
+
+
+def test_hybrid_execution_rejects_batching():
+    a, b = _hybrid_test_operands()
+    with pytest.raises(TypeError, match="Batching is not supported for hybrid execution"):
+        nvmath.sparse.advanced.DirectSolver([a, a.copy()], [b, b.copy()], execution=nvmath.sparse.advanced.ExecutionHybrid())
+
+
+def test_hybrid_execution_multiple_threads_requires_threading_library():
+    a, b = _hybrid_test_operands()
+    # An empty path disables any CUDSS_THREADING_LIB inherited from the environment.
+    with pytest.raises(ValueError, match="threading library must be specified"):
+        nvmath.sparse.advanced.DirectSolver(
+            a,
+            b,
+            execution=nvmath.sparse.advanced.ExecutionHybrid(num_threads=2),
+            options={"multithreading_lib": ""},
         )

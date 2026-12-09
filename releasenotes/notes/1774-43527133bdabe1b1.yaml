@@ -1,0 +1,7 @@
+---
+fixes:
+ - |
+   Fixed in-place FFTs (``inplace=True``) not ignoring the ``result_layout`` option of
+   :class:`nvmath.fft.FFTOptions` as documented. With
+   ``result_layout="natural"``, some operand layouts that ``"optimized"`` accepts (for
+   example, an F-order operand) were rejected with ``UnsupportedLayoutError``.

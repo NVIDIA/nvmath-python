@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -68,6 +69,32 @@ def test_reset_operands(reset_method):
             mm.reset_operands(a=a1, b=b1)
         r1 = mm.execute()
     np.testing.assert_equal(6 * r, r1)
+
+
+@pytest.mark.parametrize("reset_method", ("checked", "unchecked"))
+def test_reset_beta_without_c_is_ignored(reset_method):
+    a = np.ones(shape=(4, 4))
+    b = np.ones(shape=(4, 4))
+    q = np.empty(2, dtype=matrix_qualifiers_dtype)
+    q[:] = GeneralMatrixQualifier.create()
+
+    with Matmul(
+        a,
+        b,
+        qualifiers=q,
+        execution=ExecutionCUDA(),
+    ) as mm:
+        mm.plan()
+        r = mm.execute()
+        if reset_method == "unchecked":
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                mm.reset_operands_unchecked(beta=1.0)
+        else:
+            with pytest.warns(UserWarning, match=r"beta value .* is ignored since operand C is not specified"):
+                mm.reset_operands(beta=1.0)
+        r1 = mm.execute()
+    np.testing.assert_equal(r, r1)
 
 
 def test_reset_operands_new_shape():

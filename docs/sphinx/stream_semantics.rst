@@ -3,24 +3,36 @@
 Stream Semantics
 ****************
 
-.. tip::
-
-   If all your operations use the default stream (or a single stream that you
-   use consistently across all operations), you do not need to worry
-   about stream ordering.
-   The discussion below is only relevant when using **multiple streams**.
-
 Because nvmath-python offers both blocking and non-blocking execution modes
 (see :ref:`high-level call blocking`) as well as stateless (function-form)
 and stateful (class-form) APIs, reasoning about stream semantics
 requires considering both of these aspects.
 The discussion below is organized along these two dimensions,
 starting with the stateless API form since it is the simpler case.
-While the examples use :mod:`nvmath.fft` for concreteness, the same
+While most examples use :mod:`nvmath.fft` for concreteness, the same
 stream semantics apply to all nvmath-python modules
 (e.g. :func:`nvmath.linalg.advanced.matmul`,
 :class:`nvmath.linalg.advanced.Matmul`,
 :class:`nvmath.sparse.advanced.DirectSolver`, and others).
+
+.. _stream-ordering-rule:
+
+.. admonition:: General rule
+   :class: important
+
+   If all your operations use the default stream (or a single stream that you
+   use consistently across all operations), you do not need to worry
+   about stream ordering and can even skip this page.
+
+   If you use multiple streams and non-blocking operations, you are
+   responsible for ordering dependent work across those streams, that
+   is, work that reads or writes the same operands, results, or stateful
+   object. This applies to every nvmath-python call that accepts ``stream``,
+   whether you pass it or let the call use the operand package's current
+   stream, and even when the other arguments are only host values such as
+   Python scalars. It also applies to releasing GPU memory; see
+   :ref:`stream-ordered deallocations <stream-ordered-deallocations>`.
+
 
 .. note::
 
@@ -246,9 +258,9 @@ automatically enforced, just as with the stateless API.
 
 .. rubric:: Execution space matching memory space (non-blocking)
 
-When the operands reside on the GPU and execution is on the GPU, you must ensure
-correct ordering *between* API calls when using different streams. For example,
-if you run :meth:`~nvmath.fft.FFT.execute` on stream ``s1`` and later call
+The :ref:`general rule <stream-ordering-rule>` applies between methods that share
+an object's state. For example, if you run :meth:`~nvmath.fft.FFT.execute` on
+stream ``s1`` and later call
 :meth:`~nvmath.fft.FFT.reset_operand` and :meth:`~nvmath.fft.FFT.execute` on
 stream ``s2``, you must order the work on ``s2`` to start only after the previous
 execute on ``s1`` has completed (e.g. by having ``s2`` wait on an event recorded
@@ -344,6 +356,46 @@ The snippet below highlights such a scenario:
 
    s1.synchronize()
    f.free()
+
+
+.. rubric:: A subtle pitfall when changing a Python scalar between executions
+
+Consider a stateful object ``obj`` with GPU operands. Between two executions on
+stream ``s1``, a reset on another stream ``s2`` changes only a Python scalar
+(``scalar_arg`` in the pseudocode below):
+
+.. code-block:: python
+
+   r1 = obj.execute(stream=s1)
+   obj.reset_operands(scalar_arg=new_value, stream=s2)
+   r2 = obj.execute(stream=s1)
+
+The reset looks like host-only work, but it can write device memory that
+``execute`` reads. That write runs on ``s2`` with no ordering relative to
+``s1``: it may overwrite the value before the first execution finishes (so
+``r1`` may be computed with ``new_value``), and the second execution may start
+before the write completes (so ``r2`` may still be computed with the old
+value). For example, an FP8 :class:`nvmath.linalg.advanced.Matmul` with GPU
+operands keeps each scalar quantization scale in device memory, and
+``mm.reset_operands(quantization_scales={"a": 0.3}, stream=s2)`` writes the
+new value to that same memory.
+
+As stated in the :ref:`general rule <stream-ordering-rule>`, this is an example
+of a scenario where you are responsible for ordering dependent work across
+streams. Here, the reset on ``s2`` must run after the first execution and
+before the next one (``s1`` and ``s2`` are PyTorch CUDA streams):
+
+.. code-block:: python
+
+   r1 = obj.execute(stream=s1)
+   s2.wait_stream(s1)  # The first execution may still be reading the old value.
+   obj.reset_operands(scalar_arg=new_value, stream=s2)
+   s1.wait_stream(s2)  # The next execution needs the new value.
+   r2 = obj.execute(stream=s1)
+
+The same principle applies to the **current stream**: a reset that omits
+``stream`` runs on the operand package's current stream, and if that stream is
+not ``s1``, it needs the same ordering as ``s2`` above.
 
 
 .. rubric:: User responsibility for operand lifetime

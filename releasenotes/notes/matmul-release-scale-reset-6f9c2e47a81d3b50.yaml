@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fixed single-GPU advanced matmul not raising ``ValueError``
+    when required quantization scales were omitted from ``reset_operands()``
+    after ``release_operands()``.

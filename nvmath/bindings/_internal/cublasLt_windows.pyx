@@ -2,68 +2,75 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
-
-from libc.stdint cimport intptr_t, uintptr_t
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 
 
-import os
-import site
-import threading
+# <<<< PREAMBLE CONTENT >>>>
 
-from .utils import FunctionNotFoundError, NotSupportedError
+from cpython cimport (
+    PyMem_Free as _cyb_PyMem_Free,
+    PyUnicode_AsWideCharString as _cyb_PyUnicode_AsWideCharString,
+)
+from libc.stddef cimport wchar_t as _cyb_wchar_t
+from libc.stdint cimport (
+    int64_t,
+    intptr_t,
+    uint64_t,
+    uintptr_t,
+)
 
-from cuda.pathfinder import load_nvidia_dynamic_lib
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
 
-from libc.stddef cimport wchar_t
-from libc.stdint cimport uintptr_t
-from cpython cimport PyUnicode_AsWideCharString, PyMem_Free
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
 
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "windows.h" nogil:
+cdef extern from "<windows.h>":
+    void* _cyb_LoadLibraryExW "LoadLibraryExW"(const _cyb_wchar_t*, void*, unsigned long) nogil
     ctypedef void* HMODULE
-    ctypedef void* HANDLE
-    ctypedef void* FARPROC
-    ctypedef unsigned long DWORD
-    ctypedef const wchar_t *LPCWSTR
-    ctypedef const char *LPCSTR
+    void* _cyb_GetProcAddress "GetProcAddress"(HMODULE, const char*) nogil
+    unsigned long _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32 "LOAD_LIBRARY_SEARCH_SYSTEM32"
 
-    cdef DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-    cdef DWORD LOAD_LIBRARY_SEARCH_DEFAULT_DIRS = 0x00001000
-    cdef DWORD LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100
+import threading as _cyb_threading
 
-    HMODULE _LoadLibraryExW "LoadLibraryExW"(
-        LPCWSTR lpLibFileName,
-        HANDLE hFile,
-        DWORD dwFlags
-    )
-
-    FARPROC _GetProcAddress "GetProcAddress"(HMODULE hModule, LPCSTR lpProcName)
-
-cdef inline uintptr_t LoadLibraryExW(str path, HANDLE hFile, DWORD dwFlags):
-    cdef uintptr_t result
-    cdef wchar_t* wpath = PyUnicode_AsWideCharString(path, NULL)
-    with nogil:
-        result = <uintptr_t>_LoadLibraryExW(
-            wpath,
-            hFile,
-            dwFlags
-        )
-    PyMem_Free(wpath)
-    return result
-
-cdef inline void *GetProcAddress(uintptr_t hModule, const char* lpProcName) nogil:
-    return _GetProcAddress(<HMODULE>hModule, lpProcName)
-
-cdef int get_cuda_version():
+cdef int _cyb_get_cuda_version():
     cdef int err, driver_ver = 0
+    cdef _cyb_wchar_t* wpath = _cyb_PyUnicode_AsWideCharString("nvcuda.dll", NULL)
+    cdef uintptr_t handle
 
     # Load driver to check version
-    handle = LoadLibraryExW("nvcuda.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    with nogil:
+        handle = <uintptr_t>_cyb_LoadLibraryExW(wpath, NULL, _cyb_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    _cyb_PyMem_Free(wpath)
     if handle == 0:
         raise NotSupportedError('CUDA driver is not found')
-    cuDriverGetVersion = GetProcAddress(handle, 'cuDriverGetVersion')
+    cuDriverGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cuDriverGetVersion')
     if cuDriverGetVersion == NULL:
         raise RuntimeError('Did not find cuDriverGetVersion symbol in nvcuda.dll')
     err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
@@ -72,20 +79,32 @@ cdef int get_cuda_version():
 
     return driver_ver
 
+cdef int _cyb___py_cublasLt_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
+
+from .utils import FunctionNotFoundError, NotSupportedError
+
+from cuda.pathfinder import load_nvidia_dynamic_lib
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
 
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cublasLt_init = False
-
 cdef void* __cublasLtCreate = NULL
 cdef void* __cublasLtDestroy = NULL
+cdef void* __cublasLtGetStatusName = NULL
+cdef void* __cublasLtGetStatusString = NULL
 cdef void* __cublasLtGetVersion = NULL
 cdef void* __cublasLtGetCudartVersion = NULL
 cdef void* __cublasLtGetProperty = NULL
+cdef void* __cublasLtHeuristicsCacheGetCapacity = NULL
+cdef void* __cublasLtHeuristicsCacheSetCapacity = NULL
 cdef void* __cublasLtMatmul = NULL
 cdef void* __cublasLtMatrixTransform = NULL
 cdef void* __cublasLtMatrixLayoutCreate = NULL
@@ -117,200 +136,198 @@ cdef void* __cublasLtLoggerOpenFile = NULL
 cdef void* __cublasLtLoggerSetLevel = NULL
 cdef void* __cublasLtLoggerSetMask = NULL
 cdef void* __cublasLtLoggerForceDisable = NULL
-cdef void* __cublasLtGetStatusName = NULL
-cdef void* __cublasLtGetStatusString = NULL
-cdef void* __cublasLtHeuristicsCacheGetCapacity = NULL
-cdef void* __cublasLtHeuristicsCacheSetCapacity = NULL
 cdef void* __cublasLtDisableCpuInstructionsSetMask = NULL
 cdef void* __cublasLtGroupedMatrixLayoutCreate = NULL
 cdef void* __cublasLtEmulationDescCreate = NULL
 cdef void* __cublasLtEmulationDescDestroy = NULL
 cdef void* __cublasLtEmulationDescSetAttribute = NULL
 cdef void* __cublasLtEmulationDescGetAttribute = NULL
+cdef void* __cublasLtMatmulAlgoGetHeuristicForStream = NULL
+cdef void* __cublasLtMatmulAlgoCheckForStream = NULL
 
+cdef int _init_cublasLt() except -1 nogil:
+    global _cyb___py_cublasLt_init
 
-cdef inline list get_site_packages():
-    return [site.getusersitepackages()] + site.getsitepackages()
+    cdef int err
+    cdef uintptr_t handle
+    cdef int driver_ver
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cublasLt_init: return 0
 
-
-cdef load_library(const int driver_ver):
-    return load_nvidia_dynamic_lib("cublasLt")._handle_uint
-
-
-cdef int _check_or_init_cublasLt() except -1 nogil:
-    global __py_cublasLt_init
-    if __py_cublasLt_init:
-        return 0
-
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cublasLt_init:
-            return 0
-
-        driver_ver = get_cuda_version()
-
-        # Load library
+        driver_ver = _cyb_get_cuda_version()
         handle = load_library(driver_ver)
-
-        # Load function
         global __cublasLtCreate
-        __cublasLtCreate = GetProcAddress(handle, 'cublasLtCreate')
+        __cublasLtCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtCreate')
 
         global __cublasLtDestroy
-        __cublasLtDestroy = GetProcAddress(handle, 'cublasLtDestroy')
-
-        global __cublasLtGetVersion
-        __cublasLtGetVersion = GetProcAddress(handle, 'cublasLtGetVersion')
-
-        global __cublasLtGetCudartVersion
-        __cublasLtGetCudartVersion = GetProcAddress(handle, 'cublasLtGetCudartVersion')
-
-        global __cublasLtGetProperty
-        __cublasLtGetProperty = GetProcAddress(handle, 'cublasLtGetProperty')
-
-        global __cublasLtMatmul
-        __cublasLtMatmul = GetProcAddress(handle, 'cublasLtMatmul')
-
-        global __cublasLtMatrixTransform
-        __cublasLtMatrixTransform = GetProcAddress(handle, 'cublasLtMatrixTransform')
-
-        global __cublasLtMatrixLayoutCreate
-        __cublasLtMatrixLayoutCreate = GetProcAddress(handle, 'cublasLtMatrixLayoutCreate')
-
-        global __cublasLtMatrixLayoutDestroy
-        __cublasLtMatrixLayoutDestroy = GetProcAddress(handle, 'cublasLtMatrixLayoutDestroy')
-
-        global __cublasLtMatrixLayoutSetAttribute
-        __cublasLtMatrixLayoutSetAttribute = GetProcAddress(handle, 'cublasLtMatrixLayoutSetAttribute')
-
-        global __cublasLtMatrixLayoutGetAttribute
-        __cublasLtMatrixLayoutGetAttribute = GetProcAddress(handle, 'cublasLtMatrixLayoutGetAttribute')
-
-        global __cublasLtMatmulDescCreate
-        __cublasLtMatmulDescCreate = GetProcAddress(handle, 'cublasLtMatmulDescCreate')
-
-        global __cublasLtMatmulDescDestroy
-        __cublasLtMatmulDescDestroy = GetProcAddress(handle, 'cublasLtMatmulDescDestroy')
-
-        global __cublasLtMatmulDescSetAttribute
-        __cublasLtMatmulDescSetAttribute = GetProcAddress(handle, 'cublasLtMatmulDescSetAttribute')
-
-        global __cublasLtMatmulDescGetAttribute
-        __cublasLtMatmulDescGetAttribute = GetProcAddress(handle, 'cublasLtMatmulDescGetAttribute')
-
-        global __cublasLtMatrixTransformDescCreate
-        __cublasLtMatrixTransformDescCreate = GetProcAddress(handle, 'cublasLtMatrixTransformDescCreate')
-
-        global __cublasLtMatrixTransformDescDestroy
-        __cublasLtMatrixTransformDescDestroy = GetProcAddress(handle, 'cublasLtMatrixTransformDescDestroy')
-
-        global __cublasLtMatrixTransformDescSetAttribute
-        __cublasLtMatrixTransformDescSetAttribute = GetProcAddress(handle, 'cublasLtMatrixTransformDescSetAttribute')
-
-        global __cublasLtMatrixTransformDescGetAttribute
-        __cublasLtMatrixTransformDescGetAttribute = GetProcAddress(handle, 'cublasLtMatrixTransformDescGetAttribute')
-
-        global __cublasLtMatmulPreferenceCreate
-        __cublasLtMatmulPreferenceCreate = GetProcAddress(handle, 'cublasLtMatmulPreferenceCreate')
-
-        global __cublasLtMatmulPreferenceDestroy
-        __cublasLtMatmulPreferenceDestroy = GetProcAddress(handle, 'cublasLtMatmulPreferenceDestroy')
-
-        global __cublasLtMatmulPreferenceSetAttribute
-        __cublasLtMatmulPreferenceSetAttribute = GetProcAddress(handle, 'cublasLtMatmulPreferenceSetAttribute')
-
-        global __cublasLtMatmulPreferenceGetAttribute
-        __cublasLtMatmulPreferenceGetAttribute = GetProcAddress(handle, 'cublasLtMatmulPreferenceGetAttribute')
-
-        global __cublasLtMatmulAlgoGetHeuristic
-        __cublasLtMatmulAlgoGetHeuristic = GetProcAddress(handle, 'cublasLtMatmulAlgoGetHeuristic')
-
-        global __cublasLtMatmulAlgoGetIds
-        __cublasLtMatmulAlgoGetIds = GetProcAddress(handle, 'cublasLtMatmulAlgoGetIds')
-
-        global __cublasLtMatmulAlgoInit
-        __cublasLtMatmulAlgoInit = GetProcAddress(handle, 'cublasLtMatmulAlgoInit')
-
-        global __cublasLtMatmulAlgoCheck
-        __cublasLtMatmulAlgoCheck = GetProcAddress(handle, 'cublasLtMatmulAlgoCheck')
-
-        global __cublasLtMatmulAlgoCapGetAttribute
-        __cublasLtMatmulAlgoCapGetAttribute = GetProcAddress(handle, 'cublasLtMatmulAlgoCapGetAttribute')
-
-        global __cublasLtMatmulAlgoConfigSetAttribute
-        __cublasLtMatmulAlgoConfigSetAttribute = GetProcAddress(handle, 'cublasLtMatmulAlgoConfigSetAttribute')
-
-        global __cublasLtMatmulAlgoConfigGetAttribute
-        __cublasLtMatmulAlgoConfigGetAttribute = GetProcAddress(handle, 'cublasLtMatmulAlgoConfigGetAttribute')
-
-        global __cublasLtLoggerSetCallback
-        __cublasLtLoggerSetCallback = GetProcAddress(handle, 'cublasLtLoggerSetCallback')
-
-        global __cublasLtLoggerSetFile
-        __cublasLtLoggerSetFile = GetProcAddress(handle, 'cublasLtLoggerSetFile')
-
-        global __cublasLtLoggerOpenFile
-        __cublasLtLoggerOpenFile = GetProcAddress(handle, 'cublasLtLoggerOpenFile')
-
-        global __cublasLtLoggerSetLevel
-        __cublasLtLoggerSetLevel = GetProcAddress(handle, 'cublasLtLoggerSetLevel')
-
-        global __cublasLtLoggerSetMask
-        __cublasLtLoggerSetMask = GetProcAddress(handle, 'cublasLtLoggerSetMask')
-
-        global __cublasLtLoggerForceDisable
-        __cublasLtLoggerForceDisable = GetProcAddress(handle, 'cublasLtLoggerForceDisable')
+        __cublasLtDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtDestroy')
 
         global __cublasLtGetStatusName
-        __cublasLtGetStatusName = GetProcAddress(handle, 'cublasLtGetStatusName')
+        __cublasLtGetStatusName = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtGetStatusName')
 
         global __cublasLtGetStatusString
-        __cublasLtGetStatusString = GetProcAddress(handle, 'cublasLtGetStatusString')
+        __cublasLtGetStatusString = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtGetStatusString')
+
+        global __cublasLtGetVersion
+        __cublasLtGetVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtGetVersion')
+
+        global __cublasLtGetCudartVersion
+        __cublasLtGetCudartVersion = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtGetCudartVersion')
+
+        global __cublasLtGetProperty
+        __cublasLtGetProperty = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtGetProperty')
 
         global __cublasLtHeuristicsCacheGetCapacity
-        __cublasLtHeuristicsCacheGetCapacity = GetProcAddress(handle, 'cublasLtHeuristicsCacheGetCapacity')
+        __cublasLtHeuristicsCacheGetCapacity = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtHeuristicsCacheGetCapacity')
 
         global __cublasLtHeuristicsCacheSetCapacity
-        __cublasLtHeuristicsCacheSetCapacity = GetProcAddress(handle, 'cublasLtHeuristicsCacheSetCapacity')
+        __cublasLtHeuristicsCacheSetCapacity = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtHeuristicsCacheSetCapacity')
+
+        global __cublasLtMatmul
+        __cublasLtMatmul = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmul')
+
+        global __cublasLtMatrixTransform
+        __cublasLtMatrixTransform = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixTransform')
+
+        global __cublasLtMatrixLayoutCreate
+        __cublasLtMatrixLayoutCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixLayoutCreate')
+
+        global __cublasLtMatrixLayoutDestroy
+        __cublasLtMatrixLayoutDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixLayoutDestroy')
+
+        global __cublasLtMatrixLayoutSetAttribute
+        __cublasLtMatrixLayoutSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixLayoutSetAttribute')
+
+        global __cublasLtMatrixLayoutGetAttribute
+        __cublasLtMatrixLayoutGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixLayoutGetAttribute')
+
+        global __cublasLtMatmulDescCreate
+        __cublasLtMatmulDescCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulDescCreate')
+
+        global __cublasLtMatmulDescDestroy
+        __cublasLtMatmulDescDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulDescDestroy')
+
+        global __cublasLtMatmulDescSetAttribute
+        __cublasLtMatmulDescSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulDescSetAttribute')
+
+        global __cublasLtMatmulDescGetAttribute
+        __cublasLtMatmulDescGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulDescGetAttribute')
+
+        global __cublasLtMatrixTransformDescCreate
+        __cublasLtMatrixTransformDescCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixTransformDescCreate')
+
+        global __cublasLtMatrixTransformDescDestroy
+        __cublasLtMatrixTransformDescDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixTransformDescDestroy')
+
+        global __cublasLtMatrixTransformDescSetAttribute
+        __cublasLtMatrixTransformDescSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixTransformDescSetAttribute')
+
+        global __cublasLtMatrixTransformDescGetAttribute
+        __cublasLtMatrixTransformDescGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatrixTransformDescGetAttribute')
+
+        global __cublasLtMatmulPreferenceCreate
+        __cublasLtMatmulPreferenceCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulPreferenceCreate')
+
+        global __cublasLtMatmulPreferenceDestroy
+        __cublasLtMatmulPreferenceDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulPreferenceDestroy')
+
+        global __cublasLtMatmulPreferenceSetAttribute
+        __cublasLtMatmulPreferenceSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulPreferenceSetAttribute')
+
+        global __cublasLtMatmulPreferenceGetAttribute
+        __cublasLtMatmulPreferenceGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulPreferenceGetAttribute')
+
+        global __cublasLtMatmulAlgoGetHeuristic
+        __cublasLtMatmulAlgoGetHeuristic = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoGetHeuristic')
+
+        global __cublasLtMatmulAlgoGetIds
+        __cublasLtMatmulAlgoGetIds = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoGetIds')
+
+        global __cublasLtMatmulAlgoInit
+        __cublasLtMatmulAlgoInit = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoInit')
+
+        global __cublasLtMatmulAlgoCheck
+        __cublasLtMatmulAlgoCheck = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoCheck')
+
+        global __cublasLtMatmulAlgoCapGetAttribute
+        __cublasLtMatmulAlgoCapGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoCapGetAttribute')
+
+        global __cublasLtMatmulAlgoConfigSetAttribute
+        __cublasLtMatmulAlgoConfigSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoConfigSetAttribute')
+
+        global __cublasLtMatmulAlgoConfigGetAttribute
+        __cublasLtMatmulAlgoConfigGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoConfigGetAttribute')
+
+        global __cublasLtLoggerSetCallback
+        __cublasLtLoggerSetCallback = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtLoggerSetCallback')
+
+        global __cublasLtLoggerSetFile
+        __cublasLtLoggerSetFile = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtLoggerSetFile')
+
+        global __cublasLtLoggerOpenFile
+        __cublasLtLoggerOpenFile = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtLoggerOpenFile')
+
+        global __cublasLtLoggerSetLevel
+        __cublasLtLoggerSetLevel = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtLoggerSetLevel')
+
+        global __cublasLtLoggerSetMask
+        __cublasLtLoggerSetMask = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtLoggerSetMask')
+
+        global __cublasLtLoggerForceDisable
+        __cublasLtLoggerForceDisable = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtLoggerForceDisable')
 
         global __cublasLtDisableCpuInstructionsSetMask
-        __cublasLtDisableCpuInstructionsSetMask = GetProcAddress(handle, 'cublasLtDisableCpuInstructionsSetMask')
+        __cublasLtDisableCpuInstructionsSetMask = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtDisableCpuInstructionsSetMask')
 
         global __cublasLtGroupedMatrixLayoutCreate
-        __cublasLtGroupedMatrixLayoutCreate = GetProcAddress(handle, 'cublasLtGroupedMatrixLayoutCreate')
+        __cublasLtGroupedMatrixLayoutCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtGroupedMatrixLayoutCreate')
 
         global __cublasLtEmulationDescCreate
-        __cublasLtEmulationDescCreate = GetProcAddress(handle, 'cublasLtEmulationDescCreate')
+        __cublasLtEmulationDescCreate = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtEmulationDescCreate')
 
         global __cublasLtEmulationDescDestroy
-        __cublasLtEmulationDescDestroy = GetProcAddress(handle, 'cublasLtEmulationDescDestroy')
+        __cublasLtEmulationDescDestroy = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtEmulationDescDestroy')
 
         global __cublasLtEmulationDescSetAttribute
-        __cublasLtEmulationDescSetAttribute = GetProcAddress(handle, 'cublasLtEmulationDescSetAttribute')
+        __cublasLtEmulationDescSetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtEmulationDescSetAttribute')
 
         global __cublasLtEmulationDescGetAttribute
-        __cublasLtEmulationDescGetAttribute = GetProcAddress(handle, 'cublasLtEmulationDescGetAttribute')
+        __cublasLtEmulationDescGetAttribute = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtEmulationDescGetAttribute')
 
-        __py_cublasLt_init = True
+        global __cublasLtMatmulAlgoGetHeuristicForStream
+        __cublasLtMatmulAlgoGetHeuristicForStream = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoGetHeuristicForStream')
+
+        global __cublasLtMatmulAlgoCheckForStream
+        __cublasLtMatmulAlgoCheckForStream = _cyb_GetProcAddress(<HMODULE>handle, 'cublasLtMatmulAlgoCheckForStream')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_cublasLt_init, 1)
         return 0
 
+cdef inline int _check_or_init_cublasLt() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cublasLt_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cublasLt()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cublasLt()
     cdef dict data = {}
-
     global __cublasLtCreate
     data["__cublasLtCreate"] = <intptr_t>__cublasLtCreate
 
     global __cublasLtDestroy
     data["__cublasLtDestroy"] = <intptr_t>__cublasLtDestroy
+
+    global __cublasLtGetStatusName
+    data["__cublasLtGetStatusName"] = <intptr_t>__cublasLtGetStatusName
+
+    global __cublasLtGetStatusString
+    data["__cublasLtGetStatusString"] = <intptr_t>__cublasLtGetStatusString
 
     global __cublasLtGetVersion
     data["__cublasLtGetVersion"] = <intptr_t>__cublasLtGetVersion
@@ -320,6 +337,12 @@ cpdef dict _inspect_function_pointers():
 
     global __cublasLtGetProperty
     data["__cublasLtGetProperty"] = <intptr_t>__cublasLtGetProperty
+
+    global __cublasLtHeuristicsCacheGetCapacity
+    data["__cublasLtHeuristicsCacheGetCapacity"] = <intptr_t>__cublasLtHeuristicsCacheGetCapacity
+
+    global __cublasLtHeuristicsCacheSetCapacity
+    data["__cublasLtHeuristicsCacheSetCapacity"] = <intptr_t>__cublasLtHeuristicsCacheSetCapacity
 
     global __cublasLtMatmul
     data["__cublasLtMatmul"] = <intptr_t>__cublasLtMatmul
@@ -414,18 +437,6 @@ cpdef dict _inspect_function_pointers():
     global __cublasLtLoggerForceDisable
     data["__cublasLtLoggerForceDisable"] = <intptr_t>__cublasLtLoggerForceDisable
 
-    global __cublasLtGetStatusName
-    data["__cublasLtGetStatusName"] = <intptr_t>__cublasLtGetStatusName
-
-    global __cublasLtGetStatusString
-    data["__cublasLtGetStatusString"] = <intptr_t>__cublasLtGetStatusString
-
-    global __cublasLtHeuristicsCacheGetCapacity
-    data["__cublasLtHeuristicsCacheGetCapacity"] = <intptr_t>__cublasLtHeuristicsCacheGetCapacity
-
-    global __cublasLtHeuristicsCacheSetCapacity
-    data["__cublasLtHeuristicsCacheSetCapacity"] = <intptr_t>__cublasLtHeuristicsCacheSetCapacity
-
     global __cublasLtDisableCpuInstructionsSetMask
     data["__cublasLtDisableCpuInstructionsSetMask"] = <intptr_t>__cublasLtDisableCpuInstructionsSetMask
 
@@ -444,15 +455,26 @@ cpdef dict _inspect_function_pointers():
     global __cublasLtEmulationDescGetAttribute
     data["__cublasLtEmulationDescGetAttribute"] = <intptr_t>__cublasLtEmulationDescGetAttribute
 
-    func_ptrs = data
+    global __cublasLtMatmulAlgoGetHeuristicForStream
+    data["__cublasLtMatmulAlgoGetHeuristicForStream"] = <intptr_t>__cublasLtMatmulAlgoGetHeuristicForStream
+
+    global __cublasLtMatmulAlgoCheckForStream
+    data["__cublasLtMatmulAlgoCheckForStream"] = <intptr_t>__cublasLtMatmulAlgoCheckForStream
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef uintptr_t load_library(const int driver_ver) except* with gil:
+    return load_nvidia_dynamic_lib("cublasLt")._handle_uint
 
 
 ###############################################################################
@@ -477,6 +499,26 @@ cdef cublasStatus_t _cublasLtDestroy(cublasLtHandle_t lightHandle) except?_CUBLA
             raise FunctionNotFoundError("function cublasLtDestroy is not found")
     return (<cublasStatus_t (*)(cublasLtHandle_t) noexcept nogil>__cublasLtDestroy)(
         lightHandle)
+
+
+cdef const char* _cublasLtGetStatusName(cublasStatus_t status) except?NULL nogil:
+    global __cublasLtGetStatusName
+    _check_or_init_cublasLt()
+    if __cublasLtGetStatusName == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasLtGetStatusName is not found")
+    return (<const char* (*)(cublasStatus_t) noexcept nogil>__cublasLtGetStatusName)(
+        status)
+
+
+cdef const char* _cublasLtGetStatusString(cublasStatus_t status) except?NULL nogil:
+    global __cublasLtGetStatusString
+    _check_or_init_cublasLt()
+    if __cublasLtGetStatusString == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasLtGetStatusString is not found")
+    return (<const char* (*)(cublasStatus_t) noexcept nogil>__cublasLtGetStatusString)(
+        status)
 
 
 cdef size_t _cublasLtGetVersion() except?0 nogil:
@@ -507,6 +549,26 @@ cdef cublasStatus_t _cublasLtGetProperty(libraryPropertyType type, int* value) e
             raise FunctionNotFoundError("function cublasLtGetProperty is not found")
     return (<cublasStatus_t (*)(libraryPropertyType, int*) noexcept nogil>__cublasLtGetProperty)(
         type, value)
+
+
+cdef cublasStatus_t _cublasLtHeuristicsCacheGetCapacity(size_t* capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cublasLtHeuristicsCacheGetCapacity
+    _check_or_init_cublasLt()
+    if __cublasLtHeuristicsCacheGetCapacity == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasLtHeuristicsCacheGetCapacity is not found")
+    return (<cublasStatus_t (*)(size_t*) noexcept nogil>__cublasLtHeuristicsCacheGetCapacity)(
+        capacity)
+
+
+cdef cublasStatus_t _cublasLtHeuristicsCacheSetCapacity(size_t capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cublasLtHeuristicsCacheSetCapacity
+    _check_or_init_cublasLt()
+    if __cublasLtHeuristicsCacheSetCapacity == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasLtHeuristicsCacheSetCapacity is not found")
+    return (<cublasStatus_t (*)(size_t) noexcept nogil>__cublasLtHeuristicsCacheSetCapacity)(
+        capacity)
 
 
 cdef cublasStatus_t _cublasLtMatmul(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t computeDesc, const void* alpha, const void* A, cublasLtMatrixLayout_t Adesc, const void* B, cublasLtMatrixLayout_t Bdesc, const void* beta, const void* C, cublasLtMatrixLayout_t Cdesc, void* D, cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, void* workspace, size_t workspaceSizeInBytes, cudaStream_t stream) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -819,46 +881,6 @@ cdef cublasStatus_t _cublasLtLoggerForceDisable() except?_CUBLASSTATUS_T_INTERNA
         )
 
 
-cdef const char* _cublasLtGetStatusName(cublasStatus_t status) except?NULL nogil:
-    global __cublasLtGetStatusName
-    _check_or_init_cublasLt()
-    if __cublasLtGetStatusName == NULL:
-        with gil:
-            raise FunctionNotFoundError("function cublasLtGetStatusName is not found")
-    return (<const char* (*)(cublasStatus_t) noexcept nogil>__cublasLtGetStatusName)(
-        status)
-
-
-cdef const char* _cublasLtGetStatusString(cublasStatus_t status) except?NULL nogil:
-    global __cublasLtGetStatusString
-    _check_or_init_cublasLt()
-    if __cublasLtGetStatusString == NULL:
-        with gil:
-            raise FunctionNotFoundError("function cublasLtGetStatusString is not found")
-    return (<const char* (*)(cublasStatus_t) noexcept nogil>__cublasLtGetStatusString)(
-        status)
-
-
-cdef cublasStatus_t _cublasLtHeuristicsCacheGetCapacity(size_t* capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
-    global __cublasLtHeuristicsCacheGetCapacity
-    _check_or_init_cublasLt()
-    if __cublasLtHeuristicsCacheGetCapacity == NULL:
-        with gil:
-            raise FunctionNotFoundError("function cublasLtHeuristicsCacheGetCapacity is not found")
-    return (<cublasStatus_t (*)(size_t*) noexcept nogil>__cublasLtHeuristicsCacheGetCapacity)(
-        capacity)
-
-
-cdef cublasStatus_t _cublasLtHeuristicsCacheSetCapacity(size_t capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
-    global __cublasLtHeuristicsCacheSetCapacity
-    _check_or_init_cublasLt()
-    if __cublasLtHeuristicsCacheSetCapacity == NULL:
-        with gil:
-            raise FunctionNotFoundError("function cublasLtHeuristicsCacheSetCapacity is not found")
-    return (<cublasStatus_t (*)(size_t) noexcept nogil>__cublasLtHeuristicsCacheSetCapacity)(
-        capacity)
-
-
 cdef unsigned _cublasLtDisableCpuInstructionsSetMask(unsigned mask) except?0 nogil:
     global __cublasLtDisableCpuInstructionsSetMask
     _check_or_init_cublasLt()
@@ -917,3 +939,23 @@ cdef cublasStatus_t _cublasLtEmulationDescGetAttribute(cublasLtEmulationDesc_t e
             raise FunctionNotFoundError("function cublasLtEmulationDescGetAttribute is not found")
     return (<cublasStatus_t (*)(cublasLtEmulationDesc_t, cublasLtEmulationDescAttributes_t, void*, size_t, size_t*) noexcept nogil>__cublasLtEmulationDescGetAttribute)(
         emulationDesc, attr, buf, sizeInBytes, sizeWritten)
+
+
+cdef cublasStatus_t _cublasLtMatmulAlgoGetHeuristicForStream(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t operationDesc, cublasLtMatrixLayout_t Adesc, cublasLtMatrixLayout_t Bdesc, cublasLtMatrixLayout_t Cdesc, cublasLtMatrixLayout_t Ddesc, cublasLtMatmulPreference_t preference, int requestedAlgoCount, cublasLtMatmulHeuristicResult_t heuristicResultsArray[], int* returnAlgoCount, cudaStream_t stream) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cublasLtMatmulAlgoGetHeuristicForStream
+    _check_or_init_cublasLt()
+    if __cublasLtMatmulAlgoGetHeuristicForStream == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasLtMatmulAlgoGetHeuristicForStream is not found")
+    return (<cublasStatus_t (*)(cublasLtHandle_t, cublasLtMatmulDesc_t, cublasLtMatrixLayout_t, cublasLtMatrixLayout_t, cublasLtMatrixLayout_t, cublasLtMatrixLayout_t, cublasLtMatmulPreference_t, int, cublasLtMatmulHeuristicResult_t*, int*, cudaStream_t) noexcept nogil>__cublasLtMatmulAlgoGetHeuristicForStream)(
+        lightHandle, operationDesc, Adesc, Bdesc, Cdesc, Ddesc, preference, requestedAlgoCount, heuristicResultsArray, returnAlgoCount, stream)
+
+
+cdef cublasStatus_t _cublasLtMatmulAlgoCheckForStream(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t operationDesc, cublasLtMatrixLayout_t Adesc, cublasLtMatrixLayout_t Bdesc, cublasLtMatrixLayout_t Cdesc, cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, cublasLtMatmulHeuristicResult_t* result, cudaStream_t stream) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cublasLtMatmulAlgoCheckForStream
+    _check_or_init_cublasLt()
+    if __cublasLtMatmulAlgoCheckForStream == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cublasLtMatmulAlgoCheckForStream is not found")
+    return (<cublasStatus_t (*)(cublasLtHandle_t, cublasLtMatmulDesc_t, cublasLtMatrixLayout_t, cublasLtMatrixLayout_t, cublasLtMatrixLayout_t, cublasLtMatrixLayout_t, const cublasLtMatmulAlgo_t*, cublasLtMatmulHeuristicResult_t*, cudaStream_t) noexcept nogil>__cublasLtMatmulAlgoCheckForStream)(
+        lightHandle, operationDesc, Adesc, Bdesc, Cdesc, Ddesc, algo, result, stream)

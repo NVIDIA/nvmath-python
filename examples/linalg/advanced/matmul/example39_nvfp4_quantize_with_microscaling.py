@@ -81,8 +81,9 @@ m, n, k = 128, 256, 64
 
 # For illustration purposes, let's prepare fp32 tensors with
 # similarly distributed values across columns (a) and rows (b).
-a = torch.randn(m, k, device="cuda", dtype=torch.float32).abs()
-b = torch.randn(n, k, device="cuda", dtype=torch.float32).abs().T
+# Bound the inputs so the microscaled matmul output stays within the NVFP4 range.
+a = torch.randn(m, k, device="cuda", dtype=torch.float32).abs().clamp_(max=3)
+b = torch.randn(n, k, device="cuda", dtype=torch.float32).abs().clamp_(max=3).T
 # Shift the distribution column-wise (a) and row-wise (b).
 # This way, most of the elements will end up outside of the
 # range of values representable in fp4, but locally they will remain

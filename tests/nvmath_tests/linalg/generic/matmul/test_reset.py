@@ -12,12 +12,50 @@ import nvmath
 
 from ....helpers import assert_reset_to_none_behavior
 from ...utils import assert_tensors_equal, random_torch_complex, sample_matrix, skip_if_cublas_before
-from . import CUBLAS_AVAILABLE, NVPL_AVAILABLE
+from . import CUBLAS_AVAILABLE, CUBLAS_GROUPED_BATCHED_AVAILABLE, NVPL_AVAILABLE
 
 use_cuda_options = (
     *((True,) if CUBLAS_AVAILABLE else ()),
     *((False,) if NVPL_AVAILABLE else ()),
 )
+
+
+@pytest.mark.parametrize("dtype", ("float32", "complex64"))
+@pytest.mark.parametrize("batched", (False, True), ids=("single", "strided"))
+@pytest.mark.parametrize("inplace", (False, True))
+@pytest.mark.parametrize("use_cuda", use_cuda_options)
+@pytest.mark.parametrize("reset_method", ("checked", "unchecked"))
+def test_scalar_reset_after_plan(dtype, batched, inplace, use_cuda, reset_method):
+    """A planned call must read updated scalars and newly supplied matrix buffers."""
+    shape = (2, 4, 4) if batched else (4, 4)
+    a = sample_matrix("numpy/cupy", dtype, shape, use_cuda)
+    b = sample_matrix("numpy/cupy", dtype, shape, use_cuda)
+    c = sample_matrix("numpy/cupy", dtype, shape, use_cuda)
+    options = nvmath.linalg.MatmulOptions(inplace=inplace)
+    complex_dtype = dtype.startswith("complex")
+    alpha = 0.5 + 0.25j if complex_dtype else 0.5
+    beta = -0.25 + 0.125j if complex_dtype else -0.25
+    with nvmath.linalg.Matmul(a, b, c, alpha=alpha, beta=beta, options=options) as mm:
+        mm.plan()
+        execute = mm.execute if reset_method == "checked" else mm.execute_unchecked
+        reset = mm.reset_operands if reset_method == "checked" else mm.reset_operands_unchecked
+        expected = alpha * (a @ b) + beta * c
+        assert_tensors_equal(execute(), expected)
+
+        # Change only scalar contents without rebuilding the plan.
+        alpha = -0.75 + 0.5j if complex_dtype else -0.75
+        beta = 0.25 - 0.125j if complex_dtype else 0.25
+        reset(alpha=alpha, beta=beta)
+        expected = alpha * (a @ b) + beta * c
+        assert_tensors_equal(execute(), expected)
+
+        # Replace all matrix buffers too: their pointers cannot be frozen in the plan.
+        a = sample_matrix("numpy/cupy", dtype, shape, use_cuda)
+        b = sample_matrix("numpy/cupy", dtype, shape, use_cuda)
+        c = sample_matrix("numpy/cupy", dtype, shape, use_cuda)
+        reset(a=a, b=b, c=c, alpha=2 * alpha, beta=2 * beta)
+        expected = 2 * alpha * (a @ b) + 2 * beta * c
+        assert_tensors_equal(execute(), expected)
 
 
 @pytest.mark.parametrize("framework", ("numpy/cupy", "torch"))
@@ -364,6 +402,106 @@ def test_layout_change(framework, dtype, ta, tb, tc, use_cuda):
                 mm.reset_operands(a=a, b=b, c=c)
 
 
+@pytest.mark.parametrize(
+    "execution, input_space",
+    (
+        pytest.param(
+            "cuda",
+            "cpu",
+            id="cpu_input_cuda_exec",
+            marks=pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is required for GPU execution"),
+        ),
+        pytest.param(
+            "cpu",
+            "gpu",
+            id="gpu_input_cpu_exec",
+            marks=pytest.mark.skipif(not (CUBLAS_AVAILABLE and NVPL_AVAILABLE), reason="NVPL and a GPU are required"),
+        ),
+    ),
+)
+@pytest.mark.parametrize("explicit_batch", (False, True), ids=("single", "explicit_batch"))
+@pytest.mark.parametrize("reset_when", ("before_plan", "planned", "after_release"))
+@pytest.mark.parametrize("reset_method", ("reset_operands", "reset_operands_unchecked"))
+def test_reset_cpu_strides(execution, input_space, explicit_batch, reset_when, reset_method):
+    """The strides of the user's operands must be enforced when the execution and input
+    memory spaces differ, since the mirrors used for execution can change them."""
+    if explicit_batch and execution == "cuda" and not CUBLAS_GROUPED_BATCHED_AVAILABLE:
+        pytest.skip("Explicit batching requires cuBLAS 12.4 or newer")
+
+    torch = pytest.importorskip("torch")
+    device = "cuda" if input_space == "gpu" else "cpu"
+
+    def padded_matrix(values):
+        matrix = torch.empty((2, 4), dtype=torch.float32, device=device)[:, ::2]
+        matrix[:] = torch.tensor(values, dtype=torch.float32)
+        return matrix
+
+    def assert_equal(actual, expected):
+        if explicit_batch:
+            for actual_i, expected_i in zip(actual, expected, strict=True):
+                torch.testing.assert_close(actual_i.cpu(), expected_i.cpu(), rtol=0, atol=0)
+        else:
+            torch.testing.assert_close(actual.cpu(), expected.cpu(), rtol=0, atol=0)
+
+    # The original A and replacement A have the same strides, and both compact in the
+    # execution space.
+    a = padded_matrix([[1, 2], [3, 4]])
+    a_new = padded_matrix([[5, 6], [7, 8]])
+    b = torch.eye(2, dtype=torch.float32, device=device)
+    if explicit_batch:
+        a, a_new, b, bad_b = [a, a], [a_new, a_new], [b, b], [b, b.T]
+    else:
+        bad_b = b.T
+
+    checked = reset_method == "reset_operands"
+
+    def assert_bad_reset_rejected(mm):
+        # Only the checked reset validates the strides.
+        if checked:
+            with pytest.raises(ValueError, match="The strides .* must match"):
+                mm.reset_operands(a=a_new, b=bad_b, alpha=2)
+
+    with nvmath.linalg.Matmul(a, b, alpha=1, execution=execution) as mm:
+        reset = getattr(mm, reset_method)
+        match reset_when:
+            case "before_plan":
+                assert_bad_reset_rejected(mm)
+                reset(a=a_new, b=b, alpha=1)
+                mm.plan()
+            case "planned":
+                mm.plan()
+                assert_bad_reset_rejected(mm)
+                reset(a=a_new, b=b, alpha=1)
+            case "after_release":
+                mm.plan()
+                reset(a=a, b=b)
+                mm.release_operands()
+                assert_bad_reset_rejected(mm)
+                reset(a=a_new, b=b, alpha=1)
+        assert_equal(mm.execute(), a_new)
+
+
+@pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is required for GPU execution")
+@pytest.mark.parametrize("release_first", (False, True), ids=("reuse", "after_release"))
+def test_torch_cpu_reset_finishes_gpu_copy(release_first):
+    torch = pytest.importorskip("torch")
+    n = 2048
+    a = torch.ones((1, n), device="cpu")
+    b = torch.empty_strided((n, n), stride=(1, n + 7), device="cpu").fill_(1)
+    upload = torch.cuda.Stream()
+
+    with nvmath.linalg.Matmul(a, b, execution="cuda", stream=upload) as mm:
+        upload.synchronize()  # Isolate work submitted by reset from construction.
+        if release_first:
+            mm.release_operands()
+        b.fill_(7)
+        mm.reset_operands(a=a, b=b, stream=upload)
+        # With CPU operands and CUDA execution, reset_operands() must finish
+        # the upload before returning. query() checks without waiting and returns
+        # True only if the upload stream is already idle.
+        assert upload.query(), "CPU-to-CUDA reset returned with a copy still pending"
+
+
 @pytest.mark.parametrize("b_conj_init, b_conj_reset", ((True, False), (False, True)))
 @pytest.mark.parametrize("use_cuda", use_cuda_options)
 def test_conjugate_flag(b_conj_init, b_conj_reset, use_cuda):
@@ -395,6 +533,100 @@ def test_conjugate_flag(b_conj_init, b_conj_reset, use_cuda):
 
         with pytest.raises(ValueError):
             mm.reset_operands(b=b)
+
+
+@pytest.mark.parametrize(
+    "execution, input_space",
+    (
+        pytest.param(
+            "cuda",
+            "cpu",
+            id="cpu_input_cuda_exec",
+            marks=pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is required for GPU execution"),
+        ),
+        pytest.param(
+            "cpu",
+            "gpu",
+            id="gpu_input_cpu_exec",
+            marks=pytest.mark.skipif(not (CUBLAS_AVAILABLE and NVPL_AVAILABLE), reason="NVPL and a GPU are required"),
+        ),
+    ),
+)
+@pytest.mark.parametrize("b_conj_init", (True, False))
+@pytest.mark.parametrize("b_conj_reset", (True, False))
+def test_conjugate_flag_cross_space(execution, input_space, b_conj_init, b_conj_reset):
+    """
+    Tests that the conjugate flag of torch tensors may change on reset when copied across
+    memory spaces, since the copy into the execution-space mirror resolves conjugation.
+    """
+    pytest.importorskip("torch")
+    m, k, n = 3, 4, 5
+    use_cuda = input_space == "gpu"
+
+    a = random_torch_complex((m, k), use_cuda, True)
+    b = random_torch_complex((k, n), use_cuda, True)
+    c = random_torch_complex((m, n), use_cuda, False)
+
+    if b_conj_init:
+        b = b.conj()
+
+    b_reset = random_torch_complex((k, n), use_cuda, True)
+    if b_conj_reset:
+        b_reset = b_reset.conj()
+
+    with nvmath.linalg.Matmul(a, b, c=c, beta=1, execution=execution) as mm:
+        mm.plan()
+        mm.reset_operands(b=b_reset)
+        result = mm.execute()
+        assert_tensors_equal(result, a @ b_reset + c)
+
+
+@pytest.mark.parametrize(
+    "execution, input_space",
+    (
+        pytest.param(
+            "cuda",
+            "cpu",
+            id="cpu_input_cuda_exec",
+            marks=pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is required for GPU execution"),
+        ),
+        pytest.param(
+            "cuda",
+            "gpu",
+            id="gpu_input_cuda_exec",
+            marks=pytest.mark.skipif(not CUBLAS_AVAILABLE, reason="cuBLAS is required for GPU execution"),
+        ),
+        pytest.param(
+            "cpu",
+            "gpu",
+            id="gpu_input_cpu_exec",
+            marks=pytest.mark.skipif(not (CUBLAS_AVAILABLE and NVPL_AVAILABLE), reason="NVPL and a GPU are required"),
+        ),
+    ),
+)
+def test_lazy_conjugation_c_rejected(execution, input_space):
+    """
+    Tests that a lazily conjugated operand C is rejected by the constructor and by
+    reset_operands(), whether or not the operand is copied to the execution space.
+    """
+    pytest.importorskip("torch")
+    m, k, n = 3, 4, 5
+    use_cuda = input_space == "gpu"
+
+    a = random_torch_complex((m, k), use_cuda, True)
+    b = random_torch_complex((k, n), use_cuda, True)
+    c = random_torch_complex((m, n), use_cuda)
+    match = "PyTorch lazy conjugation of operand C"
+
+    with pytest.raises(ValueError, match=match):
+        nvmath.linalg.Matmul(a, b, c=c.conj(), beta=1, execution=execution)
+
+    with nvmath.linalg.Matmul(a, b, c=c, beta=1, execution=execution) as mm:
+        mm.plan()
+        with pytest.raises(ValueError, match=match):
+            mm.reset_operands(c=c.conj())
+        mm.reset_operands(c=c.conj().resolve_conj())
+        assert_tensors_equal(mm.execute(), a @ b + c.conj())
 
 
 @pytest.mark.parametrize("with_release", [False, True])

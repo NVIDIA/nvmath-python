@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 import numpy as np
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath.bindings import mathdx
 from nvmath.device.common_cuda import ComputeCapability, ISAVersion
 
@@ -51,6 +52,7 @@ NP_TYPES_TO_MATHDX_PRECISION = {
 EXECUTION_STR_TO_MATHDX = {
     "Block": mathdx.CommondxExecution.BLOCK,
     "Thread": mathdx.CommondxExecution.THREAD,
+    "Warp": mathdx.CommondxExecution.WARP,
 }
 
 NVARG_GEN_OPT_LTO = "-gen-opt-lto"
@@ -92,7 +94,7 @@ def build_get_int_traits(get_trait_int64s: Callable[[int, int, int, int], int]):
 
     def get_int_traits(handle: int, trait_type: int, size: int) -> tuple:
         int_buffer = np.zeros(size, np.int64)
-        get_trait_int64s(handle, trait_type, size, int_buffer.ctypes.data)
+        get_trait_int64s(handle, trait_type, size, get_numpy_ndarray_ptr(int_buffer))
         return tuple(map(int, int_buffer))
 
     return get_int_traits

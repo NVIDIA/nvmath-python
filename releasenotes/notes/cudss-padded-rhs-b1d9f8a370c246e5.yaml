@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    Fixed incorrect results from :class:`nvmath.sparse.advanced.DirectSolver` for
+    an unbatched RHS matrix with padding between columns.
+
+features:
+  - |
+    :class:`nvmath.sparse.advanced.DirectSolver` now accepts batched RHS matrices
+    with padding between columns.

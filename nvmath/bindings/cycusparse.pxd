@@ -2,10 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
 # This layer exposes the C header to Cython as-is.
 
+
+# <<<< PREAMBLE CONTENT >>>>
+
 from libc.stdint cimport int64_t
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
 from libc.stdio cimport FILE
 from ._internal.common_types cimport cudaDataType, cudaDataType_t, cudaStream_t, libraryPropertyType, libraryPropertyType_t, cuComplex, cuDoubleComplex
 
@@ -101,6 +108,8 @@ ctypedef enum cusparseIndexType_t "cusparseIndexType_t":
 ctypedef enum cusparseSpMatAttribute_t "cusparseSpMatAttribute_t":
     CUSPARSE_SPMAT_FILL_MODE "CUSPARSE_SPMAT_FILL_MODE"
     CUSPARSE_SPMAT_DIAG_TYPE "CUSPARSE_SPMAT_DIAG_TYPE"
+    CUSPARSE_SPMAT_STORAGE "CUSPARSE_SPMAT_STORAGE"
+    CUSPARSE_SPMAT_SYMMETRY_TYPE "CUSPARSE_SPMAT_SYMMETRY_TYPE"
 
 ctypedef enum cusparseSparseToDenseAlg_t "cusparseSparseToDenseAlg_t":
     CUSPARSE_SPARSETODENSE_ALG_DEFAULT "CUSPARSE_SPARSETODENSE_ALG_DEFAULT" = 0
@@ -119,6 +128,8 @@ ctypedef enum cusparseSpMVAlg_t "cusparseSpMVAlg_t":
 
 ctypedef enum cusparseSpSVAlg_t "cusparseSpSVAlg_t":
     CUSPARSE_SPSV_ALG_DEFAULT "CUSPARSE_SPSV_ALG_DEFAULT" = 0
+    CUSPARSE_SPSV_ALG1 "CUSPARSE_SPSV_ALG1" = 1
+    CUSPARSE_SPSV_ALG2 "CUSPARSE_SPSV_ALG2" = 2
 
 ctypedef enum cusparseSpSMAlg_t "cusparseSpSMAlg_t":
     CUSPARSE_SPSM_ALG_DEFAULT "CUSPARSE_SPSM_ALG_DEFAULT" = 0
@@ -156,6 +167,33 @@ ctypedef enum cusparseSpSVUpdate_t "cusparseSpSVUpdate_t":
 ctypedef enum cusparseSpSMUpdate_t "cusparseSpSMUpdate_t":
     CUSPARSE_SPSM_UPDATE_GENERAL "CUSPARSE_SPSM_UPDATE_GENERAL" = 0
     CUSPARSE_SPSM_UPDATE_DIAGONAL "CUSPARSE_SPSM_UPDATE_DIAGONAL" = 1
+
+ctypedef enum cusparseSpMatStorage_t "cusparseSpMatStorage_t":
+    CUSPARSE_STORE_FULL "CUSPARSE_STORE_FULL" = 0
+    CUSPARSE_STORE_LOWER "CUSPARSE_STORE_LOWER" = 1
+    CUSPARSE_STORE_UPPER "CUSPARSE_STORE_UPPER" = 2
+
+ctypedef enum cusparseSymmetryType_t "cusparseSymmetryType_t":
+    CUSPARSE_GENERAL "CUSPARSE_GENERAL" = 0
+    CUSPARSE_SYMMETRIC "CUSPARSE_SYMMETRIC" = 1
+    CUSPARSE_HERMITIAN "CUSPARSE_HERMITIAN" = 2
+
+ctypedef enum cusparseApiParam_t "cusparseApiParam_t":
+    CUSPARSE_PARAM_OP "CUSPARSE_PARAM_OP" = 0
+    CUSPARSE_PARAM_ALG "CUSPARSE_PARAM_ALG" = 1
+    CUSPARSE_PARAM_BUFFER "CUSPARSE_PARAM_BUFFER" = 2
+
+ctypedef enum cusparseSpMVOpAlg_t "cusparseSpMVOpAlg_t":
+    CUSPARSE_SPMVOP_ALG_DEFAULT "CUSPARSE_SPMVOP_ALG_DEFAULT" = 0
+    CUSPARSE_SPMVOP_ALG1 "CUSPARSE_SPMVOP_ALG1" = 1
+    CUSPARSE_SPMVOP_ALG2 "CUSPARSE_SPMVOP_ALG2" = 2
+
+ctypedef enum cusparseSpMatConvertAlg_t "cusparseSpMatConvertAlg_t":
+    CUSPARSE_SPMAT_CONVERT_ALG_DEFAULT "CUSPARSE_SPMAT_CONVERT_ALG_DEFAULT" = 0
+
+ctypedef enum cusparseSpGEAMAlg_t "cusparseSpGEAMAlg_t":
+    CUSPARSE_SPGEAM_ALG_DEFAULT "CUSPARSE_SPGEAM_ALG_DEFAULT" = 0
+    CUSPARSE_SPGEAM_ALG1 "CUSPARSE_SPGEAM_ALG1" = 1
 
 
 # types
@@ -209,11 +247,113 @@ ctypedef void* cusparseSpMVOpDescr_t 'cusparseSpMVOpDescr_t'
 
 ctypedef void* cusparseSpMVOpPlan_t 'cusparseSpMVOpPlan_t'
 
+ctypedef void* cusparseSpMVDescr_t 'cusparseSpMVDescr_t'
+
+ctypedef void* cusparseSpMatConvertDescr_t 'cusparseSpMatConvertDescr_t'
+
+ctypedef void* cusparseSpGEAMDescr_t 'cusparseSpGEAMDescr_t'
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod1:
+    void* rowInd
+    void* colInd
+    void* values
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod2:
+    void* rowOffsets
+    void* colInd
+    void* values
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod3:
+    void* colOffsets
+    void* rowInd
+    void* values
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod4:
+    void* colInd
+    void* values
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod5:
+    void* sliceOffsets
+    void* colInd
+    void* values
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod6:
+    void* rowOffsets
+    void* colInd
+    void* values
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod7:
+    void* reserved[8]
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod9:
+    int64_t rows
+    int64_t cols
+    int64_t nnz
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod10:
+    int64_t rows
+    int64_t cols
+    int64_t nnz
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod11:
+    int64_t rows
+    int64_t cols
+    int64_t nnz
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod12:
+    int64_t rows
+    int64_t cols
+    int64_t ellBlockSize
+    int64_t ellCols
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod13:
+    int64_t rows
+    int64_t cols
+    int64_t nnz
+    int64_t sellValuesSize
+    int64_t sliceSize
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod14:
+    int64_t brows
+    int64_t bcols
+    int64_t bnnz
+    int64_t rowBlockSize
+    int64_t colBlockSize
+
+ctypedef struct nvmath_bindings_cusparse__anon_pod15:
+    int64_t reserved[8]
+
 ctypedef void (*cusparseLoggerCallback_t 'cusparseLoggerCallback_t')(
     int logLevel,
     const char* functionName,
     const char* message
 )
+
+ctypedef union nvmath_bindings_cusparse__anon_pod0:
+    nvmath_bindings_cusparse__anon_pod1 coo
+    nvmath_bindings_cusparse__anon_pod2 csr
+    nvmath_bindings_cusparse__anon_pod3 csc
+    nvmath_bindings_cusparse__anon_pod4 blockedEll
+    nvmath_bindings_cusparse__anon_pod5 slicedEll
+    nvmath_bindings_cusparse__anon_pod6 bsr
+    nvmath_bindings_cusparse__anon_pod7 _reserved
+
+ctypedef union nvmath_bindings_cusparse__anon_pod8:
+    nvmath_bindings_cusparse__anon_pod9 coo
+    nvmath_bindings_cusparse__anon_pod10 csr
+    nvmath_bindings_cusparse__anon_pod11 csc
+    nvmath_bindings_cusparse__anon_pod12 blockedEll
+    nvmath_bindings_cusparse__anon_pod13 slicedEll
+    nvmath_bindings_cusparse__anon_pod14 bsr
+    nvmath_bindings_cusparse__anon_pod15 _reserved
+
+ctypedef struct cusparseSpMatPointers_t 'cusparseSpMatPointers_t':
+    cusparseFormat_t format
+    nvmath_bindings_cusparse__anon_pod0 data
+
+ctypedef struct cusparseSpMatSizes_t 'cusparseSpMatSizes_t':
+    cusparseFormat_t format
+    nvmath_bindings_cusparse__anon_pod8 data
 
 
 ###############################################################################
@@ -670,10 +810,30 @@ cdef cusparseStatus_t cusparseCreateConstSlicedEll(cusparseConstSpMatDescr_t* sp
 cdef cusparseStatus_t cusparseSpSV_updateMatrix(cusparseHandle_t handle, cusparseSpSVDescr_t spsvDescr, void* newValues, cusparseSpSVUpdate_t updatePart) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpMV_preprocess(cusparseHandle_t handle, cusparseOperation_t opA, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseDnVecDescr_t vecY, cudaDataType computeType, cusparseSpMVAlg_t alg, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpSM_updateMatrix(cusparseHandle_t handle, cusparseSpSMDescr_t spsmDescr, void* newValues, cusparseSpSMUpdate_t updatePart) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
-cdef cusparseStatus_t cusparseSpMVOp_createDescr(cusparseHandle_t handle, cusparseSpMVOpDescr_t* desc, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, void* buffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVOp_createDescr(cusparseHandle_t handle, cusparseSpMVOpDescr_t* desc, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVOpAlg_t alg, void* buffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpMVOp_destroyDescr(cusparseSpMVOpDescr_t desc) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpMVOp_createPlan(cusparseHandle_t handle, cusparseSpMVOpDescr_t desc, cusparseSpMVOpPlan_t* plan, const void* code, size_t codeSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpMVOp_destroyPlan(cusparseSpMVOpPlan_t plan) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpMVOp_setGlobalUserData(cusparseHandle_t handle, cusparseSpMVOpPlan_t plan, const char* global_data_name, void* input_data, size_t data_size) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
 cdef cusparseStatus_t cusparseSpMVOp(cusparseHandle_t handle, cusparseSpMVOpPlan_t plan, const void* alpha, const void* beta, cusparseConstDnVecDescr_t vecX, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
-cdef cusparseStatus_t cusparseSpMVOp_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVOp_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVOpAlg_t alg, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMV_createDescr(cusparseSpMVDescr_t* descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMV_destroyDescr(cusparseSpMVDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVDescrSetParam(cusparseSpMVDescr_t descr, cusparseApiParam_t param, void* data, size_t dataSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVDescrGetParam(cusparseSpMVDescr_t descr, cusparseApiParam_t param, void* data, size_t dataSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVGeneric(cusparseHandle_t handle, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVGeneric_bufferSize(cusparseHandle_t handle, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVDescr_t descr, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMVGeneric_preprocess(cusparseHandle_t handle, const void* alpha, cusparseConstSpMatDescr_t matA, cusparseConstDnVecDescr_t vecX, const void* beta, cusparseConstDnVecDescr_t vecY, cusparseDnVecDescr_t vecZ, cudaDataType computeType, cusparseSpMVDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatGetSizes(cusparseConstSpMatDescr_t spMatDescr, cusparseSpMatSizes_t* sizes) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatSetPointers(cusparseSpMatDescr_t spMatDescr, const cusparseSpMatPointers_t* pointers) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatGetPointers(cusparseSpMatDescr_t spMatDescr, cusparseSpMatPointers_t* pointers) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatConvertDescrCreate(cusparseSpMatConvertDescr_t* descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatConvertDescrDestroy(cusparseSpMatConvertDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatConvert_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t sourceDescr, cusparseSpMatDescr_t targetDescr, cusparseAction_t copyValues, cusparseSpMatConvertAlg_t alg, cusparseSpMatConvertDescr_t convertDescr, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatConvert_analysis(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t sourceDescr, cusparseSpMatDescr_t targetDescr, cusparseAction_t copyValues, cusparseSpMatConvertAlg_t alg, cusparseSpMatConvertDescr_t convertDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpMatConvert(cusparseHandle_t handle, cusparseOperation_t opA, cusparseConstSpMatDescr_t sourceDescr, cusparseSpMatDescr_t targetDescr, cusparseAction_t copyValues, cusparseSpMatConvertAlg_t alg, cusparseSpMatConvertDescr_t convertDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpGEAM_createDescr(cusparseSpGEAMDescr_t* descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpGEAM_destroyDescr(cusparseSpGEAMDescr_t descr) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpGEAM_bufferSize(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha, cusparseSpMatDescr_t matA, const void* beta, cusparseSpMatDescr_t matB, cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEAMAlg_t alg, cusparseSpGEAMDescr_t spgeamDescr, size_t* bufferSize) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpGEAM_nnz(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha, cusparseSpMatDescr_t matA, const void* beta, cusparseSpMatDescr_t matB, cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEAMAlg_t alg, cusparseSpGEAMDescr_t spgeamDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil
+cdef cusparseStatus_t cusparseSpGEAM(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha, cusparseSpMatDescr_t matA, const void* beta, cusparseSpMatDescr_t matB, cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEAMAlg_t alg, cusparseSpGEAMDescr_t spgeamDescr, void* externalBuffer) except?_CUSPARSESTATUS_T_INTERNAL_LOADING_ERROR nogil

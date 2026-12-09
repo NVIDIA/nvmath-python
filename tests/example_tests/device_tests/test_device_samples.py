@@ -6,44 +6,32 @@ import glob
 import os
 
 import pytest
-from nvmath_tests.device.helpers import skip_if_pipeline_unsupported
+from nvmath_tests.device.helpers import has_nvcompdx_support, skip_if_pipeline_unsupported
 
 from nvmath._utils import get_nvrtc_version
+from nvmath.device.common_cuda import ComputeCapability, get_current_device_cc
 
 from ..test_utils import DEVICE_COUNT, run_sample, sample_ids
 
 samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "device")
 sample_files = glob.glob(os.path.join(samples_path, "**", "cu*.py"), recursive=True)
+sample_files += glob.glob(os.path.join(samples_path, "**", "nvcompdx*.py"), recursive=True)
 
 if DEVICE_COUNT < 1:
     pytest.skip(allow_module_level=True, reason="Device examples require at least one CUDA device.")
 
 
-# float16/bfloat16 examples that are known to be flaky with the
-# numba-cuda-mlir compiler (e.g. a known LTO linking bug at the default
-# optimization level that erases float16/bfloat16 stores and produces wrong
-# results). When run with the numba-cuda-mlir variant, these are marked xfail
-# so that a failure for any reason does not break the suite.
-# BUG: https://github.com/NVIDIA/numba-cuda-mlir/pull/122
-fp16_examples = {
-    "cublasdx_simple_gemm_cfp16.py",
-    "cublasdx_blockdim_gemm_fp16.py",
-    "cublasdx_gemm_fft_fp16.py",
-    "cublasdx_gemm_fusion.py",
-    "cublasdx_single_gemm_performance.py",
-    "cublasdx_single_gemm_tensor_performance.py",
-    "cufftdx_simple_fft_block_r2c_fp16.py",
-    "cufftdx_simple_fft_block_c2r_fp16.py",
-    "cufftdx_simple_fft_block_half2.py",
-    "cufftdx_simple_fft_thread_fp16.py",
-}
-
-
 @pytest.mark.parametrize("sample", sample_files, ids=sample_ids(samples_path))
 class TestDeviceSamples:
-    def test_sample(self, sample, request):
+    def test_sample(self, sample):
         ctk_version = get_nvrtc_version()
         filename = os.path.basename(sample)
+
+        is_cutedsl = os.sep + "cutedsl" + os.sep in sample
+        if is_cutedsl:
+            pytest.importorskip("cutlass.cute", reason="CuTe DSL examples require the nvidia-cutlass-dsl package")
+            if get_current_device_cc() < ComputeCapability(8, 0):
+                pytest.skip("CuTe DSL requires compute capability 8.0 or newer")
 
         if filename == "cublasdx_fp64_emulation.py":
             # TODO: Uncomment once issue with LTO IR version resolved
@@ -65,17 +53,8 @@ class TestDeviceSamples:
                 f"(current: {ctk_version[0]}.{ctk_version[1]}.{ctk_version[2]})"
             )
 
-        # The numba-cuda-mlir variant of the fp16 examples is known to be flaky
-        # (e.g. a known LTO linking bug that erases float16/bfloat16 stores and
-        # produces wrong results). Mark those as xfail so a failure for any
-        # reason does not break the suite.
-        is_mlir = "numba_cuda_mlir" in os.path.normpath(sample).split(os.sep)
-        if is_mlir and filename in fp16_examples:
-            request.node.add_marker(
-                pytest.mark.xfail(
-                    reason=f"fp16 example {filename} is flaky with the numba-cuda-mlir compiler",
-                    strict=False,
-                )
-            )
+        if filename.startswith("nvcompdx") and not has_nvcompdx_support():
+            pytest.skip(f"Skipping nvCOMPDx test {filename}, requires CUDA 13 and libmathdx >= 0.4.2")
 
-        run_sample(samples_path, sample, {"__name__": "__main__"})
+        # CuTe DSL compiles kernels from their source file, which exec() does not provide.
+        run_sample(samples_path, sample, {"__name__": "__main__"}, use_subprocess=is_cutedsl)

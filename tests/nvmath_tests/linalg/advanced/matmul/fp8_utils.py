@@ -70,7 +70,17 @@ class Fp8Helper:
         Returns absolute difference between the ranges of quantized numbers and the expected
         values.
         """
-        left, right = np.vectorize(self.range)(quantized)
+        indices = np.searchsorted(self.values, quantized).clip(0, len(self.values) - 1)
+        left, right = self.lranges[indices], self.rranges[indices]
+
+        # Finite FP8 values are exact entries in the table. For other inputs,
+        # including NaN and infinity, use the original lookup to keep the same results.
+        unmatched = self.values[indices] != quantized
+        if np.any(unmatched):
+            values, inverse = np.unique(quantized[unmatched], return_inverse=True)
+            bounds = np.asarray([self.range(value) for value in values])
+            left[unmatched], right[unmatched] = bounds[inverse].T
+
         diff = np.minimum(abs(left - expected), abs(right - expected))
         diff[(left <= expected) & (right >= expected)] = 0.0
         return diff
@@ -81,11 +91,11 @@ class Fp8Helper:
         """
         quantized = to_numpy(quantized.type(torch.float64))
         expected = to_numpy(expected.type(torch.float64))
-        ok = np.all(self.absdiff(quantized, expected) <= atol + rtol * np.abs(expected))
+        aerr = self.absdiff(quantized, expected)
+        ok = np.all(aerr <= atol + rtol * np.abs(expected))
         if not return_info:
             return ok
         else:
-            aerr = self.absdiff(quantized, expected)
             rerr = aerr / (np.abs(expected) + 0.000001)
             return ok, {
                 "aerr": np.max(aerr),

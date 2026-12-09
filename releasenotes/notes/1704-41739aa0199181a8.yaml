@@ -1,0 +1,5 @@
+---
+features:
+  - >
+    Updated the cuBLAS, cuBLASLt, cuFFT, cuRAND, cuSOLVER, and cuSPARSE bindings in
+    :mod:`nvmath.bindings` to CUDA 13.5.

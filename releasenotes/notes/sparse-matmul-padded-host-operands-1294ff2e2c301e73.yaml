@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Fixed :class:`nvmath.sparse.Matmul` returning incorrect results for
+    padded CPU dense operands.
+  - |
+    Fixed :meth:`nvmath.sparse.Matmul.reset_operands` rejecting padded
+    CPU dense operands that have the same layout as the original ones.

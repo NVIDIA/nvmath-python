@@ -1,0 +1,22 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+ - |
+   Added Python 3.15 support.
+dependencies:
+  - Removed pywin32 as a dependency on Windows.
+  - Cython >=3.3.0 is now required at build time.
+#deprecations:
+#  - Announcements of deprecations
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

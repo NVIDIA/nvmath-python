@@ -27,6 +27,7 @@ class RawCUDAMemoryManager(BaseCUDAMemoryManager):
 
         def create_finalizer():
             def finalizer():
+                # NOTE: cudaFree is device synchronizing when freeing memory from cudaMalloc
                 cp.cuda.runtime.free(device_ptr)
                 print(f"Free'd allocated memory using {type(self).__name__}.")
 

@@ -1,6 +1,1109 @@
 nvmath-python Release Notes
 ***************************
 
+.. _Release Notes_v1.1.0:
+
+nvmath-python v1.1.0
+====================
+
+.. _Release Notes_v1.1.0_Release Summary:
+
+Release Summary
+---------------
+
+This release introduces key new features including distributed binary tensor contraction,
+the Cholesky option for the single-GPU and distributed dense linear solvers, new universal
+sparse tensor DSL formats and performance improvements, structured 2:4 sparsity support in
+the generic SpMM operation (cuSPARSELt), support for cuDSS 1.0, device APIs for compression
+based on nvCOMPDx, extended numba-cuda-mlir support, Python 3.15 support, and more. Python
+overhead has been reduced across the stateful APIs, especially FFT. See the sections below
+for a full list of new features, bug fixes, and deprecations. As always, we look forward to
+your feedback and suggestions as we continue to improve the library to meet your needs.
+
+.. _Release Notes_v1.1.0_New Features:
+
+New Features
+------------
+
+.. releasenotes/notes/cudss-padded-rhs-b1d9f8a370c246e5.yaml @ b'586044af94ad5e57a4fd2cfc7a3ab0fea3ef7300'
+
+- :class:`nvmath.sparse.advanced.DirectSolver` now accepts batched RHS matrices
+  with padding between columns.
+
+.. releasenotes/notes/1423-f38c5c56219e519f.yaml @ b'cccbc633e4eb47f3c2757583e056ac848a650f09'
+
+- The ``execution`` argument may now be specified as str or dict in generic matmul APIs.
+
+.. releasenotes/notes/1502-adf27c37bf00721d.yaml @ b'1c7cd375ab149cc426132b9a640c17008af836da'
+
+- Added support for mixed ``float64`` and ``complex128`` operands in binary tensor
+  contractions.
+
+.. releasenotes/notes/1508-56083e0285a71414.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Add support for cutensorMp bindings in :mod:`nvmath.bindings.cutensorMp`.
+
+.. releasenotes/notes/1511-4fbf6b7ef6416870.yaml @ b'2fac78af3ab9d14f786e42b863348f2a8c12ed97'
+
+- Extended :mod:`nvmath.bindings.cusolverMp` to cuSOLVERMp 0.9.0, adding bindings for the
+  polar decomposition and singular value decomposition (SVD).
+
+.. releasenotes/notes/1512-3c12743d24205c26.yaml @ b'4c7f559c8c7e8072377b5ab469c060ffe7140620'
+
+- :class:`nvmath.distributed.linalg.DirectSolver` and
+  :func:`nvmath.distributed.linalg.direct_solver` now support a Cholesky-based
+  solver in addition to the existing LU-based one.
+
+.. releasenotes/notes/1523-e74306f0696bb4dc.yaml @ b'6a6577bd417a359b285ac871093e76598debf769'
+
+- Improved the performance of internal CUDA stream handling, reducing the per-operation
+  overhead that the stateful APIs pay to resolve their stream argument.
+
+.. releasenotes/notes/1554-079a9136f13ba8df.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- For the non-distributed generic direct solver, both the stateful and stateless APIs now
+  defer factorization status retrieval until requested, improving asynchronous execution.
+  :func:`nvmath.linalg.direct_solver` also accepts ``return_info=True`` to return a
+  :class:`~nvmath.linalg.FactorizeInfo` object alongside the solution.
+
+.. releasenotes/notes/1556-7c1e4a9b3d0f6528.yaml @ b'ada0f16ee5f1a634c4cad9b223f00ab369ed910a'
+
+- ``nvmath.linalg.SymmetricMatrixQualifier`` and ``nvmath.linalg.HermitianMatrixQualifier``
+  accept a new ``positive_definite`` keyword, which records the user-supplied guarantee in
+  the new ``properties`` field of ``nvmath.linalg.matrix_qualifiers_dtype``.
+
+.. releasenotes/notes/1556-7c1e4a9b3d0f6528.yaml @ b'ada0f16ee5f1a634c4cad9b223f00ab369ed910a'
+
+- ``nvmath.linalg.matrix_qualifiers_dtype`` gained a ``properties`` field carrying the value
+  guarantees asserted through a qualifier's keyword arguments. Its default asserts nothing,
+  so qualifiers built without the new keyword behave exactly as before.
+
+.. releasenotes/notes/1565-0f3a9c1d7b2e4f68.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :meth:`nvmath.fft.FFT.create_key_from_metadata` now accepts an optional
+  ``strides_in_bytes`` keyword (``bool``, default ``False``). If ``True``,
+  the provided ``strides`` are interpreted as byte strides.
+
+.. releasenotes/notes/1565-0f3a9c1d7b2e4f68.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The overhead of :meth:`nvmath.fft.FFT.create_key` and
+  :meth:`nvmath.fft.FFT.create_key_from_metadata` has been significantly reduced.
+
+.. releasenotes/notes/1565-0f3a9c1d7b2e4f68.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :meth:`nvmath.fft.FFT.reset_operand` and :meth:`nvmath.fft.FFT.reset_operand_unchecked`
+  now accept an optional ``axes`` argument. This lets you reuse a cached plan with
+  different transform axes when the new operand and axes produce the same FFT key.
+
+.. releasenotes/notes/1569-c23a9a544044a841.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :class:`nvmath.linalg.DirectSolver` and :func:`nvmath.linalg.direct_solver` now accept
+  a new ``qualifiers`` argument describing the left-hand side, which selects the
+  factorization: Cholesky when it is claimed positive-definite Hermitian for a complex
+  dtype or positive-definite symmetric for a real one, and Bunch-Kaufman when it is
+  claimed symmetric without positive definiteness. Both read only the triangle named by
+  ``uplo``. Cholesky supports batched inputs with any number of right-hand sides;
+  Bunch-Kaufman supports any number of right-hand sides but no batching. The default
+  remains LU on a general left-hand side.
+
+.. releasenotes/notes/1601-2f5a8096eaaa5c13.yaml @ b'8888f7930f6ecdc8934e7a7d6ce5be3b506db6fb'
+
+- Added the optional ``release_workspace`` argument to the generic dense
+  :meth:`~nvmath.linalg.DirectSolver.factorize` and
+  :meth:`~nvmath.linalg.DirectSolver.solve` methods.
+
+.. releasenotes/notes/1611-new-allocators-b89e4c372b3e6cb7.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :class:`cuda.core.MemoryResource` is now accepted for Stateful APIs as allocator.
+
+.. releasenotes/notes/1638-6c92e6584092cea3.yaml @ b'5c49cc5bfd3dd9973aee6fc181ed26598f323870'
+
+- :meth:`nvmath.linalg.advanced.Matmul.plan` no longer waits for work previously queued
+  on the stream to finish when the operands are on the GPU. The exception is
+  narrow-precision (FP8/FP4) matrix multiplication with quantization scales provided as
+  Python scalars, which are still copied to the GPU synchronously.
+
+.. releasenotes/notes/1649-ffc7ffb64a1aa62c.yaml @ b'2a1fde2c08c8e6d2e56e545a872d58d6732c4715'
+
+- In :mod:`nvmath.bindings.cublasLt`, the functions that take a ``cublasLtMatmulAlgo_t``
+  (``matmul``, ``matmul_algo_init``, ``matmul_algo_check``,
+  ``matmul_algo_cap_get_attribute``, ``matmul_algo_config_get_attribute``, and
+  ``matmul_algo_config_set_attribute``) now accept a ``MatmulAlgo`` or
+  ``MatmulHeuristicResult`` object in addition to an integer address. The ``result``
+  argument of ``matmul_algo_check`` is extended the same way.
+
+.. releasenotes/notes/1669-e952b429db574fad.yaml @ b'd25adae5bc5bb92875ae452590bd29bbea7a5801'
+
+- The ``dtype`` argument of :meth:`nvmath.fft.FFT.create_key_from_metadata` now also
+  accepts a :class:`numpy.dtype` or a NumPy scalar type (e.g. ``numpy.complex64``),
+  in addition to a data-type name.
+
+.. releasenotes/notes/1704-41739aa0199181a8.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Updated the cuBLAS, cuBLASLt, cuFFT, cuRAND, cuSOLVER, and cuSPARSE bindings in
+  :mod:`nvmath.bindings` to CUDA 13.5.
+
+.. releasenotes/notes/1758-80dd50c38135f782.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :class:`nvmath.sparse.Matmul` has a new :attr:`~nvmath.sparse.Matmul.backend`
+  property that reports the backend selected by the latest
+  :meth:`~nvmath.sparse.Matmul.plan` call as a :class:`nvmath.sparse.MatmulBackend`
+  value: code generation, cuSPARSE, or cuSPARSELt.
+
+.. releasenotes/notes/blocknoncyclic-deprecated-966a16768f571f44.yaml @ b'b9f0a5febe4579d75378ee0a465aa88f100bf20d'
+
+- :class:`nvmath.distributed.distribution.BlockCyclic` now supports inferred block sizes.
+  Passing ``block_sizes=None`` defers the block size resolution until the distribution is
+  bound to a global shape, assigning a single contiguous block of the data to each process
+  (uniform partition sizes). This allows expressing the deprecated ``BlockNonCyclic``
+  distribution as a regular ``BlockCyclic``, e.g. ``BlockCyclic(process_grid,
+  block_sizes=None)``. A new ``block_sizes_inferred`` property reports whether the block
+  sizes are inferred.
+
+.. releasenotes/notes/callbacks-numba-cuda-mlir-1bd60c810ea3ccf2.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :func:`nvmath.fft.compile_prolog` and :func:`nvmath.fft.compile_epilog` accept a new
+  ``compiler`` option (``'numba-cuda'`` or ``'numba-cuda-mlir'``). By default,
+  ``numba-cuda`` is used if it is installed, otherwise ``numba-cuda-mlir``.
+
+.. releasenotes/notes/cublasdx-mlir-advanced-apis-19a967f10e337a44.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- The advanced cuBLASDx ``Matmul`` APIs are now supported by the
+  ``numba-cuda-mlir`` compiler in addition to ``numba-cuda``. This covers the
+  opaque tensor APIs (``make_tensor``, ``make_fragment_like``, ``copy``,
+  ``copy_fragment``, ``copy_wait``, ``clear``, and ``axpby``), the
+  ``Matmul`` layout getters, the accumulator APIs
+  (``suggest_accumulator``, ``get_accumulator``, and their partitioning and
+  fragment methods), the tensor-based ``Matmul.execute`` overloads, and the
+  ``DevicePipeline`` and ``TilePipeline`` objects.
+
+.. releasenotes/notes/cudss-threading-lib-discovery-b6a065f5c9a76b36.yaml @ b'bff5f266fd28a0d4421df07f1738aec5eb6893ce'
+
+- :class:`nvmath.sparse.advanced.DirectSolver` now locates the cuDSS multithreading
+  library automatically, using ``cuda-pathfinder``, if
+  :attr:`nvmath.sparse.advanced.DirectSolverOptions.multithreading_lib` is not
+  specified.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The ``Solver`` device API now exposes the cuSOLVERDx ``'modified_lu'``,
+  ``'bdsvd'`` and ``'gesvd'`` functions, adding modified LU factorization of
+  an orthonormal matrix and singular value decomposition of bidiagonal and
+  general matrices. They require libmathdx 0.4.2 or later (CUDA Toolkit 13).
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The ``job`` parameter of ``Solver`` now also accepts a sequence of two
+  values, ``(job_u, job_vt)``, which selects the left and the right singular
+  vectors separately for ``'bdsvd'`` and ``'gesvd'``. A single value is
+  applied to both sides.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The ``arrangement`` and ``leading_dimensions`` parameters of ``Solver`` now
+  accept up to three elements, describing the third matrix used by the
+  singular value decomposition functions. Omitted trailing elements of
+  ``arrangement`` default to ``arr_A``, and ``leading_dimensions`` accepts 0
+  for a matrix that the function does not use. The new ``c_arrangement`` and
+  ``ldc`` properties expose the third element.
+
+.. releasenotes/notes/cusolverdx-hegst-hegv-0135736936651934.yaml @ b'b8e644b4b00d7e9b0018d6b0350212d6e845568b'
+
+- The ``Solver`` device API now exposes the cuSOLVERDx ``'hegst'`` and
+  ``'hegv'`` functions, adding reduction of a Hermitian-definite generalized
+  eigenproblem to standard form and the generalized eigenvalue solver for
+  Hermitian dense matrices. They require libmathdx 0.4.2 or later
+  (CUDA Toolkit 13).
+
+.. releasenotes/notes/cusolverdx-hegst-hegv-0135736936651934.yaml @ b'b8e644b4b00d7e9b0018d6b0350212d6e845568b'
+
+- The new ``eig_type`` parameter of ``Solver`` selects the form of the
+  Hermitian-definite generalized eigenproblem solved by ``'hegst'`` and
+  ``'hegv'``, matching LAPACK's ``itype``. It defaults to ``1``.
+
+.. releasenotes/notes/cusolverdx-thread-execution-6ba8d42b27be4dd3.yaml @ b'9b4660d14e9312363bf10935df1600b1a05104ba'
+
+- The cuSOLVERDx device APIs now accept ``execution='Thread'``, running an
+  independent solve per thread. The block-only ``batches_per_block`` and
+  ``block_dim`` parameters are rejected in this mode, and the
+  ``batches_per_block``, ``block_dim`` and ``block_size`` properties are ``None``.
+
+.. releasenotes/notes/cusolverdx-universal-fatbin-ce0af30072b627ea.yaml @ b'c712efdb52478140ce6d6136f23582d5719f5fd9'
+
+- Added :func:`nvmath.device.get_solver_universal_fatbin`, which returns the universal
+  cuSOLVERDx fatbin that third-party compilers must link together with the LTO-IR from
+  :func:`nvmath.device.compile_solver_execute`. The fatbin is the same for every
+  :class:`nvmath.device.Solver`, so it needs to be linked only once per program.
+
+.. releasenotes/notes/cutensor-2.9-d406e9eacb45e4ba.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Updated the :mod:`nvmath.bindings.cutensor` bindings to support up to version 2.9.0.
+
+.. releasenotes/notes/cutensormp-distribution-additions-554682303e4c054c.yaml @ b'c7c2b21c8c7b1424c86deda7cc459804e8c4f675'
+
+- :class:`nvmath.distributed.distribution.BlockCyclic` distribution now fully supports n-d
+  tensors.
+
+.. releasenotes/notes/cutensormp-distribution-additions-554682303e4c054c.yaml @ b'c7c2b21c8c7b1424c86deda7cc459804e8c4f675'
+
+- :class:`nvmath.distributed.distribution.ProcessGrid` (and consequently
+  :class:`nvmath.distributed.distribution.BlockCyclic` distribution) now support replicas.
+  Passing a ``replication_factor > 1`` to the ProcessGrid constructor indicates that each
+  partition of the global tensor is on ``replication_factor`` processes. Note that which
+  processes hold replicas depends on the process grid layout.
+
+.. releasenotes/notes/cutensormp-distribution-additions-554682303e4c054c.yaml @ b'c7c2b21c8c7b1424c86deda7cc459804e8c4f675'
+
+- :class:`nvmath.distributed.distribution.ProcessGrid` now supports custom process grid
+  layouts. If ``replication_factor > 1``, the first dimension of the process grid shape must
+  be the replication factor.
+
+.. releasenotes/notes/cutensormp-distribution-additions-554682303e4c054c.yaml @ b'c7c2b21c8c7b1424c86deda7cc459804e8c4f675'
+
+- :class:`nvmath.distributed.distribution.Redistribute` can now redistribute a tensor from
+  or to a BlockCyclic distribution (including a distribution with replication factor > 1).
+
+.. releasenotes/notes/cutensormp-distribution-additions-554682303e4c054c.yaml @ b'c7c2b21c8c7b1424c86deda7cc459804e8c4f675'
+
+- Added :class:`nvmath.distributed.distribution.FullyReplicated` distribution to indicate a
+  tensor that is replicated on all processes.
+
+.. releasenotes/notes/distributed-tensor-contraction-7b4256c8b86ad8cd.yaml @ b'03d363c4762ad4ed459eda4f026c4e0094e9cd06'
+
+- New distributed binary tensor contraction APIs to run on multi-node/multi-GPU systems,
+  including :class:`nvmath.distributed.tensor.BinaryContraction` and
+  :func:`nvmath.distributed.tensor.binary_contraction`.
+
+.. releasenotes/notes/fft-key-protocol-6c51a8e2047bd930.yaml @ b'bf3f8ab2a8b5872ab8c1a8987e724fb5c75af03a'
+
+- Added ``nvmath.fft.FFTKey``, a hashable protocol for keys that identify FFT
+  problem specifications for caching and plan reuse.
+  The public FFT key API annotations now use this protocol.
+
+.. releasenotes/notes/lazy-bindings-init-7a3c9e2b1d4f8c60.yaml @ b'4da47d8262008f308588287ae1fa039f1439d195'
+
+- ``nvmath`` and ``nvmath.bindings`` now import high-level subpackages and
+  library wrappers on first access instead of loading every wrapper
+  (including optional ``*Mp`` and NVSHMEM modules) during package import.
+  Importing ``nvmath.bindings.cycurand`` therefore no longer pulls in
+  ``fft`` / ``linalg`` / ``sparse`` / ``tensor``. Public names, ``__all__``,
+  and the behavior that optional binding modules are ``None`` when
+  unavailable are unchanged.
+
+.. releasenotes/notes/macko-kernel-fc50f21483a8540b.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The :class:`nvmath.sparse.Matmul` and :func:`nvmath.sparse.matmul` APIs
+  now use a specialized kernel for a binary compressed DELTA(4) SpMV
+  operation with ``__half`` operands. Such a UST is created by converting a
+  CSR to ``DELTA(4)`` with ``binary=True``. The operands must be on the GPU.
+  The specialized kernel is based on the work of Vladimir Macko and
+  Vladimir Boza. The top-level LICENSE has been modified accordingly.
+
+.. releasenotes/notes/matmul-integer-width-ilp64-df42db30efc37b96.yaml @ b'78e0b818a4ad3b3ac915096f277de8709eeb75f7'
+
+- Generic matrix multiplications now automatically switch to ILP64 when a matrix dimension,
+  leading dimension, stride, or batch count exceeds the 32-bit integer limit. ILP64 requires
+  a cuBLAS (GPU) or NVPL BLAS (CPU) that provides the ``*_64`` functions.
+
+.. releasenotes/notes/nvcompdx-cutedsl-7c41e9a2d05b3f68.yaml @ b'b38e780fde1ad56645ecc0ee8952774679843cef'
+
+- The nvCOMPDx device functions (:class:`nvmath.device.Compressor`) can be called from
+  CuTe DSL (experimental) kernels with
+  ``Compressor.execute(input, output, input_size, output_size, shmem, tmp)``, taking
+  ``cute.Tensor`` or ``cute.Pointer`` buffers. The compressor traits are plain Python
+  integers usable inside kernels. New CuTe DSL examples, mirroring the nvCOMPDx samples
+  in CUDALibrarySamples, cover warp-level LZ4, block-level ANS, and fused ANS
+  decompression with a reduction.
+
+.. releasenotes/notes/nvcompdx-cutedsl-7c41e9a2d05b3f68.yaml @ b'b38e780fde1ad56645ecc0ee8952774679843cef'
+
+- Added ``nvmath.device.get_compressor_universal_fatbin``, which returns the universal
+  nvCOMPDx fatbin that third-party compilers must link together with the LTO-IR from
+  ``nvmath.device.compile_compressor_execute``.
+
+.. releasenotes/notes/nvcompdx-device-api-5d2a8f1c7e3b9a64.yaml @ b'dc8d94178ee0d46cd4b13869c63f3ad979129787'
+
+- Added experimental nvCOMPDx support to :mod:`nvmath.device` with the new
+  :class:`nvmath.device.Compressor` class, which describes LZ4 and ANS chunk
+  compression and decompression device functions and exposes their traits (scratch
+  buffer sizes, alignments, maximum compressed chunk size). The LTO-IR of the device
+  function can be generated with ``nvmath.device.compile_compressor_execute`` for use
+  with third-party compilers.
+
+.. releasenotes/notes/nvcompdx-numba-cuda-mlir-019b85e6882cd5ae.yaml @ b'185b0a2dfe86338070f53df18825bb450356be37'
+
+- The nvCOMPDx device functions (:class:`nvmath.device.Compressor`) can be called from
+  ``numba-cuda-mlir`` kernels with
+  ``Compressor.execute(input, output, input_size, output_size, shmem, tmp)``. The
+  compressor traits are also available inside kernels. New examples, mirroring the
+  nvCOMPDx samples in CUDALibrarySamples, cover warp-level LZ4, LZ4 interoperability
+  with the CPU, block-level ANS, and fused ANS decompression with a reduction.
+
+.. releasenotes/notes/nvfp4-d-scalar-scaling-a4b8d963e0f1725c.yaml @ b'04bf51d8a5044c8bd208d0cce88acdb07806d018'
+
+- Single-GPU matmul now accepts an optional
+  ``quantization_scales.d`` scalar or single-element ``float32`` tensor for
+  block-scaled FP4 output. This tensor-wide normalization defaults to 1 and is
+  applied before generating the per-block output scales. Reconstruct the result
+  by multiplying the FP4 values by ``d_out_scale`` and dividing by the normalization.
+  Distributed matmul does not support this normalization.
+
+.. releasenotes/notes/nvmath-distributed-init-nccl-comm-983a7cd9ebedf4d6.yaml @ b'823d23c395abab7be0ab0072dedb4fb2686bb080'
+
+- :func:`nvmath.distributed.initialize` now accepts an optional ``nccl_comm`` argument, a
+  pre-existing NCCL communicator (nccl4py ``nccl.core.Communicator``), to use as parent
+  communicator for the ``"nccl"`` backend instead of creating a new communicator.
+
+.. releasenotes/notes/python-315-b3a2c1d4e5f67890.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Added Python 3.15 support.
+
+.. releasenotes/notes/random-numba-cuda-mlir-9670f94351a3b51a.yaml @ b'9242b915c9a923e705a988a333d871754773a120'
+
+- The cuRAND device APIs in :mod:`nvmath.device.random` now support the
+  ``numba-cuda-mlir`` compiler in addition to ``numba-cuda``. See
+  :ref:`device-api-supported-compilers` for details.
+
+.. releasenotes/notes/redistribute-cutensormp-strides-dtypes-25e08bfc1ba3be9e.yaml @ b'0f5eeb3cb7ba528794e192a93f59d2505cba72cc'
+
+- :class:`nvmath.distributed.distribution.Redistribute` API now accepts any local input
+  memory layout (strides) when the redistribution is performed with the cuTENSORMp backend
+  (i.e. when both the input and output distributions are compatible with BlockCyclic and the
+  NCCL backend is available). Note that when the input is not in compact Fortran order,
+  cuTENSORMp requires the local strides to be identical on all ranks. Redistributions
+  performed with the cuFFTMp backend (Box distributions) are unchanged: the input must still
+  be in C or Fortran order.
+
+.. releasenotes/notes/redistribute-cutensormp-strides-dtypes-25e08bfc1ba3be9e.yaml @ b'0f5eeb3cb7ba528794e192a93f59d2505cba72cc'
+
+- A new ``result_layout`` option has been added to ``RedistributeOptions`` to control the
+  memory layout of the result: ``"auto"`` (the default), which gives the result the same
+  layout as the input operand; ``"C"`` (row-major); ``"F"`` (column-major); or an explicit
+  axis order. For redistributions performed with the cuFFTMp backend, the input and the
+  result must use the same C or Fortran order.
+
+.. releasenotes/notes/redistribute-cutensormp-strides-dtypes-25e08bfc1ba3be9e.yaml @ b'0f5eeb3cb7ba528794e192a93f59d2505cba72cc'
+
+- Redistribution with the cuTENSORMp backend supports exactly the following data types:
+  ``float16``, ``bfloat16``, ``float32``, ``float64``, ``complex64`` and ``complex128``.
+  Redistributions performed with the cuFFTMp backend are unchanged and continue to support
+  any data type whose element size is 4, 8, or 16 bytes.
+
+.. releasenotes/notes/spmm-cusparselt-structured-561adaf4b1107b75.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- The :class:`nvmath.sparse.Matmul` and :func:`nvmath.sparse.matmul` APIs now
+  dispatch a binary structured 2:4 UST to cuSPARSELt for fp16, bf16, and fp32
+  operands (fp32 computes as TF32). Such a UST is created by converting to
+  ``Structured(2, 4)`` with ``binary=True``. The operands must be on the GPU,
+  ``a`` must not be transposed, and batching is not supported.
+  :class:`~nvmath.sparse.ust.interfaces.torch_interface.TorchUST` uses the same
+  dispatch path.
+
+.. releasenotes/notes/ust-binary-conversion-4d4feaf04072590f.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- Added the ``binary`` option to :meth:`nvmath.sparse.ust.Tensor.convert` for
+  conversions that need a compression the UST format cannot express. The
+  conversion ``CSR -> Delta<N>`` packs the N-bit deltas, and the conversion
+  ``DenseRight -> Structured2:4`` prunes in place and compresses the result for
+  cuSPARSELt.
+  :meth:`nvmath.sparse.ust.interfaces.torch_interface.TorchUST.from_torch`
+  now takes the same option, together with a ``tensor_format``.
+
+.. releasenotes/notes/ust-compact-dia-formats-14e4d54af8dae048.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- Added the compact (unpadded) diagonal formats ``DIAICompact``,
+  ``DIAJCompact``, ``SkewDIAICompact``, and ``SkewDIAJCompact`` to
+  :class:`nvmath.sparse.ust.NamedFormats`. The ``RANGE`` level format now takes
+  a padding flag, which defaults to padded.
+
+.. releasenotes/notes/ust-faster-conversion-12d0e68b9dd79ea2.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- Improved the performance of UST format conversions on the host. The
+  conversion ``CSR -> Delta`` has a dedicated fast path.
+
+.. releasenotes/notes/ust-jagged-formats-807b134073379572.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- Added the ``ConstJagged`` (fixed offset) and ``VarJagged`` (per-row offset)
+  formats to :class:`nvmath.sparse.ust.NamedFormats`, based on the new
+  ``CONST_OFFSET`` and ``VAR_OFFSET`` level formats. The
+  :class:`nvmath.sparse.Matmul` and :func:`nvmath.sparse.matmul` APIs support
+  them through code generation.
+
+
+.. _Release Notes_v1.1.0_Bugs Fixed:
+
+Bugs Fixed
+----------
+
+.. releasenotes/notes/1832-1704e5484090d801.yaml @ b'63ec10b82f1b50ff8ef249ac1fa2755391ac9b9f'
+
+- PyTorch lazy conjugation (e.g., ``x.conj()``) is now handled identically for every
+  memory and execution space. Previously, depending on the memory space and on in-place
+  use, the flag was silently ignored (leading to wrong results), honored, or rejected.
+  It is now honored where the underlying library can apply it: operands ``a`` and ``b``
+  of the ``Matmul`` classes and the multiplicand operands of tensor contractions.
+  Everywhere else (FFT, distributed FFT, ``Redistribute``, the ``DirectSolver``
+  classes, ``Matmul`` operand ``c``, and contraction addend and ``out``), including the
+  function forms, a lazily conjugated operand raises :class:`ValueError`; call
+  ``resolve_conj()`` first. Other lazy flags (e.g., the negative bit set by
+  ``x.conj().imag``) are never respected and must be resolved by the caller. See
+  ``examples/tensor/contraction/example08_torch_lazy_conjugation.py`` for an example.
+
+.. releasenotes/notes/1832-1704e5484090d801.yaml @ b'63ec10b82f1b50ff8ef249ac1fa2755391ac9b9f'
+
+- ``reset_operands`` of :class:`nvmath.linalg.Matmul`,
+  :class:`nvmath.linalg.advanced.Matmul`, :class:`nvmath.sparse.Matmul` and
+  :class:`nvmath.distributed.linalg.advanced.Matmul` no longer raises a spurious
+  "different conjugate flag" error when the operands are copied to the execution space.
+
+.. releasenotes/notes/cudss-padded-rhs-b1d9f8a370c246e5.yaml @ b'586044af94ad5e57a4fd2cfc7a3ab0fea3ef7300'
+
+- Fixed incorrect results from :class:`nvmath.sparse.advanced.DirectSolver` for
+  an unbatched RHS matrix with padding between columns.
+
+.. releasenotes/notes/cudss-win-keep-threading-layer-loaded-4f1c8a7d92b3e605.yaml @ b'44aa7f35f8da765f28798c8519a773c7f7b5771b'
+
+- Fixed a crash (access violation) on Windows when a sparse direct solver using the cuDSS
+  multithreading layer is freed.
+
+.. releasenotes/notes/distributed-fft-reset-strides-e1c8612d98c71d28.yaml @ b'b7ef1831533cba3692081436c061b572317cf963'
+
+- Fixed :meth:`nvmath.distributed.fft.FFT.reset_operand` to reject GPU replacement
+  operands whose strides differ from those expected by the FFT plan. Previously,
+  these resets could silently produce incorrect results.
+
+.. releasenotes/notes/distributed-matmul-release-aux-scale-reset-92380baafe407a15.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- After :meth:`nvmath.distributed.linalg.advanced.Matmul.release_operands`,
+  :meth:`~nvmath.distributed.linalg.advanced.Matmul.reset_operands` now correctly
+  raises ``ValueError`` if the plan requires an auxiliary output scale and
+  ``epilog_inputs["aux_quantization_scale"]`` is missing. If the epilog also
+  requires a bias, the reset accepts both the bias and the scale in ``epilog_inputs``.
+
+.. releasenotes/notes/distributed-matmul-scalar-scale-stream-ordering-4b4298d6e8f343f9.yaml @ b'ea61312f81f680f446e202f9db7ec7fbc7875f71'
+
+- Fixed a potential stream-ordering race involving scalar quantization scales
+  in :class:`nvmath.distributed.linalg.advanced.Matmul`.
+
+.. releasenotes/notes/distributed-matmul-scale-reset-parity-f3859279971528ab.yaml @ b'b77341cff3a9e20c6f762ad44ae9a7870b0f5f99'
+
+- Fixed behavior of :meth:`nvmath.distributed.linalg.advanced.Matmul.reset_operands`
+  and :meth:`~nvmath.distributed.linalg.advanced.Matmul.reset_operands_unchecked` so
+  that both update only the supplied quantization scales and reuse compatible device
+  buffers.
+
+.. releasenotes/notes/reset-operand-sheap-6f5be05baa4d1ce4.yaml @ b'491a5c8e6a48b6e8f3d15197c1e355d1cc2bae40'
+
+- Fixed distributed matmul ``reset_operands()`` and Redistribute ``reset_operand()``
+  accepting a new GPU operand whose NVSHMEM symmetric-heap status (i.e. whether the operand
+  is on the symmetric heap or not) did not match the operand it replaces. Such a mismatch
+  now raises ``TypeError``; ``reset_operand(s)_unchecked`` skips the check.
+
+.. releasenotes/notes/torch-cpu-to-cuda-copy-blocking-70ec4d323a159496.yaml @ b'8f06542a0afcead2c1d04b0f01b2442ecffe1f6f'
+
+- When padded PyTorch CPU operands are used for GPU execution, single-device
+  and distributed API calls such as :meth:`~nvmath.linalg.Matmul.reset_operands`
+  now correctly finish copying the operands to the GPU before returning.
+
+.. releasenotes/notes/1494-72d0c853ee472a82.yaml @ b'7b6dd9d899c0e5bae99f7124f4472f4b8d2495ee'
+
+- Fixed invalidation of tensor contraction plan preferences on planning failure.
+
+.. releasenotes/notes/1512-3c12743d24205c26.yaml @ b'4c7f559c8c7e8072377b5ab469c060ffe7140620'
+
+- Fixed an issue where a failed
+  :meth:`nvmath.distributed.linalg.DirectSolver.factorize` left the object marked as
+  factorized, so a subsequent :meth:`~nvmath.distributed.linalg.DirectSolver.solve`
+  returned a result computed from the incomplete factors. The object is now left
+  un-factorized and ``solve()`` raises to report that no factorization is available.
+
+.. releasenotes/notes/1543-a806543c6688dc8e.yaml @ b'3be0e8ac0fec71b562be977d06e3fdeb6217e458'
+
+- Fixed a failure in tensor contraction when calling ``execute()`` after
+  ``release_operands()`` and ``reset_operands()`` with an explicit host ``out`` operand.
+
+.. releasenotes/notes/1547-a586fe651ebfa979.yaml @ b'483a99a2273b8b965428a5315fef0bfa054a519b'
+
+- Fixed tensor contraction ``free()`` method not being idempotent.
+
+.. releasenotes/notes/1548-23bf2a1d7c2314eb.yaml @ b'45311058f502c9ea5243839318cbdd1bf076c7b0'
+
+- Fixed tensor contractions with repeated output modes producing incorrect results; these
+  now require an explicit ``out`` and fill only the matching diagonal.
+
+.. releasenotes/notes/1560-4c8e1b7a09d5f326.yaml @ b'ac92fc9876cb2d15de34fe1536722d2aaa502002'
+
+- Fixed an issue with redundant handlers in an internal logger used in
+  :class:`nvmath.fft.FFT`. A ``logging.NullHandler`` was appended to the
+  logger each time an operation that involved checking the operand layout
+  without an explicit logger was called, such as :meth:`nvmath.fft.FFT.create_key`,
+  :meth:`nvmath.fft.FFT.create_key_from_metadata`,
+  :meth:`nvmath.fft.FFT.reset_operand`, etc. These handlers persisted for the
+  lifetime of the process and made each such call progressively slower.
+
+.. releasenotes/notes/1565-0f3a9c1d7b2e4f68.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Fixed FFT cache-key collisions for requests that differed in operand library or
+  device, execution GPU, blocking behavior, workspace allocator, or result layout.
+  For example, a cache could return an FFT object planned for GPU 0 when asked to
+  transform the same CPU array on GPU 1. Requests could also collide when their
+  callbacks specified the same LTO-IR pointer with different code sizes.
+
+.. releasenotes/notes/1636-14f656b6a8c50004.yaml @ b'b860b69fd0bce7f010ca5cb1c55b7392838ca4d8'
+
+- Fixed :class:`nvmath.linalg.advanced.Matmul` producing incorrect results or errors when
+  :meth:`~nvmath.linalg.advanced.Matmul.plan` is called again with a different epilog.
+
+.. releasenotes/notes/1663-1d1050c4b6428398.yaml @ b'6b4d52afb67bcec3f7a7df2e68af18a7e70e81ff'
+
+- Fixed a race in :class:`nvmath.linalg.DirectSolver` where
+  :meth:`~nvmath.linalg.DirectSolver.release_operands` or
+  :meth:`~nvmath.linalg.DirectSolver.free` could release an internal buffer while a
+  :meth:`~nvmath.linalg.DirectSolver.reset_operands` copy issued on a different stream
+  was still pending, potentially corrupting newly allocated memory. Calling
+  :meth:`~nvmath.linalg.DirectSolver.release_operands` before any computation no longer
+  fails.
+
+.. releasenotes/notes/1671-6f2b9d4a81c730e5.yaml @ b'7571fd522b93ab277bfbb718491aab99b23813ce'
+
+- Fixed :class:`nvmath.distributed.linalg.DirectSolver` and
+  :func:`nvmath.distributed.linalg.direct_solver` incorrectly rejecting
+  column-major operands with one local row and padding between columns.
+
+.. releasenotes/notes/1679-656653a6d1e985ec.yaml @ b'a1170b5fc9ce052b4bad3250b202cebe738fc409'
+
+- Fixed an issue where ``nvmath.distributed`` operations on PyTorch CPU tensors with
+  an explicit ``stream`` could leave the caller's current PyTorch CUDA stream set to
+  that stream after the call returned, instead of restoring the stream that was
+  current before the call.
+
+.. releasenotes/notes/1693-de9dba01be5567ad.yaml @ b'0dd619a8fd6a132397acfb660d7c407d66660163'
+
+- Fixed :meth:`nvmath.linalg.advanced.Matmul.reset_operands` accepting GPU operands with
+  lower memory alignment than the original operands, which could cause
+  :meth:`~nvmath.linalg.advanced.Matmul.execute` to fail with
+  ``CUBLAS_STATUS_NOT_SUPPORTED``. A ``ValueError`` is now raised instead.
+
+.. releasenotes/notes/1705-046e37db212e50ba.yaml @ b'13a4b90ba5cd69da81e2e6fc4e9d6076ad9d2e2a'
+
+- Fixed ``reset_operands()`` of :class:`nvmath.tensor.BinaryContraction` and
+  :class:`nvmath.tensor.TernaryContraction` rejecting non-contiguous CPU operands with the
+  same layout as the original ones. CPU operands are now only required to match the shape
+  and data type of the original ones, and may have different strides.
+
+.. releasenotes/notes/1758-80dd50c38135f782.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Fixed :meth:`nvmath.sparse.Matmul.reset_operands` handling of changes to the
+  number of stored elements in sparse operand ``a``. Previously, resetting ``a``
+  before :meth:`~nvmath.sparse.Matmul.plan` could reject a valid operand or accept
+  one with the wrong number of stored elements, and resetting a host operand ``a``
+  with a different number of stored elements before planning or when using code
+  generation could fail. With cuSPARSE or cuSPARSELt, a new ``a`` must match the
+  number of stored elements used when planning; before planning or with code
+  generation, a different number of stored elements is accepted for both host and
+  device operands.
+
+.. releasenotes/notes/1758-80dd50c38135f782.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Executing a :class:`nvmath.sparse.Matmul` could use operands from an earlier plan, or
+  fail, if it was planned again after switching from code generation back to library
+  dispatch, or after a failed :meth:`~nvmath.sparse.Matmul.plan` call. It now uses the
+  current operands.
+
+.. releasenotes/notes/1773-e4fff21814e509d8.yaml @ b'a54e779fc210ab92a1a2f85bcc5b17a24302aaf0'
+
+- Fixed :class:`nvmath.fft.FFT` keys (:meth:`~nvmath.fft.FFT.create_key`,
+  :meth:`~nvmath.fft.FFT.get_key`) that could be incorrect for C2R FFTs and for FFTs
+  whose operand and execution are in different memory spaces. Reusing an FFT object
+  based on such a key could produce incorrect results.
+
+.. releasenotes/notes/1774-43527133bdabe1b1.yaml @ b'ea6906d5dd3f2aed6bebb7cdfffa1ee41fe1c7c3'
+
+- Fixed in-place FFTs (``inplace=True``) not ignoring the ``result_layout`` option of
+  :class:`nvmath.fft.FFTOptions` as documented. With
+  ``result_layout="natural"``, some operand layouts that ``"optimized"`` accepts (for
+  example, an F-order operand) were rejected with ``UnsupportedLayoutError``.
+
+.. releasenotes/notes/allocate-symmetric-memory-axis-order-fix-0239f48704f417a5.yaml @ b'0aa316d0b11e132e406c2fc6c98bfb2c5f1d77cf'
+
+- Fixed :func:`nvmath.distributed.allocate_symmetric_memory` raising
+  ``ValueError: CudaDistributedTensor only supports 'C' or 'F' order`` when
+  ``package=cupy`` and ``axis_order`` is a dense axis permutation that is
+  neither C- nor F-order (3-D shapes and higher). Any dense (possibly
+  permuted) ``axis_order`` is now accepted, as documented.
+
+.. releasenotes/notes/allreduce-object-fix-254844895bf2fef4.yaml @ b'42e7ac5853647cbd5f51c1ffe1c66993ee0495e6'
+
+- Fixed usage of some distributed APIs with Box distribution being incorrectly reported as
+  error when using torch.distributed as bootstrapping mechanism.
+
+.. releasenotes/notes/contraction-reset-host-out-5233ba5ec2d294c0.yaml @ b'05b856500d25c394232f5bf55241959f91d747ac'
+
+- After replacing a CPU ``out`` tensor with
+  :meth:`~nvmath.tensor.BinaryContraction.reset_operands` or
+  :meth:`~nvmath.tensor.TernaryContraction.reset_operands`, a contraction
+  that writes only to the diagonal now preserves the replacement tensor's
+  off-diagonal values.
+
+.. releasenotes/notes/cublasdx-execute-validation-and-partitioner-44afeb9d25982841.yaml @ b'1b0773f941b34380be6d619e36aa591968e43630'
+
+- :meth:`nvmath.device.Matmul.execute` with opaque tensors now raises a typing error
+  when a tensor was created from a :class:`nvmath.device.Matmul` with a different
+  definition. Previously such tensors were silently reinterpreted with the receiver's
+  layout and produced wrong results. To reuse a buffer, wrap it again with
+  ``make_tensor(buffer, MM.get_layout_*())``.
+
+.. releasenotes/notes/cublasdx-execute-validation-and-partitioner-44afeb9d25982841.yaml @ b'1b0773f941b34380be6d619e36aa591968e43630'
+
+- :meth:`nvmath.device.Matmul.execute` with opaque tensors now raises a typing error
+  when the tensors are not passed in A, B, C order. Previously swapped operands
+  compiled and produced wrong results.
+
+.. releasenotes/notes/cublasdx-execute-validation-and-partitioner-44afeb9d25982841.yaml @ b'1b0773f941b34380be6d619e36aa591968e43630'
+
+- ``map_fragment_index``, ``is_thread_active``, ``is_predicated`` and
+  ``is_index_in_bounds`` on an accumulator from ``Matmul.get_accumulator()`` now use
+  that accumulator's layout. Previously they always used the suggested layout, so
+  a manual epilogue wrote fragment elements to wrong coordinates of C.
+
+.. releasenotes/notes/cublasdx-mlir-advanced-apis-19a967f10e337a44.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- Fixed a ``KeyError`` raised by ``make_fragment_like`` and by
+  ``make_tensor`` with a dtype-converting layout when the ``Matmul`` uses a
+  complex data type.
+
+.. releasenotes/notes/cublasdx-mlir-advanced-apis-19a967f10e337a44.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- Fixed an ``Alignment must be a multiple of 8`` error raised by
+  ``make_fragment_like`` for register fragments whose layout alignment is
+  smaller than the pointer size.
+
+.. releasenotes/notes/cublasdx-mlir-advanced-apis-19a967f10e337a44.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- Fixed a ``cannot be represented as a NumPy dtype`` error raised by
+  ``make_tensor``, ``make_fragment_like``, and by ``copy`` and
+  ``copy_fragment`` with an explicit alignment, when the ``Matmul`` uses a
+  complex data type.
+
+.. releasenotes/notes/cublasmp-matmul-replan-fix-1b5af3027ff94790.yaml @ b'edded5c13ceefc57f8cab9e8aa7849285e55a6c0'
+
+- Fixed re-planning of a distributed matrix multiplication
+  :class:`nvmath.distributed.linalg.advanced.Matmul` (calling ``plan()`` again on the same
+  instance). The previous plan's epilog state is now reset in the cuBLASMp descriptor, and
+  the previous plan's cuBLASMp matrix descriptors are released. Previously, re-planning with
+  a different or no epilog could leave stale state behind, causing incorrect results on the
+  subsequent execution.
+
+.. releasenotes/notes/distributed-matmul-release-scale-reset-8d4ac1b6f207e953.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- After ``release_operands()``, distributed advanced matmul's ``reset_operands()``
+  now correctly raises ``ValueError`` if any required operand scale is missing from
+  ``quantization_scales``.
+
+.. releasenotes/notes/fft-inplace-key-57b8df45184ea488.yaml @ b'502077c87206de51468741c0b7b305a0efd7f66b'
+
+- Fixed FFT keys to distinguish between in-place and out-of-place operations.
+
+.. releasenotes/notes/fix-distributed-matmul-release-scale-ownership-685de73eb386b782.yaml @ b'f21bc36eba5b85f40fc6d39e9c8451f7077b8489'
+
+- Fixed an issue in
+  :meth:`nvmath.distributed.linalg.advanced.Matmul.release_operands`
+  that caused the method to clear the caller's scale factors when the scales
+  were supplied as an instance of
+  :class:`~nvmath.distributed.linalg.advanced.MatmulQuantizationScales`.
+
+.. releasenotes/notes/fix-matmul-qualifiers-mutation-7a4b9c2e8d1f3056.yaml @ b'bfa57a1d28fd96d1370dd31289f4e4aa3ee3f027'
+
+- Fixed an issue in :class:`nvmath.linalg.advanced.Matmul`,
+  :class:`nvmath.sparse.Matmul`, and
+  :class:`nvmath.distributed.linalg.advanced.Matmul` where the ``qualifiers`` array
+  passed by the user could be modified. When operands were conjugated PyTorch tensors,
+  reusing the same ``qualifiers`` array across calls gave incorrect results, and passing
+  a read-only array raised an error.
+
+.. releasenotes/notes/fix-matmul-qualifiers-mutation-7a4b9c2e8d1f3056.yaml @ b'bfa57a1d28fd96d1370dd31289f4e4aa3ee3f027'
+
+- :class:`nvmath.linalg.advanced.Matmul`, :class:`nvmath.sparse.Matmul`, and
+  :class:`nvmath.distributed.linalg.advanced.Matmul` now raise a ``ValueError`` if
+  ``qualifiers`` is not a NumPy array of length 3.
+
+.. releasenotes/notes/fix-matmul-release-scale-ownership-d9b0a93b0e8089c2.yaml @ b'ae2ee9dd628d429dd5c5d9c99f1e84ca9ce88bae'
+
+- Fixed an issue in
+  :meth:`nvmath.linalg.advanced.Matmul.release_operands`
+  that caused the method to clear the caller's scale factors when the scales
+  were supplied as an instance of
+  :class:`~nvmath.linalg.advanced.MatmulQuantizationScales`.
+
+.. releasenotes/notes/fix-matmul-transpose-mode-deprecation-dc4813f7e36a6687.yaml @ b'b0f1a137c6d164a80b2193442118a129638dc9d4'
+
+- Fixed unexpected ``DeprecationWarning`` messages about ``transpose_mode``
+  caused by internal property access when compiling device matrix multiplication
+  operations or creating their Numba types.
+
+.. releasenotes/notes/generic-matmul-reset-cpu-operand-strides-dc42a0c193734d8f.yaml @ b'76702c69d3aa2628d6c7e00d4055debd17467496'
+
+- :meth:`nvmath.linalg.Matmul.reset_operands` now correctly raises
+  :class:`ValueError` when a replacement operand has different strides from
+  the original and the operands' memory space differs from the execution space.
+
+.. releasenotes/notes/matmul-out-of-place-algorithms-9ea7c02d5f1346b8.yaml @ b'3b858472ea766e816b4d5252366a092b90a0c09d'
+
+- Fixed :class:`nvmath.linalg.advanced.Matmul` selecting algorithms that only support
+  in-place output for out-of-place operations, which could cause
+  ``CUBLAS_STATUS_NOT_SUPPORTED`` during execution. Planning now filters these algorithms
+  and raises ``RuntimeError`` if no suitable candidates remain.
+
+.. releasenotes/notes/matmul-quantization-scale-reset-parity-9ef7038d243af744.yaml @ b'858227705cc80791351b9039746e7c1752df6e09'
+
+- :meth:`~nvmath.linalg.advanced.Matmul.reset_operands` and
+  :meth:`~nvmath.linalg.advanced.Matmul.reset_operands_unchecked` now handle
+  quantization scales the same way, including before the first
+  :meth:`~nvmath.linalg.advanced.Matmul.plan` and after
+  :meth:`~nvmath.linalg.advanced.Matmul.release_operands`. Both update only the
+  supplied scales, can switch between Python scalars and single-element tensors,
+  and reuse existing device buffers when possible.
+
+.. releasenotes/notes/matmul-release-scale-reset-6f9c2e47a81d3b50.yaml @ b'4f5271f3e0980bf60c3bd84db872b1dd9f359dc9'
+
+- Fixed single-GPU advanced matmul not raising ``ValueError``
+  when required quantization scales were omitted from ``reset_operands()``
+  after ``release_operands()``.
+
+.. releasenotes/notes/matmul-reset-cpu-operand-strides-12e7a5dabf523a52.yaml @ b'7fab68016f9df948269deb7ae1f7e5f127253fb9'
+
+- :meth:`nvmath.linalg.advanced.Matmul.reset_operands` now correctly raises
+  :class:`ValueError` when a replacement CPU matrix operand or epilog input
+  tensor has different strides from the original. Previously, changing the
+  CPU layout after :meth:`nvmath.linalg.advanced.Matmul.release_operands`
+  could produce incorrect results.
+
+.. releasenotes/notes/matmul-scalar-scale-stream-ordering-c75eef9223911aa8.yaml @ b'e105a6f7e76581a6cb3c5378a1efb88bf3178aa6'
+
+- Fixed a potential stream-ordering race in :class:`nvmath.linalg.advanced.Matmul`
+  when an internal scalar quantization scale buffer was deallocated while still
+  in use on another CUDA stream.
+
+.. releasenotes/notes/singleton-batch-stride-offset-7c2e91a4d5b83f60.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Fixed incorrect results in :class:`nvmath.linalg.advanced.Matmul` and
+  :class:`nvmath.sparse.Matmul` for operands with a singleton batch axis
+  of stride 0 (for example, created with ``expand`` or ``as_strided``)
+  alongside a non-singleton batch axis.
+
+.. releasenotes/notes/sparse-matmul-padded-host-operands-1294ff2e2c301e73.yaml @ b'30161fb34d35c80f9869cef88851759ae4a76481'
+
+- Fixed :class:`nvmath.sparse.Matmul` returning incorrect results for
+  padded CPU dense operands.
+
+.. releasenotes/notes/sparse-matmul-padded-host-operands-1294ff2e2c301e73.yaml @ b'30161fb34d35c80f9869cef88851759ae4a76481'
+
+- Fixed :meth:`nvmath.sparse.Matmul.reset_operands` rejecting padded
+  CPU dense operands that have the same layout as the original ones.
+
+.. releasenotes/notes/spmm-reset-operands-fixes-a2266275b99c4a60.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- Blocked :meth:`nvmath.sparse.Matmul.reset_operands` from silently accepting
+  operand ``a`` on the GPU with a different number of nonzeros than the
+  original one, for the cuSPARSE dispatch path.
+
+.. releasenotes/notes/spmm-reset-operands-fixes-a2266275b99c4a60.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- :meth:`nvmath.sparse.Matmul.reset_operands` can now be called before
+  :meth:`nvmath.sparse.Matmul.plan`. It previously failed with an internal
+  assertion error.
+
+.. releasenotes/notes/trmm-complex128-single-row-cublas13-3e8a5b7c1d2f9046.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Fixed :func:`nvmath.linalg.matmul` incorrectly rejecting a complex128 triangular
+  matrix multiplication (TRMM) with the triangular operand on the right, a single output
+  row, and 256 or more columns on every backend. This configuration is only unsupported by
+  cuBLAS 12.
+
+.. releasenotes/notes/ust-cloned-output-for-torch-injection-125b94bc8718dbb6.yaml @ b'b96edf4a50604f1af0a324e46e61590b8b4f8783'
+
+- Ownership of the output from torch injected matmuls is fully transferred
+  to the client by means of cloning the local buffer (this avoids overwriting
+  the input operand in a linear/mm chain). The torch injection cache is made
+  thread-local.
+
+.. releasenotes/notes/ust-pos-crd-consistency-d51c002f173283f8.yaml @ b'fc75ae15f162c099581e6ee5a65513fdcab86aac'
+
+- Made :meth:`nvmath.sparse.ust.Tensor.pos` and
+  :meth:`nvmath.sparse.ust.Tensor.crd` consistent for levels without such an
+  array. They return ``None`` for a UST created by
+  :meth:`~nvmath.sparse.ust.Tensor.convert`, as they already did for one
+  created by :meth:`~nvmath.sparse.ust.Tensor.from_package`, instead of an
+  empty array. The string form of the UST no longer lists these levels.
+
+.. releasenotes/notes/ust-torch-inject-alpha-beta-35ae2785dc362a27.yaml @ b'0e8cf1a752056ed273b4f4dbdcab2439cac5323a'
+
+- For torch injected UST on addmv/addmm/baddbmm, the optional alpha/beta
+  parameter is now correctly accounted for (scaling product with alpha,
+  scaling bias with beta, or completely ignoring bias when beta is zero).
+
+
+.. _Release Notes_v1.1.0_Breaking Changes:
+
+Breaking Changes
+----------------
+
+.. releasenotes/notes/1554-079a9136f13ba8df.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :meth:`nvmath.linalg.DirectSolver.factorize` now returns a :class:`~nvmath.linalg.FactorizeInfo` object instead of ``None``, enabling asynchronous factorization without forced status synchronization. This is technically a breaking return-type change, though practically non-breaking for most callers: code that ignores the return value is unaffected. It only breaks callers that explicitly assert a ``None`` return value (for example, ``assert solver.factorize() is None``) or enforce ``-> None`` type annotations; to mitigate, ignore the return value or update expectations to :class:`~nvmath.linalg.FactorizeInfo`.
+
+
+.. _Release Notes_v1.1.0_Breaking Changes in Experimental Python APIs:
+
+Breaking Changes in Experimental Python APIs
+--------------------------------------------
+
+.. releasenotes/notes/1565-0f3a9c1d7b2e4f68.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :meth:`nvmath.fft.FFT.create_key_from_metadata` now requires ``package`` as its
+  first argument. When updating an existing call, supply ``"numpy"``, ``"cupy"``, or
+  ``"torch"`` for the array library of the operand.
+
+  The returned key now follows the ``nvmath.fft.FFTKey`` protocol. If your code
+  unpacked the previous three-element tuple, use the whole key as a hashable value
+  for comparisons and cache lookups.
+
+.. releasenotes/notes/callbacks-numba-cuda-mlir-1bd60c810ea3ccf2.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Python functions passed to the experimental :meth:`nvmath.sparse.ust.Tensor.set_kernel`
+  and to the ``nvmath.sparse`` ``compile_matmul_*`` helpers are now compiled with
+  ``numba-cuda-mlir`` only, which requires Python 3.11 or newer. ``numba-cuda`` is no
+  longer used, even if it is installed. Functions that call ``numba-cuda``-specific APIs
+  (for example ``numba.cuda.atomic`` or ``numba.cuda.np.numpy_support.farray``) must be
+  ported to the equivalent ``numba-cuda-mlir`` APIs.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- When ``arrangement`` of ``Solver`` is given as a single element, the
+  omitted trailing elements now default to that element instead of
+  ``'col_major'``, which matches the cuSOLVERDx default. Passing
+  ``arrangement=('row_major',)`` therefore lays out B and C as row major,
+  where it previously laid out B as column major.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- When ``leading_dimensions`` of ``Solver`` is given as a single element,
+  ``ldb`` now defaults to ``lda`` instead of the value deduced from ``size``
+  and ``arrangement``, which matches the cuSOLVERDx default.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The ``job`` property of ``Solver`` now returns a tuple of two values
+  instead of a single string, so code reading ``solver.job`` for ``'htev'``
+  and ``'heev'`` has to compare against ``job_u`` and ``job_vt``.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The ``arrangement`` and ``leading_dimensions`` properties of ``Solver`` now
+  return three elements instead of two.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The default leading dimensions deduced for functions that take no B matrix,
+  such as ``'geqrf'`` and ``'heev'``, are no longer reported as 0.
+
+
+.. _Release Notes_v1.1.0_Documentation Changes:
+
+Documentation Changes
+---------------------
+
+.. releasenotes/notes/1832-1704e5484090d801.yaml @ b'63ec10b82f1b50ff8ef249ac1fa2755391ac9b9f'
+
+- Added a "PyTorch Lazy Flags" section to the Host APIs overview, and a note in the
+  docstring of each affected stateful class on which lazy flags it supports.
+
+.. releasenotes/notes/device-docs-cleanup-f7cf27ae876f1e95.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- The device API documentation was cleaned up. Compiler support and supported
+  library versions are now collected in single tables
+  (:ref:`device-api-supported-compilers` and :ref:`device-api-supported-libraries`)
+  instead of per-library notes.
+
+.. releasenotes/notes/1611-new-allocators-b89e4c372b3e6cb7.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :class:`~nvmath.BaseCUDAMemoryManagerAsync` is now documented as an accepted protocol for
+  Stateful API allocators; it was previously accepted, but undocumented.
+
+.. releasenotes/notes/cusolverdx-0-4-d4b00c9c5cc823af.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The cuSOLVERDx device API documentation now lists the ``'modified_lu'``,
+  ``'bdsvd'`` and ``'gesvd'`` functions, and marks each function with the
+  libmathdx version that introduced it.
+
+.. releasenotes/notes/stream-ordered-allocator-free-3b1f0c9a742d5e86.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Documented the long-standing requirement that custom memory allocators implementing
+  :class:`nvmath.BaseCUDAMemoryManager` or :class:`nvmath.BaseCUDAMemoryManagerAsync`
+  must free memory in a stream-ordered fashion: the buffer must not be returned to the
+  pool or to the OS until the stream it was allocated on has been drained.
+
+
+.. _Release Notes_v1.1.0_Dependency Changes:
+
+Dependency Changes
+------------------
+
+.. releasenotes/notes/cusolvermp-0.10-support-b5bd49aafbdca192.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Added support for cuSOLVERMp up to and including 0.10 (distributed dense direct
+  solver).
+
+.. releasenotes/notes/device-docs-cleanup-f7cf27ae876f1e95.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- Using the device APIs with the ``numba-cuda-mlir`` compiler now requires
+  ``numba-cuda-mlir >=0.6.1, <1`` (updated from ``numba-cuda-mlir >=0.4.1, <1``).
+
+.. releasenotes/notes/1508-56083e0285a71414.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- ``nvmath-python`` now requires ``cuda-pathfinder >=1.8.4, <2.0``.
+
+.. releasenotes/notes/1558-c8867445f3acc03d.yaml @ b'e963fca7606da9402ba1fb0e638c38bfe547e09c'
+
+- The ``sysctk12-distributed`` and ``sysctk13-distributed`` extras, and the
+  ``cu12-distributed`` and ``cu13-distributed`` extras that include them, now accept
+  ``nccl4py >=0.3.1, <1.0``.
+
+.. releasenotes/notes/cublasmp-0.11-b7ff6b7b7366c38f.yaml @ b'29218f8aa2d599738c404ebe43c723f0766017e9'
+
+- Added support for cuBLASMp up to and including 0.12 (distributed matrix multiplication).
+
+.. releasenotes/notes/cudss-1-0-d2661ec3ac7cc28e.yaml @ b'bff5f266fd28a0d4421df07f1738aec5eb6893ce'
+
+- Updated to cuDSS 1.0. cuDSS >= 1.0, < 2 is now required.
+
+.. releasenotes/notes/cutensor-2.9-d406e9eacb45e4ba.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- ``nvmath-python`` now requires cuTENSOR >=2.8.0 (previously >=2.5.0) for
+  :mod:`nvmath.tensor`, while the new :mod:`nvmath.distributed.tensor` APIs
+  require cuTENSOR >=2.9.0.
+
+.. releasenotes/notes/nccl-minimum-6fb254a3e5241375.yaml @ b'29218f8aa2d599738c404ebe43c723f0766017e9'
+
+- All the ``distributed`` extras now require NCCL ``>=2.29.7`` (up from ``>=2.29.2``).
+
+.. releasenotes/notes/numba-cuda-0-30-30c682f9884cc9ef.yaml @ b'116d6698aef44956f8e19807c0afda93672e745c'
+
+- The ``nvmath-python`` package now requires ``numba-cuda >=0.30.0, <1``
+  (updated from ``numba-cuda >=0.28.1, <1``).
+
+.. releasenotes/notes/python-310-050bbfabf979dca7.yaml @ b'509a236df99e59ccf2baa5ddaf2d241a649fe72d'
+
+- Removed Python 3.10 support.
+
+.. releasenotes/notes/python-315-b3a2c1d4e5f67890.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Removed pywin32 as a dependency on Windows.
+
+.. releasenotes/notes/python-315-b3a2c1d4e5f67890.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- Cython >=3.3.0 is now required at build time.
+
+.. releasenotes/notes/sysctk-cuda-core-floor-c6990a2e8570196e.yaml @ b'0843fd66adfaa0497237bd9e10bf7abf97ae52ad'
+
+- The ``sysctk12`` and ``sysctk13`` extras now require ``cuda-core[minimal-sysctk12]`` and
+  ``cuda-core[minimal-sysctk13]``. cuda-core 1.3.1 and newer declare their cuda-bindings
+  minimum only in these extras and check it when ``cuda.core`` is imported, so pip and uv no
+  longer install a cuda-core that rejects the installed cuda-bindings.
+
+
+.. _Release Notes_v1.1.0_Deprecations:
+
+Deprecations
+------------
+
+.. releasenotes/notes/device-docs-cleanup-f7cf27ae876f1e95.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- The :attr:`nvmath.device.FFT.extensions` property is deprecated and emits a
+  ``DeprecationWarning``. It was never implemented and always raised
+  ``NotImplementedError``.
+
+.. releasenotes/notes/numba-cuda-deprecation-e85bb95bc5e41ef8.yaml @ b'c242d2aebb89ea16c5da7d838ad7051d3ff887bc'
+
+- ``numba-cuda`` support in the device APIs and FFT callbacks is deprecated in favor
+  of ``numba-cuda-mlir`` (see :ref:`device-api-numba` and :ref:`fft-callback`).
+
+.. releasenotes/notes/blocknoncyclic-deprecated-966a16768f571f44.yaml @ b'b9f0a5febe4579d75378ee0a465aa88f100bf20d'
+
+- Distribution ``nvmath.distributed.distribution.BlockNonCyclic`` is deprecated; use
+  :class:`nvmath.distributed.distribution.BlockCyclic` with ``block_sizes=None`` instead.
+
+.. releasenotes/notes/cublasdx-execute-validation-and-partitioner-44afeb9d25982841.yaml @ b'1b0773f941b34380be6d619e36aa591968e43630'
+
+- Calling ``compile_blas_map_idx2crd_partitioner``, ``compile_blas_is_thread_active``,
+  ``compile_blas_is_predicated`` and ``compile_blas_is_index_in_bounds`` from
+  ``nvmath.device.cublasdx`` without an ``accumulator`` layout is deprecated and emits
+  a ``DeprecationWarning``. Without it they keep the previous behavior and compile from
+  the suggested register layout of C, which matches only accumulators from
+  ``Matmul.suggest_accumulator()``. Pass the layout of the accumulator the device
+  function is called on.
+
+.. releasenotes/notes/separate-numba-extras-8545bd8d37e693a9.yaml @ b'931e36a1c54ea0b9538347b0df1a91207f894730'
+
+- The ``numba`` pip extra is deprecated in favor of the new ``numba-cuda`` and
+  ``numba-cuda-mlir`` extras, which install a single compiler each. ``numba-cuda-mlir``
+  (Python 3.11+) is the recommended compiler. The ``[*-dx]`` extras are unchanged and
+  install both compilers.
+
+
+.. _Release Notes_v1.1.0_Known Issues:
+
+Known Issues
+------------
+
+.. releasenotes/notes/1810-cd01835fb3524e7d.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- The ``sysctk*`` pip extras (``sysctk12``, ``sysctk12-simt-core``, ``sysctk12-dx``,
+  ``sysctk12-distributed``, and their CUDA 13 counterparts) unintentionally install the
+  ``cutensor-cu12`` or ``cutensor-cu13`` wheel. These extras assume that the system CTK
+  is installed and that the user provides any CUDA libraries outside the CTK, such as
+  cuTENSOR. This will be fixed in nvmath-python 1.2.0, after which these extras will no
+  longer install cuTENSOR. To use cuTENSOR-backed APIs (such as :mod:`nvmath.tensor` and
+  :mod:`nvmath.distributed.tensor`) with these extras, install cuTENSOR explicitly (for
+  example, ``pip install "nvmath-python[sysctk12]" "cutensor-cu12>=2.9.0,<3"``). The
+  ``cu*`` extras are not affected.
+
+.. releasenotes/notes/nvfp4-output-scale-saturation-a8c5620bf1d94e73.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- In advanced matrix multiplication (:class:`nvmath.linalg.advanced.Matmul` and
+  :func:`nvmath.linalg.advanced.matmul`), the tensor-wide output normalization
+  factor ``quantization_scales.d`` defaults to ``1``. At this setting, the largest
+  representable NVFP4 output magnitude is ``2688``, the product of the maximum
+  FP4 value (``6``) and the maximum E4M3 block scale (``448``). If a block needs
+  a scale above ``448``, cuBLAS may cap the scale at ``448`` and clip out-of-range
+  values, or return a NaN block scale. The behavior depends on the cuBLAS
+  version and backend. See the NVFP4 guidance under Narrow-precision support in
+  :class:`nvmath.linalg.advanced.Matmul` for mitigation options.
+
+.. releasenotes/notes/cusparselt-sm90-fp32-hang-1db5bb438f83fb74.yaml @ b'944e86b1d91cda41d62407b44e7f7f6d8e7b1f09'
+
+- Planning a matrix multiplication with a binary structured 2:4 ``float32`` operand hangs on
+  devices with compute capability 9.0 (for example, H100) with cuSPARSELt versions before
+  0.10.0, because ``cusparseLtMatmulPlanInit`` does not return. To prevent the hang,
+  creating a ``Matmul`` object for this configuration raises ``NotImplementedError``. The
+  issue can be circumvented by using cuSPARSELt 0.10.0 or newer, which is only available for
+  CUDA 13. Other data types and compute capabilities are not affected.
+
+.. releasenotes/notes/fp8-split-k-amax-warning-d2e09c2f1c4c4561.yaml @ b'30b40c70e9792ae45e26c24fe001693267b9be53'
+
+- Some cuBLASLt versions can return an incorrect ``result_amax`` of zero for
+  tensor-wide FP8 matrix multiplication with split-K. nvmath-python emits a
+  ``RuntimeWarning`` when ``result_amax=True`` and the plan includes split-K
+  algorithms, and the suggested workaround is to disable split-K, see
+  :class:`~nvmath.linalg.advanced.MatmulPlanPreferences`.
+
+.. releasenotes/notes/singleton-batch-axis-order-mismatch-3a9d5e17b2c84f06.yaml @ b'596476331b4e84d7db2b45be0a6b5d2bbd04de77'
+
+- :class:`nvmath.linalg.advanced.Matmul`, :class:`nvmath.linalg.Matmul`, and
+  :class:`nvmath.sparse.Matmul` may raise a ``ValueError`` for operands with a
+  singleton batch axis whose stride differs between operands (or is 0), even though the
+  batch layout is valid. As a workaround, remove the singleton batch axes from operands.
+
 .. _Release Notes_v1.0.1:
 
 nvmath-python v1.0.1

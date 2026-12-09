@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 # Indicates if this module has initialized NVSHMEM
 _nvshmem_initialized_here = False
 
+# Cached answer of the is_initialized() probe for the case in which libnvshmem could not
+# be loaded in this process. See is_initialized().
+_lib_missing = False
+
 _atexit_registered = False
 _exiting = False
 
@@ -105,8 +109,36 @@ def finalize(device_id: int) -> None:
     _nvshmem_initialized_here = False
 
 
+# cuda-pathfinder errors meaning "the library could not be loaded".
+_PATHFINDER_NO_LIBRARY_ERRORS = frozenset(
+    {
+        "DynamicLibNotFoundError",  # library not found
+        "DynamicLibNotAvailableError",  # known library, not available on this platform
+    }
+)
+
+
+def _is_missing_library_error(exc: BaseException) -> bool:
+    """True if ``exc`` is a cuda-pathfinder "couldn't load the library" error."""
+    return any(
+        cls.__module__.startswith("cuda.pathfinder") and cls.__name__ in _PATHFINDER_NO_LIBRARY_ERRORS
+        for cls in type(exc).__mro__
+    )
+
+
 def is_initialized() -> bool:
-    return nvshmem.init_status() >= nvshmem.STATUS_IS_INITIALIZED
+    """True if the NVSHMEM runtime is initialized in this process."""
+    global _lib_missing
+    if _lib_missing:
+        return False
+    try:
+        return nvshmem.init_status() >= nvshmem.STATUS_IS_INITIALIZED
+    except Exception as exc:
+        if not _is_missing_library_error(exc):
+            raise
+        _lib_missing = True
+        logging.debug("Treating NVSHMEM as not initialized, library could not be loaded: %r", exc)
+        return False
 
 
 def _check_initialized():
@@ -124,21 +156,87 @@ _resource_registry = {}
 
 
 class _NvshmemResource(MemoryResource):
-    def __init__(self, device):
-        self.device = device
+    """A device memory resource that uses nvshmem_malloc/nvshmem_free.
 
-    def allocate(self, size, *, stream=None) -> Buffer:
-        # NOTE: setting the device is left to the caller
+    Args:
+        device_id: Device or Device ordinal for which a memory resource is constructed.
+
+    """
+
+    freed: bool
+    """Whether this ``MemoryResource`` has a currently active ``Buffer``.
+
+    Unlike other ``MemoryResource``, ``_NvshmemResource`` is currently limited to only one
+    buffer at a time in order to check for double-free.
+    """
+
+    def __init__(self, device_id: Device | int):
+        if isinstance(device_id, int):
+            self._device_id = device_id
+        else:
+            self._device_id = device_id.device_id
+        self.freed = True
+
+    # TODO: We record device_id, but we do not enforce that nvshmem.malloc/free are called
+    # with this device set as the current device. Maybe this is a bug? @dching
+
+    def allocate(self, size: int, *, stream=None) -> Buffer:
+        """Allocate a buffer of the requested size.
+
+        nvshmem_malloc is synchronous, so this resource ignores any supplied stream. The
+        argument is accepted for interface conformance with stream-ordered memory resources.
+
+        .. important::
+            Setting the current device is left to the caller.
+
+        Args:
+            size: The size of the buffer to allocate, in bytes.
+
+            stream: Unused.
+
+        Returns:
+            The allocated buffer object, which is accessible on the device that this memory
+            resource was created for.
+
+        Raises:
+            RuntimeError: If a buffer has already been allocated.
+
+        """
+        if not self.freed:
+            raise RuntimeError("This memory resource has already allocated")
         ptr = nvshmem.malloc(size)
         if ptr == 0 and size != 0:
             raise MemoryError("nvshmem_malloc returned NULL")
         self.freed = False
         return Buffer.from_handle(ptr=ptr, size=size, mr=self)
 
-    def deallocate(self, ptr, size, stream=None, *, manual=False):
+    def deallocate(self, ptr: int, size: int, stream: Stream | None = None, *, manual: bool = False) -> None:
+        """Deallocate a buffer previously allocated by this resource.
+
+        Deallocation is stream-ordered: ``deallocate()`` syncs the stream before the
+        collective ``nvshmem_free`` to ensure no in-flight GPU work is still reading the
+        buffer when it is freed.
+
+        .. important::
+            Setting the current device is left to the caller.
+
+        Args:
+            ptr: The pointer or handle to the buffer to deallocate.
+
+            size: The size of the buffer to deallocate, in bytes.
+
+            stream: If provided, stream.sync() is called before the host allocation is
+            freed. None skips the sync.
+
+            manual: Whether we are intentionally deallocating this `Buffer`. Defaults to
+                false so that garbage collected buffers are not freed.
+
+        Raises:
+            RuntimeError: If manual is true and the buffer is already freed.
+
+        """
         # `stream` must NOT be keyword-only: cuda.core < 1 calls deallocate with all
         # arguments positionally (Buffer.close -> mr.deallocate(ptr, size, stream)).
-        # NOTE: setting the device is left to the caller
         if not manual:
             if self.freed:
                 return  # this is fine
@@ -157,6 +255,10 @@ class _NvshmemResource(MemoryResource):
                 return
         if self.freed:
             raise RuntimeError("This memory resource was already deallocated")
+        if stream is not None:
+            # nvshmem_free is host-blocking and not stream-ordered; drain the stream
+            # so no pending compute still reads the buffer when nvshmem_free is called.
+            stream.sync()
         nvshmem.free(ptr)
         self.freed = True
 
@@ -169,8 +271,12 @@ class _NvshmemResource(MemoryResource):
         return False
 
     @property
+    def is_managed(self) -> bool:
+        return False
+
+    @property
     def device_id(self) -> int:
-        return self.device.device_id
+        return self._device_id
 
 
 def nvshmem_empty_dlpack(
@@ -242,7 +348,7 @@ def free(pointer):
     resource.deallocate(pointer, size, manual=True)
 
 
-class NvshmemMemoryManager(memory.BaseCUDAMemoryManager):
+class NvshmemMemoryManager(memory._BaseCUDAMemoryManagerUnordered):
     """
     Nvshmem memory allocator.
 
@@ -259,7 +365,7 @@ class NvshmemMemoryManager(memory.BaseCUDAMemoryManager):
         self.device_id = device_id
         self.logger = logger
 
-    def memalloc(self, size):
+    def memalloc_unordered(self, size):
         """This is a *collective* call (invokes nvshmem_malloc)"""
         mem = _NvshmemResource(Device(self.device_id))
         mem_buffer = mem.allocate(size)
@@ -267,9 +373,10 @@ class NvshmemMemoryManager(memory.BaseCUDAMemoryManager):
         assert pointer not in _resource_registry
         _resource_registry[pointer] = (mem, size)
 
-        self.logger.debug(
-            f"NvshmemMemoryManager (allocate memory): size = {size}, pointer = {pointer}, device_id = {self.device_id}"
-        )
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                f"NvshmemMemoryManager (allocate memory): size = {size}, pointer = {pointer}, device_id = {self.device_id}"
+            )
 
         return SymmetricMemoryPointer(mem_buffer)
 

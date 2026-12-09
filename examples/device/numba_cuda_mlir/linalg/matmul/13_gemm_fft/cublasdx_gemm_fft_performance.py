@@ -21,7 +21,7 @@ sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import random_complex  # type: ignore[misc, import-not-found]
 from common_cupy import time_cupy  # type: ignore[misc, import-not-found]
-from common_numba import load_to_shared, time_simt  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import load_to_shared, time_simt  # type: ignore[misc, import-not-found]
 
 
 @cuda.jit(device=True, forceinline=True)

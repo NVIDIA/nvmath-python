@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Fixed a crash (access violation) on Windows when a sparse direct solver using the cuDSS
+    multithreading layer is freed.

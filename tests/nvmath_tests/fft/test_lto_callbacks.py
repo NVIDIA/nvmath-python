@@ -17,6 +17,7 @@ except ImportError:
 
 import nvmath
 import nvmath.bindings
+from nvmath.internal.python_jit import get_python_jit
 
 from .utils.axes_utils import (
     get_dtype_from_array,
@@ -65,6 +66,7 @@ from .utils.common_axes import (
     OptFftLayout,
     OptFftType,
     ShapeKind,
+    compiler_params,
 )
 from .utils.input_fixtures import (
     free_framework_pools,
@@ -130,16 +132,15 @@ def skip_numpy_with_filter(framework, exec_backend):
 rng = random.Random(42)
 
 
-def _has_numba():
+def _has_python_jit():
     try:
-        import numba  # noqa: F401
-
-        return True
-    except ModuleNotFoundError:
+        get_python_jit()
+    except RuntimeError:
         return False
+    return True
 
 
-_has_dependencies = ExecBackend.cufft in supported_backends.exec and _has_numba()
+_has_dependencies = ExecBackend.cufft in supported_backends.exec and _has_python_jit()
 _skip_cufft_jit_callback = not _has_dependencies or (
     nvmath.bindings._internal.cufft._inspect_function_pointer("__cufftXtSetJITCallback") == 0
 )
@@ -150,7 +151,7 @@ def skip_unsupported_device(fn=None, dev_count=1, min_cc=70):
         if not _has_dependencies:
 
             def test_skipped():
-                pytest.skip("This test requires cufft, cupy, and numba")
+                pytest.skip("This test requires cufft, cupy, and numba-cuda-mlir or numba-cuda")
 
             return test_skipped
 
@@ -183,7 +184,7 @@ def skip_unsupported_device(fn=None, dev_count=1, min_cc=70):
 def skip_if_lto_unssuported(fn):
     def test_skipped():
         if not _has_dependencies:
-            pytest.skip("No cufft, or numba was found")
+            pytest.skip("No cufft, or numba-cuda-mlir or numba-cuda was found")
         else:
             version = nvmath.bindings.cufft.get_version()
             pytest.skip(f"cuFFT ({version}) does not support LTO")
@@ -330,6 +331,7 @@ if _skip_cufft_jit_callback and _has_dependencies:
         if ExecBackend.cufft in supported_backends.exec
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_operand_shape_fft_ifft(
     seeder,
     shape_kind,
@@ -344,6 +346,7 @@ def test_operand_shape_fft_ifft(
     result_layout,
     fft_callbacks,
     ifft_callbacks,
+    compiler,
 ):
     free_framework_pools(framework)
 
@@ -370,14 +373,16 @@ def test_operand_shape_fft_ifft(
     scaling = 1
     cb_kwargs = {}
     if fft_callbacks.has_prolog():
-        prolog_ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        prolog_ltoir = nvmath.fft.compile_prolog(
+            prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs["prolog"] = {"ltoir": prolog_ltoir}
         scaling *= 3
 
     if fft_callbacks.has_epilog():
         epilog_dtype = get_fft_dtype(dtype)
         epilog_ltoir = nvmath.fft.compile_epilog(
-            epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs["epilog"] = {"ltoir": epilog_ltoir}
         scaling *= 5
@@ -434,13 +439,15 @@ def test_operand_shape_fft_ifft(
     if ifft_callbacks.has_prolog():
         iprolog_dtype = get_fft_dtype(dtype)
         iprolog_ltoir = nvmath.fft.compile_prolog(
-            iprolog_cb, iprolog_dtype.name, iprolog_dtype.name, compute_capability=get_callback_lto_cc(0)
+            iprolog_cb, iprolog_dtype.name, iprolog_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         icb_kwargs["prolog"] = {"ltoir": iprolog_ltoir}
         iscaling *= 2
 
     if ifft_callbacks.has_epilog():
-        iepilog_ltoir = nvmath.fft.compile_epilog(iepilog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        iepilog_ltoir = nvmath.fft.compile_epilog(
+            iepilog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         icb_kwargs["epilog"] = {"ltoir": iepilog_ltoir}
         iscaling *= 7
 
@@ -511,6 +518,7 @@ def test_operand_shape_fft_ifft(
         if ExecBackend.cufft in supported_backends.exec
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_operand_shape_ifft_c2r(
     seeder,
     shape,
@@ -521,6 +529,7 @@ def test_operand_shape_ifft_c2r(
     dtype,
     result_layout,
     callbacks,
+    compiler,
 ):
     free_framework_pools(framework)
 
@@ -541,13 +550,15 @@ def test_operand_shape_ifft_c2r(
     cb_kwargs = {}
     if callbacks.has_prolog():
         prolog_ltoir = nvmath.fft.compile_prolog(
-            prolog_cb, fft_dtype.name, fft_dtype.name, compute_capability=get_callback_lto_cc(0)
+            prolog_cb, fft_dtype.name, fft_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs["prolog"] = {"ltoir": prolog_ltoir}
         scaling *= 3
 
     if callbacks.has_epilog():
-        epilog_ltoir = nvmath.fft.compile_epilog(epilog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        epilog_ltoir = nvmath.fft.compile_epilog(
+            epilog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs["epilog"] = {"ltoir": epilog_ltoir}
         scaling *= 5
 
@@ -633,6 +644,7 @@ def test_operand_shape_ifft_c2r(
         if len(frameworks) > 0
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_sliced_operand(
     seeder,
     shape_base,
@@ -647,6 +659,7 @@ def test_sliced_operand(
     dtype,
     result_layout,
     callbacks,
+    compiler,
 ):
     free_framework_pools(framework)
 
@@ -681,14 +694,16 @@ def test_sliced_operand(
     scaling = 1
     cb_kwargs = {}
     if callbacks.has_prolog():
-        prolog_ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        prolog_ltoir = nvmath.fft.compile_prolog(
+            prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs["prolog"] = {"ltoir": prolog_ltoir}
         scaling *= 7
 
     if callbacks.has_epilog():
         epilog_dtype = get_fft_dtype(dtype)
         epilog_ltoir = nvmath.fft.compile_epilog(
-            epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs["epilog"] = {"ltoir": epilog_ltoir}
         scaling *= 3
@@ -783,6 +798,7 @@ def test_sliced_operand(
         if ExecBackend.cufft in supported_backends.exec
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_overlapping_stride_operand(
     seeder,
     framework,
@@ -795,6 +811,7 @@ def test_overlapping_stride_operand(
     dtype,
     result_layout,
     callbacks,
+    compiler,
 ):
     base_shape = literal_eval(base_shape)
     axes = literal_eval(axes)
@@ -812,14 +829,16 @@ def test_overlapping_stride_operand(
     scaling = 1
     cb_kwargs = {}
     if callbacks.has_prolog():
-        prolog_ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        prolog_ltoir = nvmath.fft.compile_prolog(
+            prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs["prolog"] = {"ltoir": prolog_ltoir}
         scaling *= 7
 
     if callbacks.has_epilog():
         epilog_dtype = get_fft_dtype(dtype)
         epilog_ltoir = nvmath.fft.compile_epilog(
-            epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs["epilog"] = {"ltoir": epilog_ltoir}
         scaling *= 3
@@ -929,6 +948,7 @@ def test_overlapping_stride_operand(
         if dtype in lto_callback_supperted_types
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_permuted_stride_operand(
     seeder,
     fx_last_operand_layout,  # noqa: F811
@@ -945,6 +965,7 @@ def test_permuted_stride_operand(
     dtype,
     result_layout,
     callbacks,
+    compiler,
 ):
     free_framework_pools(framework)
 
@@ -1002,12 +1023,14 @@ def test_permuted_stride_operand(
 
     cb_kwargs = {}
     if callbacks.has_prolog():
-        prolog_ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        prolog_ltoir = nvmath.fft.compile_prolog(
+            prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs["prolog"] = {"ltoir": prolog_ltoir}
 
     if callbacks.has_epilog():
         epilog_ltoir = nvmath.fft.compile_epilog(
-            epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs["epilog"] = {"ltoir": epilog_ltoir}
 
@@ -1098,6 +1121,7 @@ def _operand_filter_dtype_shape_fft_ifft_case(
     inplace,
     allow_to_fail,
     result_layout,
+    compiler,
 ):
     free_framework_pools(framework)
 
@@ -1187,16 +1211,24 @@ def _operand_filter_dtype_shape_fft_ifft_case(
     ifft_ref = iepilog_cb_ref(ifft_ref, prolog_filter)
 
     prolog_ltoir = nvmath.fft.compile_prolog(
-        prolog_cb, dtype.name, prolog_filter_dtype.name, compute_capability=get_callback_lto_cc(0)
+        prolog_cb, dtype.name, prolog_filter_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
     )
     epilog_ltoir = nvmath.fft.compile_epilog(
-        epilog_cb, get_fft_dtype(dtype).name, epilog_filter_dtype.name, compute_capability=get_callback_lto_cc(0)
+        epilog_cb,
+        get_fft_dtype(dtype).name,
+        epilog_filter_dtype.name,
+        compiler=compiler,
+        compute_capability=get_callback_lto_cc(0),
     )
     iprolog_ltoir = nvmath.fft.compile_prolog(
-        iprolog_cb, get_fft_dtype(dtype).name, epilog_filter_dtype.name, compute_capability=get_callback_lto_cc(0)
+        iprolog_cb,
+        get_fft_dtype(dtype).name,
+        epilog_filter_dtype.name,
+        compiler=compiler,
+        compute_capability=get_callback_lto_cc(0),
     )
     iepilog_ltoir = nvmath.fft.compile_epilog(
-        iepilog_cb, dtype.name, prolog_filter_dtype.name, compute_capability=get_callback_lto_cc(0)
+        iepilog_cb, dtype.name, prolog_filter_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
     )
 
     prolog_filter_dev = prolog_filter if mem_backend == MemBackend.cuda else to_gpu(prolog_filter)
@@ -1327,6 +1359,7 @@ def _operand_filter_dtype_shape_fft_ifft_case(
         ]
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_operand_and_filter_dtypes_fft_ifft(
     seeder,
     dtype,
@@ -1338,6 +1371,7 @@ def test_operand_and_filter_dtypes_fft_ifft(
     exec_backend,
     mem_backend,
     result_layout,
+    compiler,
 ):
     skip_numpy_with_filter(framework, exec_backend)
 
@@ -1353,6 +1387,7 @@ def test_operand_and_filter_dtypes_fft_ifft(
         inplace=OptFftInplace.false,
         allow_to_fail=AllowToFail.false,
         result_layout=result_layout,
+        compiler=compiler,
     )
 
 
@@ -1422,6 +1457,7 @@ def test_operand_and_filter_dtypes_fft_ifft(
         if ExecBackend.cufft in supported_backends.exec
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_operand_and_filter_shapes_fft_ifft(
     seeder,
     shape,
@@ -1435,6 +1471,7 @@ def test_operand_and_filter_shapes_fft_ifft(
     allow_to_fail,
     inplace,
     result_layout,
+    compiler,
 ):
     skip_numpy_with_filter(framework, exec_backend)
     _operand_filter_dtype_shape_fft_ifft_case(
@@ -1449,6 +1486,7 @@ def test_operand_and_filter_shapes_fft_ifft(
         inplace=inplace,
         allow_to_fail=allow_to_fail,
         result_layout=result_layout,
+        compiler=compiler,
     )
 
 
@@ -1520,6 +1558,7 @@ def test_operand_and_filter_shapes_fft_ifft(
         for callbacks_0 in LtoCallback
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_two_plans_different_cbs(
     seeder,
     framework,
@@ -1535,6 +1574,7 @@ def test_two_plans_different_cbs(
     shape_kind_1,
     callbacks_0,
     callbacks_1,
+    compiler,
 ):
     free_framework_pools(framework)
     skip_numpy_with_filter(framework, exec_backend)
@@ -1577,7 +1617,9 @@ def test_two_plans_different_cbs(
     ref_0, ref_1 = signal_0, signal_1
 
     if callbacks_0.has_prolog():
-        ltoir = nvmath.fft.compile_prolog(prolog_cb_0, dtype_0.name, dtype_0.name, compute_capability=get_callback_lto_cc(0))
+        ltoir = nvmath.fft.compile_prolog(
+            prolog_cb_0, dtype_0.name, dtype_0.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs_0["prolog"] = {
             "ltoir": ltoir,
             "data": get_raw_ptr(dev_filters["prolog_0"]),
@@ -1588,7 +1630,7 @@ def test_two_plans_different_cbs(
 
     if callbacks_0.has_epilog():
         ltoir = nvmath.fft.compile_epilog(
-            epilog_cb_0, epilog_dtype_0.name, epilog_dtype_0.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb_0, epilog_dtype_0.name, epilog_dtype_0.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs_0["epilog"] = {
             "ltoir": ltoir,
@@ -1597,7 +1639,9 @@ def test_two_plans_different_cbs(
         ref_0 = get_scaled(as_type(ref_0 * filters["epilog_0"], epilog_dtype_0), 5)
 
     if callbacks_1.has_prolog():
-        ltoir = nvmath.fft.compile_prolog(prolog_cb_1, dtype_1.name, dtype_1.name, compute_capability=get_callback_lto_cc(0))
+        ltoir = nvmath.fft.compile_prolog(
+            prolog_cb_1, dtype_1.name, dtype_1.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs_1["prolog"] = {
             "ltoir": ltoir,
             "data": get_raw_ptr(dev_filters["prolog_1"]),
@@ -1608,7 +1652,7 @@ def test_two_plans_different_cbs(
 
     if callbacks_1.has_epilog():
         ltoir = nvmath.fft.compile_epilog(
-            epilog_cb_1, epilog_dtype_1.name, epilog_dtype_1.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb_1, epilog_dtype_1.name, epilog_dtype_1.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs_1["epilog"] = {
             "ltoir": ltoir,
@@ -1702,6 +1746,7 @@ def test_two_plans_different_cbs(
         for blocking in OptFftBlocking
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_custom_stream(
     seeder,
     framework,
@@ -1714,6 +1759,7 @@ def test_custom_stream(
     blocking,
     result_layout,
     callbacks,
+    compiler,
 ):
     free_framework_pools(framework)
     skip_numpy_with_filter(framework, exec_backend)
@@ -1753,7 +1799,9 @@ def test_custom_stream(
     cb_kwargs = {}
 
     if callbacks.has_prolog():
-        ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+        ltoir = nvmath.fft.compile_prolog(
+            prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+        )
         cb_kwargs["prolog"] = {
             "ltoir": ltoir,
             "data": get_raw_ptr(p_filt_dev),
@@ -1761,7 +1809,7 @@ def test_custom_stream(
 
     if callbacks.has_epilog():
         ltoir = nvmath.fft.compile_epilog(
-            epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=get_callback_lto_cc(0)
+            epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
         )
         cb_kwargs["epilog"] = {
             "ltoir": ltoir,
@@ -1834,7 +1882,8 @@ def test_custom_stream(
         for callbacks in LtoCallback
     ],
 )
-def test_another_device(seeder, framework, exec_backend, mem_backend, dtype, shape, axes, callbacks):
+@pytest.mark.parametrize("compiler", compiler_params())
+def test_another_device(seeder, framework, exec_backend, mem_backend, dtype, shape, axes, callbacks, compiler):
     skip_numpy_with_filter(framework, exec_backend)
 
     device_id = 1
@@ -1877,14 +1926,16 @@ def test_another_device(seeder, framework, exec_backend, mem_backend, dtype, sha
 
     cb_kwargs = {}
     if callbacks.has_prolog():
-        prolog_ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=cc)
+        prolog_ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=cc)
         cb_kwargs["prolog"] = {
             "ltoir": prolog_ltoir,
             "data": get_raw_ptr(p_filt_dev),
         }
 
     if callbacks.has_epilog():
-        epilog_ltoir = nvmath.fft.compile_epilog(epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=cc)
+        epilog_ltoir = nvmath.fft.compile_epilog(
+            epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=cc
+        )
         cb_kwargs["epilog"] = {
             "ltoir": epilog_ltoir,
             "data": get_raw_ptr(e_filt_dev),
@@ -1960,6 +2011,7 @@ def test_another_device(seeder, framework, exec_backend, mem_backend, dtype, sha
         for callbacks_0 in LtoCallback
     ],
 )
+@pytest.mark.parametrize("compiler", compiler_params())
 def test_two_devices(
     seeder,
     framework,
@@ -1974,6 +2026,7 @@ def test_two_devices(
     shape_kind_1,
     callbacks_0,
     callbacks_1,
+    compiler,
 ):
     free_framework_pools(framework)
     skip_numpy_with_filter(framework, exec_backend)
@@ -2061,11 +2114,13 @@ def test_two_devices(
         strict=True,
     ):
         if callbacks.has_prolog():
-            ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compute_capability=cc)
+            ltoir = nvmath.fft.compile_prolog(prolog_cb, dtype.name, dtype.name, compiler=compiler, compute_capability=cc)
             cb_kwargs["prolog"] = {"ltoir": ltoir, "data": get_raw_ptr(pro_data_dev)}
 
         if callbacks.has_epilog():
-            ltoir = nvmath.fft.compile_epilog(epilog_cb, epilog_dtype.name, epilog_dtype.name, compute_capability=cc)
+            ltoir = nvmath.fft.compile_epilog(
+                epilog_cb, epilog_dtype.name, epilog_dtype.name, compiler=compiler, compute_capability=cc
+            )
             cb_kwargs["epilog"] = {"ltoir": ltoir, "data": get_raw_ptr(ep_data_dev)}
 
     refs = [signal_0, signal_1]
@@ -2169,7 +2224,8 @@ def test_two_devices(
         and (not prolog_epilog.has_epilog() or fn_name != "epilog_fn")
     ],
 )
-def test_unsupported_callback_signature(prolog_epilog, exec_backend, fn_name):
+@pytest.mark.parametrize("compiler", compiler_params())
+def test_unsupported_callback_signature(prolog_epilog, exec_backend, fn_name, compiler):
     def prolog_fn(data, offset, flt, unused):
         return data[offset]
 
@@ -2198,10 +2254,14 @@ def test_unsupported_callback_signature(prolog_epilog, exec_backend, fn_name):
     }
     with pytest.raises(Exception):  # noqa: B017
         if prolog_epilog == LtoCallback.prolog:
-            nvmath.fft.compile_prolog(fns[fn_name], "complex64", "complex64", compute_capability=get_callback_lto_cc(0))
+            nvmath.fft.compile_prolog(
+                fns[fn_name], "complex64", "complex64", compiler=compiler, compute_capability=get_callback_lto_cc(0)
+            )
         else:
             assert prolog_epilog == LtoCallback.epilog
-            nvmath.fft.compile_epilog(fns[fn_name], "complex64", "complex64", compute_capability=get_callback_lto_cc(0))
+            nvmath.fft.compile_epilog(
+                fns[fn_name], "complex64", "complex64", compiler=compiler, compute_capability=get_callback_lto_cc(0)
+            )
 
 
 @skip_if_lto_unssuported
@@ -2227,7 +2287,8 @@ def test_unsupported_callback_signature(prolog_epilog, exec_backend, fn_name):
         for callback in (LtoCallback.prolog, LtoCallback.epilog)
     ],
 )
-def test_unsupported_type(element, exec_backend, dtype, callback):
+@pytest.mark.parametrize("compiler", compiler_params())
+def test_unsupported_type(element, exec_backend, dtype, callback, compiler):
     def prolog_fn(data, offset, flt, unused):
         return data[offset]
 
@@ -2244,9 +2305,9 @@ def test_unsupported_type(element, exec_backend, dtype, callback):
 
     with pytest.raises(ValueError, match=msg):
         if callback == LtoCallback.prolog:
-            nvmath.fft.compile_prolog(prolog_fn, *args, compute_capability=get_callback_lto_cc(0))
+            nvmath.fft.compile_prolog(prolog_fn, *args, compiler=compiler, compute_capability=get_callback_lto_cc(0))
         else:
-            nvmath.fft.compile_epilog(epilog_fn, *args, compute_capability=get_callback_lto_cc(0))
+            nvmath.fft.compile_epilog(epilog_fn, *args, compiler=compiler, compute_capability=get_callback_lto_cc(0))
 
 
 @skip_if_lto_unssuported
@@ -2275,7 +2336,8 @@ def test_unsupported_type(element, exec_backend, dtype, callback):
         for actual_dtype in [dt for dt in lto_callback_supperted_types if callback == LtoCallback.prolog or is_complex(dt)]
     ],
 )
-def test_mismatched_operand_type(framework, exec_backend, mem_backend, callback, actual_dtype, declared_dtype):
+@pytest.mark.parametrize("compiler", compiler_params())
+def test_mismatched_operand_type(framework, exec_backend, mem_backend, callback, actual_dtype, declared_dtype, compiler):
     def prolog_fn(data, offset, flt, unused):
         return data[offset]
 
@@ -2286,14 +2348,22 @@ def test_mismatched_operand_type(framework, exec_backend, mem_backend, callback,
     if callback == LtoCallback.prolog:
         cb_kwargs["prolog"] = {
             "ltoir": nvmath.fft.compile_prolog(
-                prolog_fn, declared_dtype.name, declared_dtype.name, compute_capability=get_callback_lto_cc(0)
+                prolog_fn,
+                declared_dtype.name,
+                declared_dtype.name,
+                compiler=compiler,
+                compute_capability=get_callback_lto_cc(0),
             )
         }
     else:
         assert callback == LtoCallback.epilog
         cb_kwargs["epilog"] = {
             "ltoir": nvmath.fft.compile_epilog(
-                epilog_fn, declared_dtype.name, declared_dtype.name, compute_capability=get_callback_lto_cc(0)
+                epilog_fn,
+                declared_dtype.name,
+                declared_dtype.name,
+                compiler=compiler,
+                compute_capability=get_callback_lto_cc(0),
             )
         }
 
@@ -2328,7 +2398,8 @@ def test_mismatched_operand_type(framework, exec_backend, mem_backend, callback,
         for callback in (LtoCallback.prolog, LtoCallback.epilog)
     ],
 )
-def test_prolog_epilog_unsupported_exec(framework, exec_backend, mem_backend, callback, dtype):
+@pytest.mark.parametrize("compiler", compiler_params())
+def test_prolog_epilog_unsupported_exec(framework, exec_backend, mem_backend, callback, dtype, compiler):
     def prolog_fn(data, offset, flt, unused):
         return data[offset]
 
@@ -2338,12 +2409,16 @@ def test_prolog_epilog_unsupported_exec(framework, exec_backend, mem_backend, ca
     cb_kwargs = {}
     if callback == LtoCallback.prolog:
         cb_kwargs["prolog"] = {
-            "ltoir": nvmath.fft.compile_prolog(prolog_fn, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+            "ltoir": nvmath.fft.compile_prolog(
+                prolog_fn, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+            )
         }
     else:
         assert callback == LtoCallback.epilog
         cb_kwargs["epilog"] = {
-            "ltoir": nvmath.fft.compile_epilog(epilog_fn, dtype.name, dtype.name, compute_capability=get_callback_lto_cc(0))
+            "ltoir": nvmath.fft.compile_epilog(
+                epilog_fn, dtype.name, dtype.name, compiler=compiler, compute_capability=get_callback_lto_cc(0)
+            )
         }
 
     shape = (16,)

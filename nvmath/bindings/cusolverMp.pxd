@@ -2,9 +2,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 0.7.2 to 0.8.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 0.7.2 to 0.9.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from .cycusolverMp cimport *
 
@@ -13,12 +25,17 @@ from .cycusolverMp cimport *
 # Types
 ###############################################################################
 
-ctypedef ncclComm_t ncclComm
+ctypedef ncclComm_t NcclComm
 ctypedef cusolverMpGrid_t Grid
 ctypedef cusolverMpMatrixDescriptor_t MatrixDescriptor
 ctypedef cusolverMpHandle_t Handle
 ctypedef cusolverMpNewtonSchulzDescriptor_t NewtonSchulzDescriptor
+ctypedef cusolverMpPolarDescriptor_t PolarDescriptor
+ctypedef cusolverMpGesvdDescriptor_t GesvdDescriptor
 ctypedef cusolverMpLoggerCallback_t LoggerCallback
+
+# Backward-compatibility aliases for pre-UpperCamelCase opaque type names.
+ctypedef NcclComm ncclComm
 
 ctypedef cudaStream_t Stream
 ctypedef cudaDataType DataType
@@ -31,6 +48,9 @@ ctypedef libraryPropertyType_t LibraryPropertyType
 
 ctypedef cusolverMpGridMapping_t _GridMapping
 ctypedef cusolverMpNewtonSchulzDescriptorAttribute_t _NewtonSchulzDescriptorAttribute
+ctypedef cusolverMpPolarDescriptorAttribute_t _PolarDescriptorAttribute
+ctypedef cusolverMpGesvdDescriptorAttribute_t _GesvdDescriptorAttribute
+ctypedef cusolverMpGesvdOutputShape_t _GesvdOutputShape
 
 
 ###############################################################################
@@ -68,12 +88,12 @@ cpdef tuple geqrf_buffer_size(intptr_t handle, int64_t m, int64_t n, intptr_t d_
 cpdef geqrf(intptr_t handle, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_tau, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
 cpdef tuple sytrd_buffer_size(intptr_t handle, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_e, intptr_t d_tau, int compute_type)
 cpdef sytrd(intptr_t handle, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_e, intptr_t d_tau, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
-cpdef tuple syevd_buffer_size(intptr_t handle, intptr_t compz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type)
-cpdef syevd(intptr_t handle, intptr_t compz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info)
-cpdef tuple sygst_buffer_size(intptr_t handle, int ibtype, int uplo, int64_t m, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type)
-cpdef sygst(intptr_t handle, int ibtype, int uplo, int64_t m, intptr_t a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t b, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
-cpdef tuple sygvd_buffer_size(intptr_t handle, int ibtype, int jobz, int uplo, int64_t m, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type)
-cpdef sygvd(intptr_t handle, int ibtype, int jobz, int uplo, int64_t m, intptr_t a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t b, int64_t ib, int64_t jb, intptr_t desc_b, intptr_t w, intptr_t z, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
+cpdef tuple syevd_buffer_size(intptr_t handle, intptr_t jobz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type)
+cpdef syevd(intptr_t handle, intptr_t jobz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info)
+cpdef tuple sygst_buffer_size(intptr_t handle, int ibtype, int uplo, int64_t n, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type)
+cpdef sygst(intptr_t handle, int ibtype, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_b, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
+cpdef tuple sygvd_buffer_size(intptr_t handle, int ibtype, int jobz, int uplo, int64_t n, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type)
+cpdef sygvd(intptr_t handle, int ibtype, int jobz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_b, int64_t ib, int64_t jb, intptr_t desc_b, intptr_t d_w, intptr_t d_z, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
 cpdef logger_set_file(intptr_t file)
 cpdef logger_open_file(intptr_t log_file)
 cpdef logger_set_level(int level)
@@ -95,4 +115,18 @@ cpdef tuple orgqr_buffer_size(intptr_t handle, int64_t m, int64_t n, int64_t k, 
 cpdef orgqr(intptr_t handle, int64_t m, int64_t n, int64_t k, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_tau, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info)
 cpdef laset(intptr_t handle, int uplo, int64_t m, int64_t n, intptr_t alpha, intptr_t beta, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_info)
 cpdef tuple newton_schulz_buffer_size(intptr_t handle, intptr_t ns_desc, int64_t m, int64_t n, intptr_t d_x, int64_t ix, int64_t jx, intptr_t desc_x, int64_t number_of_newton_schulz_iterations, intptr_t h_coeffs, int compute_type)
-cpdef newton_schulz(intptr_t handle, intptr_t ns_desc, int64_t m, int64_t n, intptr_t d_x, int64_t ix, int64_t jx, intptr_t desc_x, int64_t number_of_newton_schulz_iterations, intptr_t h_coeffs, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info)
+cpdef newton_schulz(intptr_t handle, intptr_t ns_desc, int64_t m, int64_t n, intptr_t d_x, int64_t ix, int64_t jx, intptr_t desc_x, int64_t number_of_newton_schulz_iterations, intptr_t h_coeffs, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info)
+cpdef intptr_t polar_descriptor_create() except? 0
+cpdef polar_descriptor_destroy(intptr_t polar_desc)
+cpdef get_polar_descriptor_attribute_dtype(int attr)
+cpdef polar_descriptor_set_attribute(intptr_t polar_desc, int attr, intptr_t buf, size_t size_in_bytes)
+cpdef polar_descriptor_get_attribute(intptr_t polar_desc, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_in_bytes_written)
+cpdef intptr_t gesvd_descriptor_create() except? 0
+cpdef gesvd_descriptor_destroy(intptr_t gesvd_desc)
+cpdef get_gesvd_descriptor_attribute_dtype(int attr)
+cpdef gesvd_descriptor_set_attribute(intptr_t gesvd_desc, int attr, intptr_t buf, size_t size_in_bytes)
+cpdef gesvd_descriptor_get_attribute(intptr_t gesvd_desc, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_in_bytes_written)
+cpdef tuple polar_buffer_size(intptr_t handle, intptr_t polar_desc, int uplo, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_h, int64_t ih, int64_t jh, intptr_t desc_h, int compute_type)
+cpdef polar(intptr_t handle, intptr_t polar_desc, int uplo, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_h, int64_t ih, int64_t jh, intptr_t desc_h, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info)
+cpdef tuple gesvd_buffer_size(intptr_t handle, intptr_t gesvd_desc, int jobu, int jobvt, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_s, intptr_t d_u, int64_t iu, int64_t ju, intptr_t desc_u, intptr_t d_vt, int64_t ivt, int64_t jvt, intptr_t desc_vt, int compute_type)
+cpdef gesvd(intptr_t handle, intptr_t gesvd_desc, int jobu, int jobvt, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_s, intptr_t d_u, int64_t iu, int64_t ju, intptr_t desc_u, intptr_t d_vt, int64_t ivt, int64_t jvt, intptr_t desc_vt, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info)

@@ -24,8 +24,10 @@ except ImportError:
 import numpy as np
 
 import nvmath
-from nvmath.fft import ExecutionCPU, ExecutionCUDA
-from nvmath.fft.fft import axis_order_in_memory, calculate_strides, get_fft_plan_traits
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
+from nvmath.fft import ExecutionCPU, ExecutionCUDA, _fft_impl
+from nvmath.fft._common import NULL_PLAN_TRAITS_LOGGER
+from nvmath.internal._layout import StridedLayout
 from nvmath.memory import _MEMORY_MANAGER
 
 from ..helpers import assert_reset_to_none_behavior, check_freed_after
@@ -38,6 +40,7 @@ from .utils.axes_utils import (
 )
 from .utils.check_helpers import (
     add_in_place,
+    as_strided,
     assert_array_equal,
     assert_array_type,
     assert_eq,
@@ -51,11 +54,13 @@ from .utils.check_helpers import (
     get_ifft_ref,
     get_raw_ptr,
     get_scaled,
+    get_transposed,
     intercept_default_allocations,
     is_decreasing,
     is_pow_2,
     record_event,
     should_skip_3d_unsupported,
+    unfold,
     use_stream,
     wait_event,
 )
@@ -102,6 +107,17 @@ def get_default_num_threads():
     else:
         num_threads = os.cpu_count() or 1
     return max(1, num_threads // 2)
+
+
+@pytest.mark.parametrize("bad_value", [True, False])
+def test_execution_cpu_rejects_bool_num_threads(bad_value):
+    with pytest.raises(ValueError):
+        ExecutionCPU(num_threads=bad_value)
+
+
+def test_execution_cpu_accepts_valid_num_threads():
+    assert ExecutionCPU(num_threads=4).num_threads == 4
+    assert ExecutionCPU().num_threads is None
 
 
 @pytest.mark.parametrize(
@@ -341,6 +357,43 @@ def test_stateful_release_workspace(seeder, monkeypatch, framework, exec_backend
 
         assert_norm_close(fft_0, get_fft_ref(signal_0), exec_backend=exec_backend)
         assert_norm_close(fft_1, get_fft_ref(signal_1), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("exec_backend", "mem_backend"),
+    [
+        (exec_backend, mem_backend)
+        for exec_backend in supported_backends.exec
+        for mem_backend in supported_backends.framework_mem[Framework.torch]
+    ],
+)
+@pytest.mark.parametrize("fft_type", ["C2C", "C2R"])
+def test_stateful_lazy_conjugation(exec_backend, mem_backend, fft_type):
+    """
+    The FFT libraries cannot fuse PyTorch's lazy conjugation (e.g. set by `x.conj()`), so
+    a lazily conjugated operand is rejected in the constructor and in reset_operand(),
+    whether or not it is copied internally (across memory spaces, or for C2R).
+    """
+    torch = pytest.importorskip("torch")
+    device = "cpu" if mem_backend == MemBackend.cpu else "cuda"
+    # C2R takes the half-spectrum of a length-32 signal.
+    shape = (17,) if fft_type == "C2R" else (32,)
+    plain = torch.randn(shape, dtype=torch.complex64, device=device)
+    lazy = torch.randn(shape, dtype=torch.complex64, device=device).conj()
+    resolved = lazy.resolve_conj()
+    assert lazy.is_conj()
+    options = {"fft_type": fft_type}
+    match = "PyTorch lazy conjugation of an FFT operand"
+
+    with pytest.raises(ValueError, match=match):
+        nvmath.fft.FFT(lazy, execution=exec_backend.nvname, options=options)
+    with (
+        nvmath.fft.FFT(plain, execution=exec_backend.nvname, options=options) as f,
+        pytest.raises(ValueError, match=match),
+    ):
+        f.reset_operand(lazy)
+    with nvmath.fft.FFT(plain, execution=exec_backend.nvname, options=options) as f:
+        f.reset_operand(resolved)
 
 
 @pytest.mark.parametrize(
@@ -1436,7 +1489,7 @@ def test_reset_operand_decreasing_alignment(
                 or ("The C2R FFT of half-precision tensor" in str(e) and is_complex(dtype) and fft_type == OptFftType.c2r)
             )
         ) or (
-            "incompatible with that of the original" in str(e)
+            "are incompatible with the existing FFT plan" in str(e)
             and fft_type == OptFftType.c2r
             and direction == Direction.inverse
             and len(shape) > 1
@@ -1764,27 +1817,30 @@ def _reset_operand_different_shape_strides_impl(
         assert_eq(in_shape2, fft.internal_operand_layout.shape)
         assert_eq(in_strides2, fft.internal_operand_layout.strides)
 
-        # After reset, plan_traits.result_shape/strides must match what a
-        # fresh get_fft_plan_traits would produce for the internal buffer.
-        fresh_traits = get_fft_plan_traits(
+        # After reset, plan_traits.result_shape/strides must match what a fresh
+        # _fft_impl.compute_plan_traits (the single source of the plan-traits logic)
+        # would produce for the internal buffer.
+        fresh_traits = _fft_impl.compute_plan_traits(
             fft.operand.shape,
             fft.operand.strides,
-            fft.operand.dtype,
             fft.axes,
-            fft.execution_options,
-            fft_abstract_type=fft.fft_abstract_type,
-            last_axis_parity=fft.options.last_axis_parity,
-            result_layout=fft.options.result_layout,
+            fft.operand.itemsize,
+            fft.operand.dtype,
+            fft.execution_options.name,
+            fft.fft_abstract_type,
+            fft.options.last_axis_parity,
+            fft.options.result_layout,
+            NULL_PLAN_TRAITS_LOGGER,
         )
         assert_eq(tuple(fft.plan_traits.result_shape), tuple(fresh_traits.result_shape))
         assert_eq(tuple(fft.plan_traits.result_strides), tuple(fresh_traits.result_strides))
 
         # Verify the optimized branch was actually exercised:
         # for interleaved cases, the post-reset result_strides must differ from
-        # what the natural formula (axis_order_in_memory) would produce.
+        # what the natural formula (compute_axis_order) would produce.
         if expect_optimized_layout:
-            natural_order = axis_order_in_memory(fft.operand.shape, fft.operand.strides)
-            natural_strides = tuple(calculate_strides(list(fft.plan_traits.result_shape), natural_order))
+            natural_order = compute_axis_order(fft.operand.strides, shape=fft.operand.shape)
+            natural_strides = compute_strides(list(fft.plan_traits.result_shape), natural_order)
             assert tuple(fft.plan_traits.result_strides) != natural_strides, (
                 f"Expected optimized result_strides to differ from natural, but both are {natural_strides}"
             )
@@ -1897,6 +1953,71 @@ def test_reset_operand_with_transposed_strides(
     )
 
 
+@pytest.mark.parametrize(
+    (
+        "framework",
+        "exec_backend",
+        "mem_backend",
+        "sample_shape",
+        "sample_strides",
+        "axes",
+        "batch_stride",
+    ),
+    [
+        (framework, exec_backend, mem_backend, repr(sample_shape), repr(sample_strides), repr(axes), batch_stride)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        for mem_backend in supported_backends.framework_mem[framework]
+        if mem_backend.exec == exec_backend
+        for sample_shape, sample_strides, axes, batch_stride in [
+            # all sample strides equal, any axis should work
+            # both with batch right and interleaved
+            ((4, 4, 4), (3, 3, 3), (2, 3, 4), 5),
+            ((4, 4, 4), (3, 3, 3), (2, 4, 3), 5),
+            ((4, 4, 4), (3, 3, 3), (3, 4, 2), 5),
+            ((4, 4, 4), (3, 3, 3), (2, 3, 4), 2),
+            ((4, 4, 4), (3, 3, 3), (2, 4, 3), 2),
+            ((4, 4, 4), (3, 3, 3), (3, 4, 2), 2),
+            # default order will be (batch_axis, 2, batch_axis, 3, 4)
+            # we can move 3, 4 before 2 since they are unit extents
+            # getting another valid order (batch_axis, 3, 4, 2, batch_axis)
+            # note however that moving 2 after 3, 4
+            # i.e. (batch_axis, batch_axis, 3, 4, 2) is not valid
+            ((5, 1, 1), (5, 1, 1), (3, 4, 2), 2),
+            # converesly, we need to move the last axis (3) after the remaining
+            # one (4)
+            ((5, 1, 5), (3, 7, 1), (2, 4, 3), 2),
+        ]
+    ],
+)
+def test_reset_operand_with_non_unique_stride_order(
+    framework, exec_backend, mem_backend, sample_shape, sample_strides, axes, batch_stride
+):
+    sample_shape = literal_eval(sample_shape)
+    sample_strides = literal_eval(sample_strides)
+    axes = literal_eval(axes)
+    sample_layout = StridedLayout(shape=sample_shape, strides=sample_strides, itemsize=4)
+    batch_layout = StridedLayout(shape=6, strides=batch_stride, itemsize=4)
+    # Enforce updating the plan traits when resetting the operand
+    # by changing the batch shape to a different but compatible one.
+    sample_0 = batch_layout.reshaped((2, 3)) + sample_layout
+    sample_1 = batch_layout.reshaped((3, 2)) + sample_layout
+    assert sample_0.memory_range_size == sample_1.memory_range_size
+    base_size = sample_0.memory_range_size
+    base = get_random_input_data(framework, (base_size,), DType.float32, mem_backend)
+    sample_0 = as_strided(base, sample_0.shape, sample_0.strides)
+    sample_1 = as_strided(base, sample_1.shape, sample_1.strides)
+    fft = nvmath.fft.FFT(sample_0, execution=exec_backend.nvname, axes=axes)
+    fft.plan()
+    out = fft.execute()
+    ref = get_fft_ref(sample_0, axes=axes)
+    assert_norm_close(out, ref, exec_backend=exec_backend)
+    fft.reset_operand(sample_1)
+    out = fft.execute()
+    ref = get_fft_ref(sample_1, axes=axes)
+    assert_norm_close(out, ref, exec_backend=exec_backend)
+
+
 @pytest.mark.parametrize("with_release", [False, True])
 def test_reset_operand_none(with_release):
     """reset_operand(None) always raises ValueError. See assert_reset_to_none_behavior."""
@@ -1910,3 +2031,691 @@ def test_reset_operand_none(with_release):
             single_operand=True,
             obj=fft,
         )
+
+
+def _count_plans(monkeypatch):
+    """Record every cuFFT or CPU FFT plan created from now on."""
+    plans = []
+
+    def counting(fn):
+        def wrapper(*args, **kwargs):
+            plans.append(fn)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    from nvmath.bindings import cufft
+
+    monkeypatch.setattr(cufft, "xt_make_plan_many", counting(cufft.xt_make_plan_many))
+    try:
+        from nvmath.bindings.nvpl import fft as fftw
+    except ImportError:
+        pass
+    else:
+        monkeypatch.setattr(fftw, "plan_many", counting(fftw.plan_many))
+    return plans
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [
+        (framework, exec_backend)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        if exec_backend.mem in supported_backends.framework_mem[framework]
+    ],
+)
+@pytest.mark.parametrize("checked", [True, False])
+def test_reset_operand_transposed_operand(monkeypatch, framework, exec_backend, checked):
+    """
+    `a` along axis 1 and `a.T` along axis 0 are the same FFT (same key), so a reset can
+    switch between them by changing the axes, reusing the plan.
+    """
+    plans = _count_plans(monkeypatch)
+    a = get_random_input_data(framework, (4, 8), DType.complex64, exec_backend.mem)
+    a_t = get_transposed(a, 0, 1)  # (8, 4) view of a: its axis 0 is a's axis 1
+    with nvmath.fft.FFT(a, axes=(1,), execution=exec_backend.nvname) as fft:
+        fft.plan()
+        assert len(plans) == 1
+        reset = fft.reset_operand if checked else fft.reset_operand_unchecked
+        reset(a_t, axes=(0,))
+        assert_norm_close(fft.execute(), get_fft_ref(a_t, axes=[0]), exec_backend=exec_backend)
+        reset(a, axes=(1,))
+        assert_norm_close(fft.execute(), get_fft_ref(a, axes=[1]), exec_backend=exec_backend)
+    assert len(plans) == 1  # the resets reused the plan
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [
+        (framework, exec_backend)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        if exec_backend.mem in supported_backends.framework_mem[framework]
+    ],
+)
+@pytest.mark.parametrize("checked", [True, False])
+def test_reset_operand_changes_rank(monkeypatch, framework, exec_backend, checked):
+    """
+    A (4, 8) operand along axis 1 and a (2, 2, 8) one along axis 2 are the same FFT (four
+    length-8 rows), so a reset can change the rank by changing the axes. The result
+    should take the new operand's shape.
+    """
+    plans = _count_plans(monkeypatch)
+    a = get_random_input_data(framework, (4, 8), DType.complex64, exec_backend.mem)
+    b = get_random_input_data(framework, (2, 2, 8), DType.complex64, exec_backend.mem)
+    with nvmath.fft.FFT(a, axes=(1,), execution=exec_backend.nvname) as fft:
+        fft.plan()
+        assert len(plans) == 1
+        reset = fft.reset_operand if checked else fft.reset_operand_unchecked
+        reset(b, axes=(2,))
+        result = fft.execute()
+        assert tuple(result.shape) == (2, 2, 8)
+        assert_norm_close(result, get_fft_ref(b, axes=[2]), exec_backend=exec_backend)
+    assert len(plans) == 1  # the reset reused the plan
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [
+        (framework, exec_backend)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        if exec_backend.mem in supported_backends.framework_mem[framework]
+    ],
+)
+def test_reset_operand_rejects_axes_with_other_key(framework, exec_backend):
+    """
+    The checked reset rejects axes that give the new operand a different key, and the
+    object keeps its operand and axes.
+    """
+    mem_backend = exec_backend.mem
+    a = get_random_input_data(framework, (4, 8), DType.complex64, mem_backend)
+    a_t = get_transposed(a, 0, 1)  # (8, 4) view of a
+    with nvmath.fft.FFT(a, axes=(1,), execution=exec_backend.nvname) as fft:
+        fft.plan()
+        with pytest.raises(ValueError, match="The new operand's traits"):
+            fft.reset_operand(a_t, axes=(1,))  # (8, 4) along axis 1: length-4 FFTs
+        assert fft.axes == (1,)
+        assert_norm_close(fft.execute(), get_fft_ref(a, axes=[1]), exec_backend=exec_backend)
+
+
+def _one_framework_per_space(*, same_space=True, cross_space=True, every_framework=False):
+    """
+    (framework, exec_backend, mem_backend) with the first enabled framework for each pair
+    of execution and memory backends, or with every framework. The keys and layouts under
+    test depend on the memory spaces, not on the framework, so the metadata checks use one
+    framework to keep the product of parameters small; the tests that allocate internal
+    copies or reset operands use every framework, as the allocation is framework-specific.
+    """
+    cases = {}
+    for framework in Framework.enabled():
+        for exec_backend in supported_backends.exec:
+            for mem_backend in supported_backends.framework_mem[framework]:
+                is_cross_space = mem_backend != exec_backend.mem
+                space_key = (framework, exec_backend, mem_backend) if every_framework else (exec_backend, mem_backend)
+                if (cross_space if is_cross_space else same_space) and space_key not in cases:
+                    cases[space_key] = (framework, exec_backend, mem_backend)
+    return list(cases.values())
+
+
+def _other_frameworks_per_space(*, same_space=True, cross_space=True):
+    """
+    The cases of _one_framework_per_space(every_framework=True) that aren't in
+    _one_framework_per_space(): they cover the framework-specific allocation of internal
+    copies, with fewer parameters.
+    """
+    one = _one_framework_per_space(same_space=same_space, cross_space=cross_space)
+    every = _one_framework_per_space(same_space=same_space, cross_space=cross_space, every_framework=True)
+    return [case for case in every if case not in one]
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type", "sliced", "checked"),
+    [
+        (framework, exec_backend, mem_backend, fft_type, sliced, checked)
+        for cases, slicings, checks in (
+            (_one_framework_per_space(), (False, True), (True, False)),
+            (_other_frameworks_per_space(), (True,), (True,)),
+        )
+        for framework, exec_backend, mem_backend in cases
+        for fft_type in ("C2C", "C2R")
+        # cases where the FFT runs on an internal copy: across memory spaces, or C2R
+        if mem_backend != exec_backend.mem or fft_type == "C2R"
+        for sliced in slicings
+        for checked in checks
+    ],
+)
+def test_reset_operand_axes_change_for_copies(framework, exec_backend, mem_backend, fft_type, checked, sliced):
+    """
+    Both resets can change the axes when the FFT runs on an internal copy (across memory
+    spaces, or C2R). The operand is square, so the new operand has the same shape and the
+    previous buffer could be reused; it must not be, because its layout no longer matches
+    the plan for the new axes. A sliced (non-dense) operand checks that the internal copy
+    is dense with the layout that the key describes: here, the FFT axis innermost.
+    """
+
+    def ref(x, axis):
+        if fft_type == "C2R":
+            return get_ifft_ref(x, axes=[axis], is_c2c=False, last_axis_parity="even")
+        return get_fft_ref(x, axes=[axis])
+
+    options = {"fft_type": fft_type}
+    execution = exec_backend.nvname
+    a = get_random_input_data(framework, (8, 10 if sliced else 8), DType.complex64, mem_backend)[:, :8]
+    a_t = get_transposed(a, 0, 1)  # (8, 8) view of a, same shape
+    # a along axis 1 and a.T along axis 0 are the same transform in memory.
+    assert nvmath.fft.FFT.create_key(a, axes=(1,), options=options, execution=execution) == nvmath.fft.FFT.create_key(
+        a_t, axes=(0,), options=options, execution=execution
+    )
+    with nvmath.fft.FFT(a, axes=(1,), options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_input_layout() == ((8, 8), (8, 1))
+        reset = fft.reset_operand if checked else fft.reset_operand_unchecked
+        # New axes: the internal copy takes a.T's layout, which the plan expects.
+        reset(a_t, axes=(0,))
+        assert fft.axes == (0,)
+        assert fft.get_input_layout() == ((8, 8), (1, 8))
+        assert_norm_close(fft.execute(), ref(a_t, 0), exec_backend=exec_backend)
+        # And back to the original operand and axes.
+        reset(a, axes=(1,))
+        assert fft.axes == (1,)
+        assert fft.get_input_layout() == ((8, 8), (8, 1))
+        assert_norm_close(fft.execute(), ref(a, 1), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [
+        (framework, exec_backend)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        if exec_backend.mem in supported_backends.framework_mem[framework]
+    ],
+)
+@pytest.mark.parametrize("checked", [True, False])
+def test_reset_operand_new_layout_before_first_execute(framework, exec_backend, checked):
+    """
+    A reset that changes the layout before the first execute() gets its result in the new
+    layout (CPU execution preallocates the result in plan()).
+    """
+    a = get_random_input_data(framework, (8, 4), DType.complex64, exec_backend.mem)
+    b = get_random_input_data(framework, (8, 2, 2), DType.complex64, exec_backend.mem)  # same key along axis 0
+    with nvmath.fft.FFT(a, axes=(0,), execution=exec_backend.nvname) as fft:
+        fft.plan()
+        (fft.reset_operand if checked else fft.reset_operand_unchecked)(b)
+        assert_norm_close(fft.execute(), get_fft_ref(b, axes=[0]), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [
+        (framework, exec_backend)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        if exec_backend.mem in supported_backends.framework_mem[framework]
+    ],
+)
+@pytest.mark.parametrize("checked", [True, False])
+def test_reset_operand_overlapping_operand_new_axes(monkeypatch, framework, exec_backend, checked):
+    """
+    Sliding windows of length 4 with hop 1 (h[i, j] = s[i + j], strides (1, 1)) read the
+    same memory along axis 1 and along axis 0, so both have the same key and plan, but
+    their results are transposed views of the plan's output. A reset that changes only
+    the axes, with the same operand and layout, must update the result layout.
+    """
+    plans = _count_plans(monkeypatch)
+    s = get_random_input_data(framework, (7,), DType.complex64, exec_backend.mem)
+    h = unfold(s, 0, 4, 1)  # windows of length 4, hop 1: shape (4, 4), strides (1, 1)
+    with nvmath.fft.FFT(h, axes=(1,), execution=exec_backend.nvname) as fft:
+        fft.plan()
+        assert_norm_close(fft.execute(), get_fft_ref(h, axes=[1]), exec_backend=exec_backend)
+        reset = fft.reset_operand if checked else fft.reset_operand_unchecked
+        reset(h, axes=(0,))
+        assert_norm_close(fft.execute(), get_fft_ref(h, axes=[0]), exec_backend=exec_backend)
+        reset(h, axes=(1,))
+        assert_norm_close(fft.execute(), get_fft_ref(h, axes=[1]), exec_backend=exec_backend)
+    assert len(plans) == 1  # the resets reused the plan
+
+
+@pytest.mark.parametrize(("framework", "exec_backend"), [(f, e) for f, e, _ in _one_framework_per_space(cross_space=False)])
+@pytest.mark.parametrize("result_layout", ["natural", "optimized"])
+def test_c2r_reset_overlapping_operand_new_axes(monkeypatch, framework, exec_backend, result_layout):
+    """
+    A C2R FFT runs on a dense copy of the operand, and its key describes that copy, not
+    the operand's strides. Sliding windows (h[i, j] = s[i + j], strides (1, 1)) along
+    axis 1 and along axis 0 read the same memory, but the FFT runs on the same dense copy
+    for both (strides (4, 1)), which needs different plans. The keys differ, so a reset
+    to the new axes is rejected and leaves the FFT usable.
+    """
+
+    def ref(x, axis):
+        return get_ifft_ref(x, axes=[axis], is_c2c=False, last_axis_parity="even")
+
+    plans = _count_plans(monkeypatch)
+    options = {"fft_type": "C2R", "result_layout": result_layout}
+    execution = exec_backend.nvname
+    s = get_random_input_data(framework, (7,), DType.complex64, exec_backend.mem)
+    h = unfold(s, 0, 4, 1)  # windows of length 4, hop 1: shape (4, 4), strides (1, 1)
+    key_1 = nvmath.fft.FFT.create_key(h, axes=(1,), options=options, execution=execution)
+    key_0 = nvmath.fft.FFT.create_key(h, axes=(0,), options=options, execution=execution)
+    assert key_1 != key_0
+    with nvmath.fft.FFT(h, axes=(1,), options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_key() == key_1
+        assert fft.get_input_layout() == ((4, 4), (4, 1))
+        assert_norm_close(fft.execute(), ref(h, 1), exec_backend=exec_backend)
+        with pytest.raises(ValueError, match="The new operand's traits"):
+            fft.reset_operand(h, axes=(0,))
+        assert fft.axes == (1,)
+        fft.reset_operand(h)
+        assert_norm_close(fft.execute(), ref(h, 1), exec_backend=exec_backend)
+    assert len(plans) == 1
+
+
+@pytest.mark.parametrize(("framework", "exec_backend"), [(f, e) for f, e, _ in _one_framework_per_space(cross_space=False)])
+@pytest.mark.parametrize("result_layout", ["natural", "optimized"])
+def test_c2r_copy_layout_not_plannable(framework, exec_backend, result_layout):
+    """
+    The batch of an operand with strides (4, 2, 3) along axis 2 starts at offsets
+    0, 2, 4, 6, a constant distance, but its dense copy in the operand's stride order
+    starts at 0, 1, 4, 5, which can't be planned, so the operand is rejected, by
+    create_key as by the constructor, whatever the result layout.
+    """
+    base = get_random_input_data(framework, (10,), DType.complex64, exec_backend.mem)
+    a = as_strided(base, (2, 2, 2), (4, 2, 3))
+    options = {"fft_type": "C2R", "result_layout": result_layout}
+    execution = exec_backend.nvname
+    with pytest.raises(nvmath.fft.UnsupportedLayoutError):
+        nvmath.fft.FFT.create_key(a, axes=(2,), options=options, execution=execution)
+    with pytest.raises(nvmath.fft.UnsupportedLayoutError):
+        nvmath.fft.FFT(a, axes=(2,), options=options, execution=execution)
+
+
+@pytest.mark.skipif(
+    Framework.torch not in Framework.enabled() or ExecBackend.cufft not in supported_backends.exec,
+    reason="requires torch and cuFFT",
+)
+def test_half_precision_copy_across_spaces_is_dense():
+    """
+    cuFFT needs a unit input stride for a half-precision R2C FFT. Across memory spaces,
+    the FFT runs on a dense copy, so a strided operand works like a contiguous one.
+    """
+    import torch
+
+    a = torch.arange(16, dtype=torch.float16, device="cpu")[::2]
+    b = a.contiguous()
+    assert nvmath.fft.FFT.create_key(a, execution="cuda") == nvmath.fft.FFT.create_key(b, execution="cuda")
+    result, expected = (torch.view_as_real(nvmath.fft.rfft(x, execution="cuda")) for x in (a, b))
+    assert torch.equal(result, expected)
+
+
+@pytest.mark.parametrize(("framework", "exec_backend", "mem_backend"), _one_framework_per_space())
+def test_copy_keys_ignore_result_layout(framework, exec_backend, mem_backend):
+    """
+    The copy a C2R FFT runs on doesn't depend on the result layout, so for samples that
+    aren't interleaved, the 'natural' and 'optimized' result layouts give the same key.
+    """
+    a = get_random_input_data(framework, (4, 4), DType.complex64, mem_backend)
+    execution = exec_backend.nvname
+    natural = nvmath.fft.FFT.create_key(
+        a, axes=(0, 1), options={"fft_type": "C2R", "result_layout": "natural"}, execution=execution
+    )
+    optimized = nvmath.fft.FFT.create_key(
+        a, axes=(0, 1), options={"fft_type": "C2R", "result_layout": "optimized"}, execution=execution
+    )
+    assert natural == optimized
+
+
+@pytest.mark.parametrize(("framework", "exec_backend", "mem_backend"), _one_framework_per_space())
+def test_copy_keys_interleaved_keep_result_layout(framework, exec_backend, mem_backend):
+    """
+    The C2R copy of an operand transformed along axis 0 keeps the batch innermost, so its
+    samples are interleaved and the key records the result layout, as without a copy.
+    """
+    a = get_random_input_data(framework, (8, 4), DType.complex64, mem_backend)
+    execution = exec_backend.nvname
+    natural = nvmath.fft.FFT.create_key(
+        a, axes=(0,), options={"fft_type": "C2R", "result_layout": "natural"}, execution=execution
+    )
+    optimized = nvmath.fft.FFT.create_key(
+        a, axes=(0,), options={"fft_type": "C2R", "result_layout": "optimized"}, execution=execution
+    )
+    assert natural[-1][-1] == "natural"
+    assert optimized[-1][-1] == "optimized"
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [(f, e) for f, e, _ in _one_framework_per_space(cross_space=False, every_framework=True)],
+)
+@pytest.mark.parametrize(("checked", "released"), [(True, False), (False, True)])
+def test_c2r_reset_natural_layout_matches_fresh_plan(framework, exec_backend, checked, released):
+    """
+    With the 'natural' result layout, a C2R reset to an operand with swapped batch axes
+    (same shape, FFT axes, and key) gives the result layout of a fresh plan for that
+    operand, whichever reset method is used and whether the operand was released first.
+    """
+    a = get_random_input_data(framework, (2, 2, 4), DType.complex64, exec_backend.mem)[..., :3]
+    b = get_transposed(a, 0, 1)
+    options = {"fft_type": "C2R", "result_layout": "natural"}
+    execution = exec_backend.nvname
+    with nvmath.fft.FFT(b, axes=(2,), options=options, execution=execution) as fft:
+        fft.plan()
+        expected_strides = get_array_element_strides(fft.execute())
+    with nvmath.fft.FFT(a, axes=(2,), options=options, execution=execution) as fft:
+        fft.plan()
+        if released:
+            fft.release_operand()
+        (fft.reset_operand if checked else fft.reset_operand_unchecked)(b)
+        result = fft.execute()
+        assert get_array_element_strides(result) == expected_strides
+        ref = get_ifft_ref(b, axes=[2], is_c2c=False, last_axis_parity="even")
+        assert_norm_close(result, ref, exec_backend=exec_backend)
+
+
+_CROSS_SPACE_CASES = [
+    (framework, exec_backend, mem_backend, fft_type)
+    for framework, exec_backend, mem_backend in _one_framework_per_space(same_space=False)
+    for fft_type in ("C2C", "R2C", "C2R")
+]
+
+# For the tests that allocate internal copies or reset operands: the other frameworks
+# without R2C, whose copy only differs from C2C in the dtype.
+_OTHER_FRAMEWORK_CROSS_SPACE_CASES = [
+    (framework, exec_backend, mem_backend, fft_type)
+    for framework, exec_backend, mem_backend in _other_frameworks_per_space(same_space=False)
+    for fft_type in ("C2C", "C2R")
+]
+
+# Both memory spaces, for checks that don't depend on the copy.
+_ANY_SPACE_CASES = [
+    (framework, exec_backend, mem_backend, fft_type)
+    for framework, exec_backend, mem_backend in _one_framework_per_space()
+    for fft_type in ("C2C", "R2C", "C2R")
+]
+
+
+def _cross_space_dtype(fft_type):
+    return DType.float32 if fft_type == "R2C" else DType.complex64
+
+
+def _cross_space_options(fft_type, **options):
+    return {"fft_type": "C2R", **options} if fft_type == "C2R" else options
+
+
+def _cross_space_ref(fft_type, a, axes):
+    if fft_type == "C2R":
+        return get_ifft_ref(a, axes=axes, is_c2c=False, last_axis_parity="even")
+    return get_fft_ref(a, axes=axes)
+
+
+@pytest.mark.parametrize(("framework", "exec_backend", "mem_backend", "fft_type"), _CROSS_SPACE_CASES)
+@pytest.mark.parametrize("result_layout", ["natural", "optimized"])
+def test_copy_across_spaces_unsupported_copy_layout(framework, exec_backend, mem_backend, fft_type, result_layout):
+    """
+    Across memory spaces, the FFT runs on a dense copy of the operand in its stride order.
+    The batch of an operand with strides (4, 2, 3) along axis 2 starts at offsets 0, 2, 4,
+    6, but in such a copy at 0, 1, 4, 5, which can't be planned, so the operand is
+    rejected, whatever the result layout.
+    """
+    base = get_random_input_data(framework, (10,), _cross_space_dtype(fft_type), mem_backend)
+    a = as_strided(base, (2, 2, 2), (4, 2, 3))
+    options = _cross_space_options(fft_type, result_layout=result_layout)
+    execution = exec_backend.nvname
+    with pytest.raises(nvmath.fft.UnsupportedLayoutError):
+        nvmath.fft.FFT.create_key(a, axes=(2,), options=options, execution=execution)
+    with pytest.raises(nvmath.fft.UnsupportedLayoutError):
+        nvmath.fft.FFT(a, axes=(2,), options=options, execution=execution)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type"), [case for case in _ANY_SPACE_CASES if case[3] != "C2C"]
+)
+def test_copy_breaks_stride_ties_like_the_plan(framework, exec_backend, mem_backend, fft_type):
+    """
+    FFT axes 1 and 3 of an operand with strides (1, 8, 2, 8) have the same stride. For R2C
+    and C2R, the plan puts the last FFT axis (3) innermost of the two, and so must a dense
+    copy in the operand's stride order: otherwise, that copy can't be planned with the
+    'natural' result layout, which the operand itself supports.
+    """
+    base = get_random_input_data(framework, (64,), _cross_space_dtype(fft_type), mem_backend)
+    a = as_strided(base, (4, 2, 1, 3), (1, 8, 2, 8))
+    options = _cross_space_options(fft_type, result_layout="natural")
+    execution = exec_backend.nvname
+    key = nvmath.fft.FFT.create_key(a, axes=(1, 3), options=options, execution=execution)
+    with nvmath.fft.FFT(a, axes=(1, 3), options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_key() == key
+        if fft_type == "C2R" or mem_backend != exec_backend.mem:
+            assert fft.get_input_layout() == ((4, 2, 1, 3), (1, 12, 4, 4))
+        result = fft.execute()
+        assert get_array_element_strides(result) == fft.get_output_layout()[1]
+        assert_norm_close(result, _cross_space_ref(fft_type, a, [1, 3]), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(("framework", "exec_backend", "mem_backend", "fft_type"), _CROSS_SPACE_CASES)
+def test_copy_across_spaces_interleaved_operand_keeps_layout(framework, exec_backend, mem_backend, fft_type):
+    """
+    A dense operand whose batch axis is innermost (FFT along axis 0 of a C-ordered array)
+    can be planned in its own layout, so the copy across memory spaces keeps that layout,
+    without reordering.
+    """
+    a = get_random_input_data(framework, (8, 16), _cross_space_dtype(fft_type), mem_backend)
+    execution = exec_backend.nvname
+    with nvmath.fft.FFT(a, axes=(0,), options=_cross_space_options(fft_type), execution=execution) as fft:
+        fft.plan()
+        assert fft.get_input_layout() == ((8, 16), (16, 1))
+        assert_norm_close(fft.execute(), _cross_space_ref(fft_type, a, [0]), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type"), [case for case in _ANY_SPACE_CASES if case[3] != "C2C"]
+)
+@pytest.mark.parametrize("result_layout", ["natural", "optimized"])
+def test_last_axis_not_innermost(framework, exec_backend, mem_backend, fft_type, result_layout):
+    """
+    R2C and C2R need the last FFT axis to have the smallest stride of the FFT axes, which
+    a C-ordered operand with axes=(1, 0) doesn't have, and neither does a dense copy in its
+    stride order. It's rejected with or without a copy, whatever the result layout.
+    """
+    a = get_random_input_data(framework, (8, 6), _cross_space_dtype(fft_type), mem_backend)
+    options = _cross_space_options(fft_type, result_layout=result_layout)
+    execution = exec_backend.nvname
+    with pytest.raises(nvmath.fft.UnsupportedLayoutError):
+        nvmath.fft.FFT.create_key(a, axes=(1, 0), options=options, execution=execution)
+    with pytest.raises(nvmath.fft.UnsupportedLayoutError):
+        nvmath.fft.FFT(a, axes=(1, 0), options=options, execution=execution)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type"), [case for case in _ANY_SPACE_CASES if case[3] == "C2R"]
+)
+@pytest.mark.parametrize("layout", ["reversed", "broadcast"])
+def test_zero_or_negative_strides_on_non_singleton_axes_rejected(framework, exec_backend, mem_backend, fft_type, layout):
+    """
+    Operands with zero or negative strides on an axis of extent greater than one are
+    rejected even when the FFT runs on a dense copy (C2R, in either memory space), which
+    would have positive strides.
+    """
+    if layout == "reversed":
+        if framework == Framework.torch:
+            pytest.skip("torch tensors can't have negative strides")
+        a = get_random_input_data(framework, (4, 8), _cross_space_dtype(fft_type), mem_backend)[:, ::-1]
+    else:
+        base = get_random_input_data(framework, (8,), _cross_space_dtype(fft_type), mem_backend)
+        a = as_strided(base, (4, 8), (0, 1))
+    options = _cross_space_options(fft_type)
+    execution = exec_backend.nvname
+    with pytest.raises(ValueError, match="zero or negative strides"):
+        nvmath.fft.FFT.create_key(a, axes=(1,), options=options, execution=execution)
+    with pytest.raises(ValueError, match="zero or negative strides"):
+        nvmath.fft.FFT(a, axes=(1,), options=options, execution=execution)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type"), [case for case in _ANY_SPACE_CASES if case[3] == "C2R"]
+)
+def test_zero_stride_on_singleton_axis_accepted(framework, exec_backend, mem_backend, fft_type):
+    """
+    The stride of an axis of extent one is ignored, so it may be zero.
+    """
+    base = get_random_input_data(framework, (8,), _cross_space_dtype(fft_type), mem_backend)
+    a = as_strided(base, (1, 8), (0, 1))
+    options = _cross_space_options(fft_type)
+    execution = exec_backend.nvname
+    key = nvmath.fft.FFT.create_key(a, axes=(1,), options=options, execution=execution)
+    with nvmath.fft.FFT(a, axes=(1,), options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_key() == key
+
+
+@pytest.mark.parametrize(("framework", "exec_backend", "mem_backend", "fft_type"), _CROSS_SPACE_CASES)
+def test_reset_across_spaces_overlapping_operand_new_axes(monkeypatch, framework, exec_backend, mem_backend, fft_type):
+    """
+    Sliding windows (h[i, j] = s[i + j], strides (1, 1)) along axis 1 and along axis 0
+    read the same memory, but across memory spaces the FFT runs on the same dense copy
+    for both (strides (4, 1)), which needs different plans. The keys differ, so a reset
+    to the new axes is rejected and leaves the FFT usable.
+    """
+    plans = _count_plans(monkeypatch)
+    options = _cross_space_options(fft_type)
+    execution = exec_backend.nvname
+    s = get_random_input_data(framework, (7,), _cross_space_dtype(fft_type), mem_backend)
+    h = unfold(s, 0, 4, 1)  # windows of length 4, hop 1: shape (4, 4), strides (1, 1)
+    key_1 = nvmath.fft.FFT.create_key(h, axes=(1,), options=options, execution=execution)
+    assert key_1 != nvmath.fft.FFT.create_key(h, axes=(0,), options=options, execution=execution)
+    with nvmath.fft.FFT(h, axes=(1,), options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_key() == key_1
+        assert fft.get_input_layout() == ((4, 4), (4, 1))
+        assert_norm_close(fft.execute(), _cross_space_ref(fft_type, h, [1]), exec_backend=exec_backend)
+        with pytest.raises(ValueError, match="The new operand's traits"):
+            fft.reset_operand(h, axes=(0,))
+        assert fft.axes == (1,)
+        if fft_type == "C2R":
+            fft.reset_operand(h)
+        assert_norm_close(fft.execute(), _cross_space_ref(fft_type, h, [1]), exec_backend=exec_backend)
+    assert len(plans) == 1
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type"), _CROSS_SPACE_CASES + _OTHER_FRAMEWORK_CROSS_SPACE_CASES
+)
+@pytest.mark.parametrize("layout", ["sliced", "permuted", "overlapping"])
+def test_key_across_spaces_non_dense_operand(framework, exec_backend, mem_backend, fft_type, layout):
+    """
+    For a non-dense operand copied across memory spaces, get_key(), create_key() and
+    create_key_from_metadata() agree, and they describe the copy the FFT runs on: an
+    operand that already has the copy's layout has the same key.
+    """
+    dtype = _cross_space_dtype(fft_type)
+    if layout == "sliced":
+        a = get_random_input_data(framework, (4, 6, 10), dtype, mem_backend)[:, :, :8]
+        axes = (1, 2)
+        if fft_type == "C2R":
+            # A multi-axis C2R of non-Hermitian data differs between libraries.
+            a[...] = get_fft_ref(get_random_input_data(framework, (4, 6, 14), DType.float32, mem_backend), axes=list(axes))
+    elif layout == "permuted":
+        a = get_transposed(get_random_input_data(framework, (6, 4, 10), dtype, mem_backend)[..., :8], 0, 1)
+        axes = (2,)
+    else:
+        a = unfold(get_random_input_data(framework, (11,), dtype, mem_backend), 0, 8, 1)
+        axes = (0,)
+    options = _cross_space_options(fft_type)
+    execution = exec_backend.nvname
+
+    def metadata_key(strides):
+        return nvmath.fft.FFT.create_key_from_metadata(
+            framework.name,
+            tuple(a.shape),
+            dtype.name,
+            mem_backend.name,
+            strides=strides,
+            axes=axes,
+            options=options,
+            execution=execution,
+        )
+
+    key = nvmath.fft.FFT.create_key(a, axes=axes, options=options, execution=execution)
+    assert key == metadata_key(get_array_element_strides(a))
+    with nvmath.fft.FFT(a, axes=axes, options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_key() == key
+        assert key == metadata_key(fft.get_input_layout()[1])
+        assert_norm_close(fft.execute(), _cross_space_ref(fft_type, a, list(axes)), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend", "mem_backend", "fft_type", "result_layout"),
+    [case + (result_layout,) for case in _CROSS_SPACE_CASES for result_layout in ("natural", "optimized")]
+    + [case + ("optimized",) for case in _OTHER_FRAMEWORK_CROSS_SPACE_CASES],
+)
+@pytest.mark.parametrize(("checked", "released"), [(True, False), (False, True)])
+def test_reset_across_spaces_new_copy_layout_matches_fresh_plan(
+    framework, exec_backend, mem_backend, fft_type, checked, released, result_layout
+):
+    """
+    Across memory spaces, a reset to an operand with swapped batch axes (same shape, FFT
+    axes, and key) copies it in its own stride order: the input layout and the result
+    layout are those of a fresh plan for that operand, whichever reset method is used and
+    whether the operand was released first.
+    """
+    a = get_random_input_data(framework, (2, 2, 4), _cross_space_dtype(fft_type), mem_backend)[..., :3]
+    b = get_transposed(a, 0, 1)
+    options = _cross_space_options(fft_type, result_layout=result_layout)
+    execution = exec_backend.nvname
+    with nvmath.fft.FFT(b, axes=(2,), options=options, execution=execution) as fft:
+        fft.plan()
+        expected_input_layout = fft.get_input_layout()
+        expected_strides = get_array_element_strides(fft.execute())
+    with nvmath.fft.FFT(a, axes=(2,), options=options, execution=execution) as fft:
+        fft.plan()
+        assert fft.get_input_layout() != expected_input_layout
+        if released:
+            fft.release_operand()
+        (fft.reset_operand if checked else fft.reset_operand_unchecked)(b)
+        assert fft.get_input_layout() == expected_input_layout
+        result = fft.execute()
+        assert get_array_element_strides(result) == expected_strides
+        assert_norm_close(result, _cross_space_ref(fft_type, b, [2]), exec_backend=exec_backend)
+
+
+@pytest.mark.parametrize(
+    ("framework", "exec_backend"),
+    [
+        (framework, exec_backend)
+        for framework in Framework.enabled()
+        for exec_backend in supported_backends.exec
+        if exec_backend.mem in supported_backends.framework_mem[framework]
+    ],
+)
+@pytest.mark.parametrize("checked", [True, False])
+def test_reset_operand_axes_values(framework, exec_backend, checked):
+    """
+    Reset ``axes``: ``None`` (the default) keeps the current axes, unlike in the
+    constructor where it means all axes; a sequence of ints sets the axes.
+    """
+    a = get_random_input_data(framework, (4, 8), DType.complex64, exec_backend.mem)
+    # A C2C FFT over axes (1, 0) has the same key as over all axes (0, 1).
+    with nvmath.fft.FFT(a, axes=(1, 0), execution=exec_backend.nvname) as fft:
+        fft.plan()
+        reset = fft.reset_operand if checked else fft.reset_operand_unchecked
+        # None keeps the axes the object has now: it does not mean all axes (0, 1).
+        reset(a, axes=None)
+        assert fft.axes == (1, 0)
+        # Omitting axes is the same as None.
+        reset(a)
+        assert fft.axes == (1, 0)
+        assert_norm_close(fft.execute(), get_fft_ref(a, axes=[1, 0]), exec_backend=exec_backend)
+        # All axes of the new operand must be passed explicitly.
+        reset(a, axes=range(len(a.shape)))
+        assert fft.axes == (0, 1)
+        assert_norm_close(fft.execute(), get_fft_ref(a, axes=[0, 1]), exec_backend=exec_backend)
+        # None keeps the new axes too.
+        reset(a, axes=None)
+        assert fft.axes == (0, 1)
+        # Invalid axes raise, and the axes are unchanged.
+        with pytest.raises(ValueError, match="Invalid axis"):
+            reset(a, axes=(2,))
+        assert fft.axes == (0, 1)

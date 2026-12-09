@@ -10,6 +10,7 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 
+import functools
 import importlib
 import inspect
 import json
@@ -17,11 +18,11 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 from datetime import datetime
 from enum import Enum
 
 import reno.formatter as _reno_formatter
-import tomllib
 
 sys.path.insert(0, os.path.abspath("."))
 sys.path.insert(0, os.path.abspath("_ext"))
@@ -29,8 +30,12 @@ import warnings
 
 import docutils.nodes as nodes
 import numpy as np
+from attribute_groups import AttributeGroups  # local module in docs/sphinx/_ext
 from docutils.transforms import Transform
 from enum_tools.autoenum import EnumDocumenter
+from sphinx.ext.autodoc import AttributeDocumenter
+from sphinx.util.docutils import SphinxDirective
+from sphinx.util.typing import stringify_annotation
 from sphinx.writers.html import HTMLTranslator
 
 try:
@@ -69,15 +74,15 @@ release = nvmath_py_ver
 
 # Component versions from NVIDIA MathDx Package
 # Source of truth: https://docs.nvidia.com/cuda/mathdx/index.html#components
-# libmathdx: https://docs.nvidia.com/cuda/libmathdx/0.4.0/index.html#versioning
+# libmathdx: https://docs.nvidia.com/cuda/libmathdx/0.4.2/index.html#versioning
 mathdx_versions = {
-    "libmathdx": "0.4.0",
+    "libmathdx": "0.4.2",
     "mathdx": "26.03.0",
     "cublasdx": "0.6.0",
     "cufftdx": "1.7.0",
-    "cusolverdx": "0.4.0",
+    "cusolverdx": "0.5.0",
     "curanddx": "0.2.3",
-    "nvcompdx": "0.1.2",
+    "nvcompdx": "0.2.0",
 }
 
 rst_replacements = {
@@ -171,6 +176,10 @@ extlinks = {
         f"https://docs.nvidia.com/cuda/cusolverdx/{mathdx_versions['cusolverdx']}/%s",
         "%s",
     ),
+    "nvcompdx_doc": (
+        f"https://docs.nvidia.com/cuda/nvcompdx/{mathdx_versions['nvcompdx']}/%s",
+        "%s",
+    ),
     "cuda_doc": (
         "https://docs.nvidia.com/cuda/cuda-programming-guide/%s",
         "%s",
@@ -241,11 +250,15 @@ html_theme_options = {
         "version_match": version,
     },
     "navbar_start": ["navbar-logo"],
+    "public_docs_features": os.environ.get("CI", "").lower() not in ("", "0", "false"),
     # https://pydata-sphinx-theme.readthedocs.io/en/stable/user_guide/announcements.html#version-warning-banners
     "show_version_warning_banner": True,
     "sticky_banners": True,
 }
 html_show_sphinx = False
+# We do not need the raw sources (or links to them) in the published docs.
+html_copy_source = False
+html_show_sourcelink = False
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
@@ -267,9 +280,12 @@ htmlhelp_basename = "nvmath-python-doc"
 # "https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/fft/.*"
 # NOTE: remove ignore patterns once examples are published.
 linkcheck_ignore = [
-    "https://github.com/NVIDIA/nvmath-python/tree/main/examples/linalg/generic/direct_solver/.*",
+    "https://github.com/NVIDIA/nvmath-python/tree/main/examples/device/cutedsl/compression.*",
+    "https://github.com/NVIDIA/nvmath-python/tree/main/examples/device/numba_cuda_mlir/compression.*",
     "https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/linalg/generic/direct_solver/.*",
     "https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/redistribute/.*",
+    "https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/tensor/contraction/.*",
+    "https://github.com/NVIDIA/nvmath-python/tree/main/examples/linalg/generic/direct_solver/.*",
 ]
 
 
@@ -281,7 +297,7 @@ def autodoc_process_docstring(app, what, name, obj, options, lines):
     # need to do post-processing here
     if isinstance(obj, np.dtype):
         docs = {}
-        from nvmath.linalg.generic._configuration.qualifiers import MM_QUALIFIERS_DOCUMENTATION, matrix_qualifiers_dtype
+        from nvmath.linalg.qualifiers import MM_QUALIFIERS_DOCUMENTATION, matrix_qualifiers_dtype
         from nvmath.sparse._internal.cudss_data_ifc import memory_estimates_dtype
 
         # TODO: find better way to declare docs in the source code.
@@ -302,6 +318,7 @@ def autodoc_process_docstring(app, what, name, obj, options, lines):
                 "uplo": MM_QUALIFIERS_DOCUMENTATION["uplo"],
                 "diag": MM_QUALIFIERS_DOCUMENTATION["diag"],
                 "incx": MM_QUALIFIERS_DOCUMENTATION["incx"],
+                "properties": MM_QUALIFIERS_DOCUMENTATION["properties"],
             }
 
         # Generate the main description line
@@ -340,6 +357,51 @@ def autodoc_process_docstring(app, what, name, obj, options, lines):
             lines.append(f"Numba type of :class:`~{name.removesuffix('_type')}`.\n")
 
 
+def _class_dict_entry_docstring(entry):
+    """Docstring of a ``__dict__`` entry, or None if it is a plain value."""
+    if isinstance(entry, property):
+        return getattr(entry.fget, "__doc__", None)
+    if isinstance(entry, (classmethod, staticmethod)):
+        return getattr(entry.__func__, "__doc__", None)
+    if isinstance(entry, functools.cached_property):
+        return getattr(entry.func, "__doc__", None)
+    if inspect.isfunction(entry):
+        return entry.__doc__
+    return None
+
+
+def fill_inherited_member_docstring(app, what, name, obj, options, lines):
+    """Give an undocumented member override the docstring of its base class.
+
+    autodoc only looks up the MRO for docstrings on the member-scan path, not for the
+    explicit ``.. autoattribute::`` directives emitted by the autosummary class
+    template, so a subclass that overrides a documented property without writing its
+    own docstring renders an empty entry (for example ``BlockCyclic.ndim``).
+    Members whose docstring is genuinely absent stay empty.
+    """
+    if what not in ("property", "attribute") or lines:
+        return
+
+    parts = name.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        try:
+            owner = importlib.import_module(".".join(parts[:i]))
+        except Exception:
+            continue
+        for part in parts[i:-1]:
+            owner = getattr(owner, part, None)
+        if owner is None:
+            return
+        # vars(), not getattr(), so that the __doc__ of a plain attribute value is
+        # never mistaken for the docstring of the attribute itself.
+        for base in getattr(owner, "__mro__", [])[1:]:
+            doc = _class_dict_entry_docstring(vars(base).get(parts[-1]))
+            if doc:
+                lines.extend(inspect.cleandoc(doc).splitlines())
+                return
+        return
+
+
 class PatchedEnumDocumenter(EnumDocumenter):
     """
     Add missing newline to fix "Member Type" rendering for autoenum.
@@ -351,6 +413,59 @@ class PatchedEnumDocumenter(EnumDocumenter):
             if self.directive.result[i - 1].startswith("   alias of"):  # noqa: SIM102
                 if self.directive.result[i].startswith("   :Member Type:"):
                     self.directive.result.insert(i, "", "")
+
+
+class PropertyTypeAttributeDocumenter(AttributeDocumenter):
+    """
+    Show the type of properties (and cached properties) documented with ``autoattribute``.
+
+    The autosummary class template documents properties with ``autoattribute`` (it cannot
+    tell them apart from plain attributes), and AttributeDocumenter only reads types from
+    the class annotations, so it never shows a property's getter return annotation. Add it
+    as ``:type:``, rewriting ``nvmath.device.<submodule>.X`` to the documented
+    ``nvmath.device.X`` so that the types link.
+    """
+
+    def add_directive_header(self, sig):
+        super().add_directive_header(sig)
+        if not isinstance(self.object, property | functools.cached_property):
+            return
+        if self.config.autodoc_typehints == "none":
+            return
+        getter = self.object.fget if isinstance(self.object, property) else self.object.func
+        try:
+            annotation = inspect.signature(getter).return_annotation
+        except (TypeError, ValueError):
+            return
+        if annotation is inspect.Signature.empty:
+            return
+        import nvmath.device
+
+        def public_device_name(m):
+            return f"nvmath.device.{m[1]}" if hasattr(nvmath.device, m[1]) else m[0]
+
+        objrepr = stringify_annotation(annotation, "smart")
+        objrepr = re.sub(r"nvmath\.device\.[a-z_]+\.(\w+)", public_device_name, objrepr)
+        self.add_line("   :type: " + objrepr, self.get_sourcename())
+
+
+class CurrentClassDirective(SphinxDirective):
+    """
+    ``.. currentclass:: Name`` sets the Python class context, like ``currentmodule`` does
+    for the module, so that members documented outside the class directive (e.g. under
+    section headings, which cannot be nested in it) resolve and render unqualified. Without
+    an argument it clears the context.
+    """
+
+    optional_arguments = 1
+
+    def run(self):
+        # The Python domain restores "py:class" from the "py:classes" stack after each
+        # member directive, so the stack has to be set too.
+        classes = [self.arguments[0]] if self.arguments else []
+        self.env.ref_context["py:classes"] = classes
+        self.env.ref_context["py:class"] = classes[-1] if classes else None
+        return []
 
 
 class DotBreakHtmlTranslator(HTMLTranslator):
@@ -426,13 +541,36 @@ notebook_handler = NotebookHandler()
 
 def setup(app):
     fixup_internal_alias()
+    fixup_cuda_core_module()
     app.add_css_file("nvmath_override.css")
     app.connect("autodoc-process-docstring", autodoc_process_docstring)
+    # Priority below napoleon's own listener (500) so that the docstrings copied from
+    # base classes are still converted by napoleon.
+    app.connect("autodoc-process-docstring", fill_inherited_member_docstring, priority=400)
     app.connect("source-read", lambda *args, **kwargs: notebook_handler.remove_notebook_copyright(*args, **kwargs))
 
     app.set_translator("html", DotBreakHtmlTranslator)
     app.add_autodocumenter(PatchedEnumDocumenter, override=True)
+    app.add_autodocumenter(PropertyTypeAttributeDocumenter, override=True)
+    app.add_directive("currentclass", CurrentClassDirective)
     app.add_post_transform(UnqualifiedTitlesTransform)
+
+
+def fixup_cuda_core_module():
+    # Show the public name cuda.core.MemoryResource in rendered type annotations instead of
+    # the private module where it is defined (cuda.core._memory._buffer). The class is an
+    # immutable type, so its __module__ can't be changed; rewrite the rendered annotation.
+    # The attribute types in the "Attributes:" sections come from napoleon, which binds its
+    # own copy of stringify_annotation.
+    import sphinx.ext.napoleon.docstring as napoleon_docstring
+
+    stringify_annotation = napoleon_docstring.stringify_annotation
+
+    def _stringify_annotation(*args, **kwargs):
+        text = stringify_annotation(*args, **kwargs)
+        return text.replace("cuda.core._memory._buffer.MemoryResource", "cuda.core.MemoryResource")
+
+    napoleon_docstring.stringify_annotation = _stringify_annotation
 
 
 def fixup_internal_alias():
@@ -449,6 +587,21 @@ def fixup_internal_alias():
 
 autosummary_generate = True
 
+# Nested classes are not part of the ``attributes``/``methods`` lists that Sphinx puts in
+# the autosummary class-template namespace, so the class template (see
+# ``_templates/autosummary/class.rst``) can only document them if they are listed here.
+# Keys are the fully qualified name of the parent class, values the nested classes to
+# document on its page; autodoc renders an enum with its enum member table. Requires
+# sphinx >= 8.1 (``autosummary_context``).
+autosummary_context = {
+    "nested_classes": {
+        "nvmath.distributed.distribution.ProcessGrid": ["Layout"],
+    },
+    # Optional section grouping of a class's attributes, read from its
+    # ``_doc_attribute_groups`` attribute (see _ext/attribute_groups.py).
+    "attribute_groups": AttributeGroups(),
+}
+
 autosummary_filename_map = {
     # avoid name clash with the fft func
     "nvmath.fft.FFT": "nvmath.fft.FFT-class",
@@ -464,8 +617,8 @@ autosummary_filename_map = {
 
 intersphinx_mapping = {
     "cublas": ("https://docs.nvidia.com/cuda/cublas/", None),
-    "cuda-bindings": ("https://nvidia.github.io/cuda-python/cuda-bindings/", None),
-    "cuda-core": ("https://nvidia.github.io/cuda-python/cuda-core/", None),
+    "cuda-bindings": ("https://nvidia.github.io/cuda-python/cuda-bindings/latest/", None),
+    "cuda-core": ("https://nvidia.github.io/cuda-python/cuda-core/latest/", None),
     "cudss": ("https://docs.nvidia.com/cuda/cudss/", None),
     "cufft": ("https://docs.nvidia.com/cuda/cufft/", None),
     "cupy": ("https://docs.cupy.dev/en/stable/", None),

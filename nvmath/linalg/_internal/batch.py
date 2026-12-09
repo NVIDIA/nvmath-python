@@ -8,8 +8,9 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 from nvmath._internal.layout import is_overlapping_layout
-from nvmath.linalg._internal.utils import axis_order_in_memory, calculate_strides, check_batch_tileable
+from nvmath.linalg._internal.utils import check_batch_tileable
 
 
 @dataclass(slots=True, frozen=True)
@@ -135,7 +136,7 @@ class BatchTraits:
             >>> batch.strides
             (100, 25)  # Jump 100 for outer dim, 25 for inner dim
         """
-        strides = calculate_strides(
+        strides = compute_strides(
             shape,
             axis_order,
             batch_stride,
@@ -160,7 +161,7 @@ class BatchTraits:
     @property
     def axis_order(self) -> tuple[int, ...]:
         """The axis order of the batch. Returns an empty tuple if non-batched."""
-        return axis_order_in_memory(self.strides)
+        return compute_axis_order(self.strides)
 
     def __eq__(self, other) -> bool:
         """Return whether two BatchTraits are equal.

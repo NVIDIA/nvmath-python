@@ -32,7 +32,7 @@ repos:
     rev: v0.24.1
     hooks:
       - id: validate-pyproject
-        additional_dependencies: ["validate-pyproject-schema-store[all]"]
+        additional_dependencies: ["validate-pyproject-schema-store[all]!=2026.7.20"]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.13.0
@@ -45,15 +45,15 @@ repos:
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: "v1.18.1"
     hooks:
-      # We split the mypy run into two separate hooks to avoid a "Duplicate module named..."
-      # error. Some files in examples/device/numba_cuda_mlir/ have exactly the same name
-      # as files in examples/device/, and mypy treats them as identical modules if
-      # passed together.
+      # We split the mypy run into separate hooks to avoid a "Duplicate module named..."
+      # error. Some files in examples/device/numba_cuda_mlir/ and examples/device/cutedsl/
+      # have exactly the same name as files in examples/device/, and mypy treats them as
+      # identical modules if passed together.
       - id: mypy
         name: mypy (main and examples)
         # Enforce only one source of configuration.
         args: ["--config-file", "pyproject.toml"]
-        exclude: ^examples/device/numba_cuda_mlir/
+        exclude: ^examples/device/(numba_cuda_mlir|cutedsl)/
         additional_dependencies:
           - cuda-core
           - cuda-bindings>=12.9.2,<13
@@ -62,8 +62,10 @@ repos:
           - nccl4py; sys_platform == 'linux'
           - numba
           - numba-cuda
+          # CuTe DSL pre-release matching the `cutedsl` extra in pyproject.toml.
+          - nvidia-cutlass-dsl[cu13]==4.9.0.dev1; sys_platform == 'linux'
           # NumPy 2.5+ stubs use PEP 695 `type` statements; mypy rejects them
-          # when python_version is 3.10. Drop this cap when python_version >= 3.12.
+          # when python_version is below 3.12. Drop this cap when python_version >= 3.12.
           - numpy>=1.25,<2.5
           - pytest
           - scipy
@@ -86,7 +88,32 @@ repos:
           - numba
           - numba-cuda
           # NumPy 2.5+ stubs use PEP 695 `type` statements; mypy rejects them
-          # when python_version is 3.10. Drop this cap when python_version >= 3.12.
+          # when python_version is below 3.12. Drop this cap when python_version >= 3.12.
+          - numpy>=1.25,<2.5
+          - pytest
+          - scipy
+          - torch
+          - types-cffi
+          - invoke
+          - cython>=3.0.4,!=3.1.0,!=3.1.1
+          - tomli
+      - id: mypy
+        name: mypy (cutedsl examples)
+        # Enforce only one source of configuration.
+        args: ["--config-file", "pyproject.toml"]
+        files: ^examples/device/cutedsl/
+        additional_dependencies:
+          - cuda-core
+          - cuda-bindings>=12.9.2,<13
+          - cupy-cuda12x
+          - mpi4py>=4.1.0
+          - nccl4py; sys_platform == 'linux'
+          - numba
+          - numba-cuda
+          # CuTe DSL pre-release matching the `cutedsl` extra in pyproject.toml.
+          - nvidia-cutlass-dsl[cu13]==4.9.0.dev1; sys_platform == 'linux'
+          # NumPy 2.5+ stubs use PEP 695 `type` statements; mypy rejects them
+          # when python_version is below 3.12. Drop this cap when python_version >= 3.12.
           - numpy>=1.25,<2.5
           - pytest
           - scipy

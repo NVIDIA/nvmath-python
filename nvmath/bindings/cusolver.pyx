@@ -2,18 +2,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.1, generator version 0.3.1.dev1380+g2c74a7741. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
-
-from enum import IntEnum as _IntEnum
 
 
 ###############################################################################
 # Enum
 ###############################################################################
 
-class Status(_IntEnum):
+class Status(_cyb_IntEnum):
     """
     See `cusolverStatus_t`.
     """
@@ -43,7 +49,7 @@ class Status(_IntEnum):
     IRS_MATRIX_SINGULAR = CUSOLVER_STATUS_IRS_MATRIX_SINGULAR
     INVALID_WORKSPACE = CUSOLVER_STATUS_INVALID_WORKSPACE
 
-class EigType(_IntEnum):
+class EigType(_cyb_IntEnum):
     """
     See `cusolverEigType_t`.
     """
@@ -51,14 +57,14 @@ class EigType(_IntEnum):
     TYPE_2 = CUSOLVER_EIG_TYPE_2
     TYPE_3 = CUSOLVER_EIG_TYPE_3
 
-class EigMode(_IntEnum):
+class EigMode(_cyb_IntEnum):
     """
     See `cusolverEigMode_t`.
     """
     NOVECTOR = CUSOLVER_EIG_MODE_NOVECTOR
     VECTOR = CUSOLVER_EIG_MODE_VECTOR
 
-class EigRange(_IntEnum):
+class EigRange(_cyb_IntEnum):
     """
     See `cusolverEigRange_t`.
     """
@@ -66,7 +72,7 @@ class EigRange(_IntEnum):
     I = CUSOLVER_EIG_RANGE_I
     V = CUSOLVER_EIG_RANGE_V
 
-class Norm(_IntEnum):
+class Norm(_cyb_IntEnum):
     """
     See `cusolverNorm_t`.
     """
@@ -75,7 +81,7 @@ class Norm(_IntEnum):
     ONE_NORM = CUSOLVER_ONE_NORM
     FRO_NORM = CUSOLVER_FRO_NORM
 
-class IRSRefinement(_IntEnum):
+class IRSRefinement(_cyb_IntEnum):
     """
     See `cusolverIRSRefinement_t`.
     """
@@ -90,7 +96,7 @@ class IRSRefinement(_IntEnum):
     PREC_SS = CUSOLVER_PREC_SS
     PREC_SHT = CUSOLVER_PREC_SHT
 
-class PrecType(_IntEnum):
+class PrecType(_cyb_IntEnum):
     """
     See `cusolverPrecType_t`.
     """
@@ -111,7 +117,7 @@ class PrecType(_IntEnum):
     C_TF32 = CUSOLVER_C_TF32
     C_AP = CUSOLVER_C_AP
 
-class AlgMode(_IntEnum):
+class AlgMode(_cyb_IntEnum):
     """
     See `cusolverAlgMode_t`.
     """
@@ -119,28 +125,28 @@ class AlgMode(_IntEnum):
     ALG_1 = CUSOLVER_ALG_1
     ALG_2 = CUSOLVER_ALG_2
 
-class StorevMode(_IntEnum):
+class StorevMode(_cyb_IntEnum):
     """
     See `cusolverStorevMode_t`.
     """
     COLUMNWISE = CUBLAS_STOREV_COLUMNWISE
     ROWWISE = CUBLAS_STOREV_ROWWISE
 
-class DirectMode(_IntEnum):
+class DirectMode(_cyb_IntEnum):
     """
     See `cusolverDirectMode_t`.
     """
     FORWARD = CUBLAS_DIRECT_FORWARD
     BACKWARD = CUBLAS_DIRECT_BACKWARD
 
-class DeterministicMode(_IntEnum):
+class DeterministicMode(_cyb_IntEnum):
     """
     See `cusolverDeterministicMode_t`.
     """
     DETERMINISTIC_RESULTS = CUSOLVER_DETERMINISTIC_RESULTS
     ALLOW_NON_DETERMINISTIC_RESULTS = CUSOLVER_ALLOW_NON_DETERMINISTIC_RESULTS
 
-class MathMode(_IntEnum):
+class MathMode(_cyb_IntEnum):
     """
     See `cusolverMathMode_t`.
     """
@@ -149,7 +155,7 @@ class MathMode(_IntEnum):
     FP64_EMULATED_FIXEDPOINT_MATH = CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH
     FP32_FP64_EMULATED_MATH = CUSOLVER_FP32_FP64_EMULATED_MATH
 
-class EigComp(_IntEnum):
+class EigComp(_cyb_IntEnum):
     """
     See `cusolverEigComp_t`.
     """
@@ -194,3 +200,4 @@ cpdef int get_version() except? -1:
         __status__ = cusolverGetVersion(&version)
     check_status(__status__)
     return version
+del _cyb_IntEnum

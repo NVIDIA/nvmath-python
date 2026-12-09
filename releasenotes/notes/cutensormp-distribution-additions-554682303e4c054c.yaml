@@ -1,0 +1,32 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+ - :class:`nvmath.distributed.distribution.BlockCyclic` distribution now fully supports n-d tensors.
+ - :class:`nvmath.distributed.distribution.ProcessGrid` (and consequently
+   :class:`nvmath.distributed.distribution.BlockCyclic` distribution) now support replicas.
+   Passing a ``replication_factor > 1`` to the ProcessGrid constructor indicates
+   that each partition of the global tensor is on ``replication_factor`` processes.
+   Note that which processes hold replicas depends on the process grid layout.
+ - :class:`nvmath.distributed.distribution.ProcessGrid` now supports custom process grid layouts.
+   If ``replication_factor > 1``, the first dimension of the process grid shape must be the
+   replication factor.
+ - :class:`nvmath.distributed.distribution.Redistribute` can now redistribute a tensor from
+   or to a BlockCyclic distribution (including a distribution with replication factor > 1).
+ - Added :class:`nvmath.distributed.distribution.FullyReplicated` distribution to indicate a
+   tensor that is replicated on all processes.
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

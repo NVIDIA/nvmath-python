@@ -68,8 +68,17 @@ def _blockcyclic_1d(n: int) -> BlockCyclic:
     return BlockCyclic(ProcessGrid(shape=(n,)), block_sizes=(_MB,), first_process=(0,))
 
 
-def _blocknoncyclic_1d(n: int) -> BlockNonCyclic:
-    return BlockNonCyclic(ProcessGrid(shape=(n,)), first_process=(0,))
+def _blockcyclic_inferred_1d(n: int) -> BlockCyclic:
+    # Inferred block sizes (block_sizes=None)
+    return BlockCyclic(ProcessGrid(shape=(n,)), None, first_process=(0,))
+
+
+def _blockcyclic_inferred_1d_bound(n: int) -> BlockCyclic:
+    # Bound inferred distribution: block sizes resolved at bind time. The global
+    # extent is a multiple of nranks so uniform-partition inference applies.
+    d = _blockcyclic_inferred_1d(n)
+    d._bind((8 * n,))
+    return d
 
 
 def _blockcyclic_2d(n: int) -> BlockCyclic:
@@ -127,30 +136,30 @@ class Rejection:
 # Support matrix
 #
 # Each row's id is the `.to()` call (source + destination family + ndim).
-# Note `destination` is the *requested* family, while `expect_type` is the
-# class actually returned: converting a BlockNonCyclic to the BlockCyclic
-# family yields a BlockNonCyclic (it's a BlockCyclic subclass), so those
-# two columns intentionally differ on the non-cyclic rows.
+# `destination` and `expect_type` match on every supported conversion: converting
+# to the BlockCyclic family returns a BlockCyclic.
+# "inferred" means block_sizes=None: block sizes are resolved at bind time by
+# uniform-partition inference (the former BlockNonCyclic semantics, now merged
+# into BlockCyclic).
 #
-#   source                .to() call                  result            status
-#   --------------------  --------------------------  ----------------  ----------
-#   BlockCyclic    (1-D)   .to(BlockCyclic, ndim=2)    BlockCyclic (2D)  ok
-#   BlockNonCyclic (1-D)   .to(BlockCyclic, ndim=2)    BlockNonCyclic(2D) ok
-#   Slab (ndim unset)      .to(BlockCyclic, ndim=2)    BlockNonCyclic(2D) ok
-#   Slab           (1-D)   .to(BlockCyclic, ndim=2)    BlockNonCyclic(2D) ok
-#   Slab           (1-D)   .to(Slab, ndim=2)           Slab (2D)         ok
-#   BlockNonCyclic (1-D)   .to(Slab, ndim=2)           Slab (2D)         ok
-#   Box            (1-D)   .to(Box, ndim=2)            Box (2D)          ok
+#   source                    .to() call                  result            status
+#   ------------------------  --------------------------  ----------------  ----------
+#   BlockCyclic      (1-D)    .to(BlockCyclic, ndim=2)    BlockCyclic (2D)  ok
+#   BlockCyclic inf. (1-D)    .to(BlockCyclic, ndim=2)    BlockCyclic inf.  ok
+#   BlockCyclic inf. (1-D)    .to(BlockCyclic, ndim=2)    BlockCyclic inf.  ok (bound src)
+#   Slab (ndim unset)         .to(BlockCyclic, ndim=2)    BlockCyclic inf.  ok
+#   Slab            (1-D)     .to(BlockCyclic, ndim=2)    BlockCyclic inf.  ok
+#   Slab            (1-D)     .to(Slab, ndim=2)           Slab (2D)         ok
+#   BlockCyclic inf. (1-D)    .to(Slab, ndim=2)           Slab (2D)         ok
+#   Box             (1-D)     .to(Box, ndim=2)            Box (2D)          ok
 #
 # Rejections (see REJECTIONS below):
 #
-#   source                .to() call                  raises
-#   --------------------  --------------------------  ------------------------
-#   BlockCyclic    (2-D)   .to(BlockCyclic, ndim=1)    ValueError (ndim < source)
-#   Slab                   .to(Box, ndim=2)            NotImplementedError
-#   BlockCyclic            .to(BlockNonCyclic, ndim=2) NotImplementedError
-#   Box                    .to(Slab, ndim=2)           NotImplementedError
-#   BlockCyclic (unbound)  .to(Slab, ndim=2)           ConvertDistributionError
+#   source                        .to() call                 raises
+#   ----------------------------  --------------------------  ------------------------
+#   BlockCyclic       (2-D)       .to(BlockCyclic, ndim=1)   ValueError (ndim < source)
+#   Box                             .to(Slab, ndim=2)        NotImplementedError
+#   BlockCyclic unbound explicit    .to(Slab, ndim=2)        ConvertDistributionError
 # ----------------------------------------------------------------------
 
 PROMOTIONS: list[Promotion] = [
@@ -173,11 +182,12 @@ PROMOTIONS: list[Promotion] = [
         make_source=_slab_unset,
         destination=BlockCyclic,
         ndim=2,
-        expect_type=BlockNonCyclic,
+        expect_type=BlockCyclic,
         expect={
             "ndim": 2,
             "process_grid.shape": lambda nranks: (nranks, 1),
-            "block_sizes": (-1, -1),
+            "block_sizes": None,
+            "block_sizes_inferred": True,
         },
     ),
     Promotion(
@@ -187,11 +197,12 @@ PROMOTIONS: list[Promotion] = [
         make_source=_slab_1d,
         destination=BlockCyclic,
         ndim=2,
-        expect_type=BlockNonCyclic,
+        expect_type=BlockCyclic,
         expect={
             "ndim": 2,
             "process_grid.shape": lambda nranks: (nranks, 1),
-            "block_sizes": (-1, -1),
+            "block_sizes": None,
+            "block_sizes_inferred": True,
         },
     ),
     Promotion(
@@ -203,8 +214,8 @@ PROMOTIONS: list[Promotion] = [
         expect={"ndim": 2, "partition_dim": 0},
     ),
     Promotion(
-        id="blocknoncyclic_1d.to(Slab,ndim=2)",
-        make_source=_blocknoncyclic_1d,
+        id="blockcyclic_inferred_1d.to(Slab,ndim=2)",
+        make_source=_blockcyclic_inferred_1d,
         destination=Slab,
         ndim=2,
         expect_type=Slab,
@@ -219,19 +230,35 @@ PROMOTIONS: list[Promotion] = [
         expect={"ndim": 2, "lower": (0, 0), "upper": (_MB, 1)},
     ),
     Promotion(
-        # Converting a BlockNonCyclic to the BlockCyclic family keeps it a
-        # BlockNonCyclic (for which block sizes are irrelevant until
-        # they're resolved at bind time).
-        id="blocknoncyclic_1d.to(BlockCyclic,ndim=2)",
-        make_source=_blocknoncyclic_1d,
+        # Promoting an unbound inferred distribution keeps the block sizes pending
+        # (None); they're resolved at bind time across the promoted ndim.
+        id="blockcyclic_inferred_1d.to(BlockCyclic,ndim=2)",
+        make_source=_blockcyclic_inferred_1d,
         destination=BlockCyclic,
         ndim=2,
-        expect_type=BlockNonCyclic,
+        expect_type=BlockCyclic,
         expect={
             "ndim": 2,
             "process_grid.shape": lambda nranks: (nranks, 1),
-            "block_sizes": (-1, 1),
+            "block_sizes": None,
             "first_process": (0, 0),
+            "block_sizes_inferred": True,
+        },
+    ),
+    Promotion(
+        # Bound inferred source promotion.
+        id="blockcyclic_inferred_1d_bound.to(BlockCyclic,ndim=2)",
+        make_source=_blockcyclic_inferred_1d_bound,
+        destination=BlockCyclic,
+        ndim=2,
+        expect_type=BlockCyclic,
+        expect={
+            "ndim": 2,
+            "process_grid.shape": lambda nranks: (nranks, 1),
+            "block_sizes": (8, 1),
+            "first_process": (0, 0),
+            "_bound": True,
+            "block_sizes_inferred": True,
         },
     ),
 ]
@@ -249,13 +276,6 @@ REJECTIONS: list[Rejection] = [
         ndim=1,
         exc=ValueError,
         match=r"ndim argument .* must be >= .* dimensionality",
-    ),
-    Rejection(
-        id="reject_blockcyclic->blocknoncyclic",
-        make_source=_blockcyclic_2d,
-        destination=BlockNonCyclic,
-        ndim=2,
-        exc=NotImplementedError,
     ),
     Rejection(
         id="reject_box->slab",
@@ -312,3 +332,34 @@ def test_rejected(case: Rejection, nvmath_distributed):
     source = case.make_source(nranks)
     with pytest.raises(case.exc, match=case.match):
         source.to(case.destination, ndim=case.ndim)
+
+
+def test_blocknoncyclic_deprecated_alias(nvmath_distributed):
+    """BlockNonCyclic is a deprecated thin alias of an inferred BlockCyclic."""
+    nranks = nvmath.distributed.get_context().process_group.nranks
+
+    with pytest.deprecated_call():
+        d = BlockNonCyclic(ProcessGrid(shape=(nranks,)))
+
+    assert type(d) is BlockNonCyclic
+    assert d.block_sizes is None
+    assert d.block_sizes_inferred
+
+
+def test_slab_nonuniform_partition_to_blockcyclic(nvmath_distributed):
+    """A bound Slab with a non-uniform partition (global extent not divisible by the
+    number of processes) can't be converted to BlockCyclic. The failure must surface
+    as ConvertDistributionError -- not the raw ValueError from block size inference --
+    so that callers converting distributions (e.g. redistribute) can fall back to
+    other representations (Box)."""
+    nranks = nvmath.distributed.get_context().process_group.nranks
+    if nranks == 1:
+        pytest.skip("non-uniform partitions require more than one process")
+
+    d = Slab(0, ndim=2)
+    # 2 * nranks + 1 is not divisible by nranks: the remainder row goes to rank 0,
+    # so no single block size fits the partition.
+    d._bind((2 * nranks + 1, 2))
+
+    with pytest.raises(ConvertDistributionError, match=r"Can't convert this Slab distribution to BlockCyclic"):
+        d.to(BlockCyclic, ndim=2)

@@ -17,13 +17,15 @@ __all__ = [
     "EpilogOutputHandler",
 ]
 
+import logging
 import math
 from abc import abstractmethod
 from typing import Protocol, runtime_checkable
 
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 from nvmath.bindings import cublasLt as cublaslt
 from nvmath.internal import typemaps
-from nvmath.linalg._internal.utils import axis_order_in_memory, calculate_strides, check_batch_tileable
+from nvmath.linalg._internal.utils import check_batch_tileable
 
 Epilog = cublaslt.Epilogue
 
@@ -204,7 +206,8 @@ class BiasHandler(EpilogInputHandler):
             s, d = bias_mm_shape[0], bias_mm_strides[0]
             bias_mm_shape += [1]
             bias_mm_strides += [s * d]
-        self.logger.debug(f"The MM shape for the bias is {bias_mm_shape} with strides {bias_mm_strides}.")
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(f"The MM shape for the bias is {bias_mm_shape} with strides {bias_mm_strides}.")
 
         Mb, Nb = bias_mm_shape
         if Mb != mm_traits.M:
@@ -233,7 +236,7 @@ class BiasHandler(EpilogInputHandler):
                     f"(you have version {self.version})."
                 )
 
-            bias_batch_axis_order = axis_order_in_memory(bias_batch_strides)
+            bias_batch_axis_order = compute_axis_order(bias_batch_strides)
             if bias_batch_axis_order != mm_traits.batch_axis_order:
                 raise ValueError(
                     f"The batch axis order of the bias {bias_batch_axis_order} must match with that "
@@ -253,7 +256,8 @@ class BiasHandler(EpilogInputHandler):
                 f"which corresponds to the M dimension."
             )
 
-        self.batch_offset = min(bias_batch_strides) if bias_batch_strides else 0  # bias broadcast
+        # Singleton axes may have arbitrary strides, including 0.
+        self.batch_offset = min((s for n, s in zip(bias_batch_shape, bias_batch_strides, strict=True) if n > 1), default=0)
 
     def update_pointer(self, mm_desc_ifc, data_ptr):
         mm_desc_ifc.bias_pointer = data_ptr
@@ -310,7 +314,7 @@ class ReluAuxHandler(EpilogOutputHandler):
 
         self.aux_shape = mm_traits.batch_shape + [m, n]
         aux_axis_order = [batch_len, batch_len + 1] + list(mm_traits.batch_axis_order)  # Column order for the bitmask.
-        self.aux_strides = calculate_strides(self.aux_shape, aux_axis_order)
+        self.aux_strides = compute_strides(self.aux_shape, aux_axis_order)
         if aux_dtype_name is not None:
             raise ValueError("Custom type for auxiliary outputs is not supported for RELU epilogs.")
         self.aux_dtype_name = "uint8"
@@ -360,7 +364,7 @@ class GeluAuxHandler(EpilogOutputHandler):
 
         self.aux_shape = mm_traits.batch_shape + [m, n]
         aux_axis_order = [batch_len, batch_len + 1] + list(mm_traits.batch_axis_order)  # Column order for the GELU inputs.
-        self.aux_strides = calculate_strides(self.aux_shape, aux_axis_order)
+        self.aux_strides = compute_strides(self.aux_shape, aux_axis_order)
 
         self.version = cublaslt.get_version()
 
@@ -390,8 +394,8 @@ class GeluAuxHandler(EpilogOutputHandler):
         mm_desc_ifc.epilogue_aux_ld = self.aux_ld
         # Set the aux batch offset.
         mm_desc_ifc.epilogue_aux_batch_stride = self.aux_batch_offset
-        # Set the pointer to 0x1 to bypass the cuBLAS check.
-        mm_desc_ifc.epilogue_aux_pointer = 0x1
+        # Use a non-null, 256-byte aligned placeholder for heuristic selection.
+        mm_desc_ifc.epilogue_aux_pointer = 0x100
         if self.aux_dtype_name is not None and self.version >= 120800:
             mm_desc_ifc.epilogue_aux_data_type = typemaps.NAME_TO_DATA_TYPE[self.aux_dtype_name]
 
@@ -428,7 +432,7 @@ class BgradHandler(EpilogOutputHandler):
             self.bgrad_shape = mm_traits.batch_shape + self.bgrad_shape + [1]
 
         bgrad_axis_order = [batch_len + a for a in range(len(shape))] + list(mm_traits.batch_axis_order)  # Column order.
-        self.bgrad_strides = calculate_strides(self.bgrad_shape, bgrad_axis_order)
+        self.bgrad_strides = compute_strides(self.bgrad_shape, bgrad_axis_order)
 
         self.d_dtype_name = d_dtype_name
         self.bgrad_dtype_name = d_dtype_name
@@ -531,7 +535,7 @@ class DReluAuxHandler(EpilogInputHandler):
                     f"of the matrix multiplication definition {mm_traits.batch_shape}."
                 )
 
-            if (relu_aux_batch_axis_order := axis_order_in_memory(relu_aux_batch_strides)) != mm_traits.batch_axis_order:
+            if (relu_aux_batch_axis_order := compute_axis_order(relu_aux_batch_strides)) != mm_traits.batch_axis_order:
                 raise ValueError(
                     f"The batch axis order of the RELU auxiliary input {relu_aux_batch_axis_order} must match with that "
                     f"of the other operands {mm_traits.batch_axis_order}."
@@ -551,7 +555,10 @@ class DReluAuxHandler(EpilogInputHandler):
             )
 
         # Convert from bits to elements.
-        self.batch_offset = min(relu_aux_batch_strides) * 8 if relu_aux_batch_strides else 0  # relu_aux broadcast
+        # Singleton axes may have arbitrary strides, including 0.
+        self.batch_offset = 8 * min(
+            (s for n, s in zip(relu_aux_batch_shape, relu_aux_batch_strides, strict=True) if n > 1), default=0
+        )
 
         if self.batch_offset > 0:
             assert self.batch_offset >= self.mm_m * 8 * self.mm_n, "Tensor data must not overlap."
@@ -639,7 +646,7 @@ class DGeluAuxHandler(EpilogInputHandler):
                     f"of the matrix multiplication definition {mm_traits.batch_shape}."
                 )
 
-            if (gelu_aux_batch_axis_order := axis_order_in_memory(gelu_aux_batch_strides)) != mm_traits.batch_axis_order:
+            if (gelu_aux_batch_axis_order := compute_axis_order(gelu_aux_batch_strides)) != mm_traits.batch_axis_order:
                 raise ValueError(
                     f"The batch axis order of the GELU auxiliary input {gelu_aux_batch_axis_order} "
                     f"must match with that of the other operands {mm_traits.batch_axis_order}."
@@ -658,7 +665,10 @@ class DGeluAuxHandler(EpilogInputHandler):
                 f"along the dimension {len(gelu_aux_strides) - 2}, which corresponds to the M dimension."
             )
 
-        self.batch_offset = min(gelu_aux_batch_strides) if gelu_aux_batch_strides else 0  # gelu_aux broadcast
+        # Singleton axes may have arbitrary strides, including 0.
+        self.batch_offset = min(
+            (s for n, s in zip(gelu_aux_batch_shape, gelu_aux_batch_strides, strict=True) if n > 1), default=0
+        )
 
         if self.batch_offset > 0:
             assert self.batch_offset >= self.mm_m * self.mm_n, "Tensor data must not overlap."

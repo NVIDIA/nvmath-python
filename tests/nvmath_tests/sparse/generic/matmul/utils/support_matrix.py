@@ -47,12 +47,19 @@ direct_named_formats = (
     NamedFormats.CROW,
     NamedFormats.CCOL,
     NamedFormats.DIAI,
+    NamedFormats.DIAJ,
+    NamedFormats.DIAICompact,
+    NamedFormats.DIAJCompact,
     NamedFormats.SkewDIAI,
     NamedFormats.SkewDIAJ,
+    NamedFormats.SkewDIAICompact,
+    NamedFormats.SkewDIAJCompact,
     NamedFormats.BatchedCSR,
     NamedFormats.BatchedDIAINonUniform,
     NamedFormats.BatchedDIAIUniform,
+    NamedFormats.DELTA(4),
     NamedFormats.DELTA(8),
+    NamedFormats.Structured(4, 4),  # stress-test as "dense"
     BSR3_format,
 )
 

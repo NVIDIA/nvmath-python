@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+import os
 import warnings
 
 import numpy as np
 import pytest
-from numba import cuda
+from cuda import pathfinder
 
 from nvmath.device import FFT
 
@@ -21,8 +22,12 @@ except ImportError:
 import argparse
 
 from .cpp_conv import FFTConvCpp
-from .helpers_cpp import get_cufftdx_headers_version, get_libmathdx_cufftdx_version
+from .helpers_cpp import _read_version_defines, get_cufftdx_headers_version, get_libmathdx_cufftdx_version
 from .numba_conv import FFTConvNumba
+from .utils.common_axes import Compiler, all_compiler_params
+from .utils.seeding import seeder  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("seeder")
 
 MIN_FREE_DEVICE_MEMORY = 12 * 1024**3
 
@@ -51,14 +56,14 @@ TEST_CASES = [
 ]
 
 
-def release_device_memory():
+def release_device_memory(compiler: Compiler):
     """Release memory cached by cupy and numba."""
-    cuda.current_context().deallocations.clear()
+    compiler.runtime.current_context().deallocations.clear()
     cupy.fft.config.get_plan_cache().clear()
     cupy.get_default_memory_pool().free_all_blocks()
 
 
-def run_conv_perf(test_cases):
+def run_conv_perf(compiler: Compiler, test_cases):
     cols = [
         "size",
         "batch",
@@ -82,7 +87,7 @@ def run_conv_perf(test_cases):
         pytest.skip("cupy is not available")
 
     # Each array is 64M complex elements (1 GiB in fp64), the peak is ~8 GiB.
-    release_device_memory()
+    release_device_memory(compiler)
     free_memory, _ = cupy.cuda.runtime.memGetInfo()
     if free_memory < MIN_FREE_DEVICE_MEMORY:
         pytest.skip(f"needs {MIN_FREE_DEVICE_MEMORY / 2**30:.0f} GiB of free device memory, {free_memory / 2**30:.1f} GiB free")
@@ -99,6 +104,16 @@ def run_conv_perf(test_cases):
             f"the cuFFTDx {libmathdx_version} bundled in libmathdx",
             stacklevel=1,
         )
+    else:
+        cudart_include = pathfinder.find_nvidia_header_directory("cudart")
+        (cudart_version,) = _read_version_defines(os.path.join(cudart_include, "cuda_runtime_api.h"), ["CUDART_VERSION"])
+
+        if cudart_version <= 12020:
+            compare_cpp = False
+            warnings.warn(
+                f"Skipping the CUDA C++ comparison: CUDA runtime headers {cudart_version} are too old",
+                stacklevel=1,
+            )
 
     for size, precision in test_cases:
         # Figure out EPT/BPB
@@ -127,7 +142,7 @@ def run_conv_perf(test_cases):
 
         # Drop the previous case's arrays before allocating new ones.
         input = filter = reference = None
-        release_device_memory()
+        release_device_memory(compiler)
 
         #
         # cupy
@@ -138,12 +153,13 @@ def run_conv_perf(test_cases):
         reference = fun(input, filter)
 
         t_cupy_ms = time_check_cupy(fun, reference, ncycles, input, filter)
-        release_device_memory()
+        release_device_memory(compiler)
 
         #
         # Numba
         #
         numba_test = FFTConvNumba(
+            compiler=compiler,
             size=size,
             precision=precision,
             fft_type="c2c",
@@ -152,12 +168,13 @@ def run_conv_perf(test_cases):
             use_vectorized_load_store=False,
         )
         t_numba = numba_test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
-        release_device_memory()
+        release_device_memory(compiler)
 
         #
         # Numba vectorized
         #
         numba_vectorized_test = FFTConvNumba(
+            compiler=compiler,
             size=size,
             precision=precision,
             fft_type="c2c",
@@ -166,7 +183,7 @@ def run_conv_perf(test_cases):
             use_vectorized_load_store=True,
         )
         t_numba_vectorized = numba_vectorized_test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
-        release_device_memory()
+        release_device_memory(compiler)
 
         #
         # CUDA C++
@@ -181,7 +198,7 @@ def run_conv_perf(test_cases):
                 elements_per_thread=elements_per_thread,
             )
             t_cpp = test.run(input=input, filter=filter, reference=reference, ncycles=ncycles)
-            release_device_memory()
+            release_device_memory(compiler)
         else:
             t_cpp = {"time_ms": math.nan}
 
@@ -204,18 +221,20 @@ def run_conv_perf(test_cases):
     print_aligned_table(cols, data)
 
 
-def test():
-    run_conv_perf(TEST_CASES)
+@pytest.mark.parametrize("compiler", all_compiler_params())
+def test(compiler):
+    run_conv_perf(compiler, TEST_CASES)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--size", type=int, default=512)
     parser.add_argument("--precision", type=str, default="float32")
+    parser.add_argument("--compiler", type=Compiler, choices=list(Compiler), default=Compiler.numba_cuda)
     args = parser.parse_args()
 
     size = args.size
     PREC_MAP = {"float32": np.float32, "float64": np.float64}
     precision = PREC_MAP[args.precision]
 
-    run_conv_perf([(size, precision)])
+    run_conv_perf(args.compiler, [(size, precision)])

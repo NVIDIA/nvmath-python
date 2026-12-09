@@ -5,4 +5,9 @@
 from ._configuration import DirectSolverOptions
 from .solvermod import DirectSolver, InvalidDirectSolverState, direct_solver
 
-__all__ = ["DirectSolver", "DirectSolverOptions", "InvalidDirectSolverState", "direct_solver"]
+__all__ = [
+    "DirectSolver",
+    "DirectSolverOptions",
+    "InvalidDirectSolverState",
+    "direct_solver",
+]

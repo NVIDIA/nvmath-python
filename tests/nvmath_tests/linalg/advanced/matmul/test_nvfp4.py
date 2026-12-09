@@ -34,8 +34,9 @@ from .fp4_utils import (
     unpack_matmul,
 )
 
-A_UNIFORM_SCALE_RANGE = np.random.uniform(0.25, 2.5)
-B_UNIFORM_SCALE_RANGE = np.random.uniform(0.2, 3.0)
+# Keep outputs within the NVFP4 range with the default global normalization.
+A_UNIFORM_SCALE_RANGE = np.random.uniform(0.25, 0.5)
+B_UNIFORM_SCALE_RANGE = np.random.uniform(0.2, 0.5)
 
 
 @pytest.mark.parametrize("m,n,k", NVFP4_MNK_DIMENSIONS)

@@ -19,9 +19,10 @@ import math
 import re
 
 import numpy as np
+from cuda.core import Device
 
 import nvmath
-from nvmath.linalg._internal.utils import axis_order_in_memory, calculate_strides
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 
 
 def sample_matrix(framework, dtype: str, shape: tuple[int, ...], use_cuda: bool, min_val: int = -5, max_val: int = 5):
@@ -163,6 +164,19 @@ def skip_if_cublas_before(version, message="Unsupported cublas version."):
     return False
 
 
+def skip_if_fp8_gelu_aux_unsupported():
+    """
+    Skip tests using GELU_AUX/GELU_AUX_BIAS epilogs with FP8 output on CC 12.0 with
+    cuBLAS 13.3.0 - 13.4.x (CUDA 13.2 - 13.2U2), which returns CUBLAS_STATUS_NOT_SUPPORTED
+    for them. Fixed in cuBLAS 13.5.1.
+    NVBUG-6985110
+    """
+    cc = tuple(Device().compute_capability)
+    cublas_version = nvmath.bindings.cublasLt.get_version()
+    if cc == (12, 0) and 130300 <= cublas_version < 130501:
+        pytest.skip(f"cuBLAS {cublas_version} does not support GELU_AUX epilogs with FP8 output on SM {cc[0]}{cc[1]}")
+
+
 # Setting the seed once per day allows randomness, but helps with reproducibility.
 matmul_with_random_autotune_rng = np.random.default_rng(seed=abs(hash(datetime.date.today())))
 
@@ -259,9 +273,9 @@ def pad_and_slice(x: "torch.Tensor", row_pad_elems: int = 16, col_pad_elems: int
     padded_num_rows = r + 2 * row_pad_elems
     padded_num_cols = c + 2 * col_pad_elems
 
-    axis_order = axis_order_in_memory(strides=x.stride())
+    axis_order = compute_axis_order(strides=x.stride())
     buf_shape = (*batch_shape, padded_num_rows, padded_num_cols)
-    buf_strides = calculate_strides(shape=buf_shape, axis_order=axis_order)
+    buf_strides = compute_strides(shape=buf_shape, order=axis_order)
     buf_flat = torch.empty(math.prod(buf_shape), dtype=work_dtype, device=device)
     buf = torch.as_strided(buf_flat, size=buf_shape, stride=buf_strides)
     result = buf[..., row_pad_elems : row_pad_elems + r, col_pad_elems : col_pad_elems + c]

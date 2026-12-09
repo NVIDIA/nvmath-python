@@ -7,9 +7,11 @@ __all__ = [
     "matmul",
 ]
 
+import contextlib
 import dataclasses
 import logging
 import math
+import warnings
 from collections.abc import Generator, MutableSequence, Sequence
 from typing import Any, Final, Literal, TypeAlias
 
@@ -17,11 +19,20 @@ import numpy as np
 
 from nvmath import memory
 from nvmath._internal import templates
-from nvmath._internal.utils import LoggerLike, get_addresses_of_elements
+from nvmath._internal.cuda_scopes import ThreadLocalCudaScopes, _Scopes
+from nvmath._internal.stream.resolution import create_stream_resolver_for_stateful_api
+from nvmath._internal.utils import LoggerLike, check_no_lazy_conjugation, get_addresses_of_elements
+from nvmath._internal.workspace import (
+    HostMemoryManager,
+    MirroredWorkspace,
+    Workspace,
+    WorkspaceAllocator,
+    get_pinned_memory_resource,
+    numpy_from_pointer,
+)
 from nvmath.bindings import cublas
 from nvmath.internal import formatters, tensor_wrapper, typemaps, utils
 from nvmath.internal._layout import StridedLayout
-from nvmath.internal.tensor_ifc_ndbuffer import NDBufferTensor
 from nvmath.linalg._internal.batch import BatchTraits
 from nvmath.linalg._internal.layout import BLASMatrixTraits, BLASMMTraitsView, InputMMTraits, check_extents, check_strides
 from nvmath.linalg.advanced.matmulmod import SHARED_MM_DOCUMENTATION
@@ -108,7 +119,9 @@ If desired, specify the matrix qualifiers as a :class:`numpy.ndarray` of
 :ref:`matrix-tensor-qualifiers` for the motivation behind qualifiers.""".replace("\n", " "),
         #
         "execution": """\
-Specify execution space options for the Matmul as a :class:`ExecutionCUDA` or :class:`ExecutionCPU` object. If not specified,
+Specify execution space options for the matrix multiplication as a :class:`ExecutionCUDA` or :class:`ExecutionCPU` object.
+Alternatively, a string ('cuda' or 'cpu'), or a `dict` with the 'name' key set to 'cpu' or 'cuda' and optional parameters
+relevant to the given execution space. If not specified,
 the execution space will be selected to match operand's storage (in GPU or host memory), and the corresponding
 :class:`ExecutionCUDA` or :class:`ExecutionCPU` object will be default-constructed.""".replace("\n", " "),
         #
@@ -156,16 +169,25 @@ same package as the input operands.""".replace("\n", " "),
 
 
 def _resolve_execution(
-    execution: ExecutionCPU | ExecutionCUDA | str | None,
+    execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None,
     operands_device_id: int | Literal["cpu"],
 ) -> ExecutionCPU | ExecutionCUDA:
     """Normalize the user-supplied ``execution`` argument to a concrete instance.
 
-    ``execution`` may be ``None``, the literal strings ``"cuda"``/``"cpu"``, or an
-    already-instantiated :class:`ExecutionCPU`/:class:`ExecutionCUDA`. The resolved
-    value's ``device_id`` is aligned with ``operands_device_id`` when both sides
-    pin a CUDA device.
+    ``execution`` may be ``None``, the literal strings ``"cuda"``/``"cpu"``, a dict
+    of options, or an already-instantiated :class:`ExecutionCPU`/:class:`ExecutionCUDA`.
+    The resolved value's ``device_id`` is aligned with ``operands_device_id`` when both
+    sides pin a CUDA device.
     """
+
+    if isinstance(execution, dict):
+        execution = utils.check_or_create_one_of_options(
+            (ExecutionCUDA, ExecutionCPU),
+            execution,
+            "'execution' options",
+            default_name="cuda" if isinstance(operands_device_id, int) else "cpu",
+        )
+
     match execution, operands_device_id:
         case (None | "cuda", int()):
             return ExecutionCUDA(device_id=operands_device_id)
@@ -192,28 +214,6 @@ def _resolve_internal_operand_package(execution_name: str, operands_package: str
     if execution_name == "cuda":
         return operands_package if operands_package != "numpy" else "cuda"
     return operands_package if operands_package != "cupy" else "cupy_host"
-
-
-def _get_or_create_stream_maybe(
-    execution: ExecutionCPU | ExecutionCUDA,
-    operands_device_id: int | Literal["cpu"],
-    operands_package: str,
-    internal_op_package: str,
-    stream: utils.AnyStream,
-) -> tuple[utils.StreamHolder | None, utils.StreamHolder | None]:
-    """Return ``(exec_stream_holder, operand_stream_holder)`` for the given spaces.
-
-    The first holder is used for execution-space work (compute, workspace, output
-    buffers). The second is used for input-space data movement. When both are
-    non-``None`` and the execution and input spaces coincide, they are the same
-    holder.
-    """
-    if execution.name == "cuda":
-        h = utils.get_or_create_stream(execution.device_id, stream, internal_op_package)
-        return h, h
-    if isinstance(operands_device_id, int):
-        return None, utils.get_or_create_stream(operands_device_id, stream, operands_package)
-    return None, None
 
 
 def _realloc_if_needed_and_copy_to_mirror(
@@ -256,6 +256,7 @@ class _ImplicitlyBatchedMatmul:
         "_batch_traits",
         "_blocking",
         "_call_prologue",
+        "_cuda_scopes",
         "_execution_device_id",
         "_function",
         "_input_traits",
@@ -288,7 +289,7 @@ class _ImplicitlyBatchedMatmul:
     )
 
     options: Final[MatmulOptions]
-    _allocator: Final[memory.BaseCUDAMemoryManager | memory.BaseCUDAMemoryManagerAsync | None]
+    _allocator: Final[WorkspaceAllocator | None]
     _blocking: Final[bool]
     _logger: Final[LoggerLike]
 
@@ -333,14 +334,16 @@ class _ImplicitlyBatchedMatmul:
         qualifiers: MatrixQualifier | None = None,
         options: MatmulOptions,
         execution: ExecutionCPU | ExecutionCUDA,
-        exec_stream_holder: utils.StreamHolder | None,
-        operand_stream_holder: utils.StreamHolder | None,
+        stream_holder: utils.StreamHolder | None,
+        _cuda_scopes: _Scopes | None,
         _allow_mixed_batch_order: bool = False,
         _logger: LoggerLike | None = None,
     ):
         self.options = options
         self._logger = _logger if _logger is not None else self.options.logger
+        log_info = self._logger.isEnabledFor(logging.INFO)
         self.execution = execution
+        self._cuda_scopes = _cuda_scopes
 
         assert not (c is None and options.inplace), "Internal Error: Matmul should have rejected inplace=True with c=None."
 
@@ -359,10 +362,15 @@ class _ImplicitlyBatchedMatmul:
         if c is not None:
             self.num_operands = 3
             c = tensor_wrapper.wrap_operand(c)
+            check_no_lazy_conjugation(c, name="operand C")
             check_dtype(c.dtype, "C")
             check_extents(c.shape, "C")
             check_strides(c.strides, "C")
             operands.append(c)
+
+        # Capture operand extents and strides for consistency check when resetting operands.
+        self.operand_extents = tuple(o.shape for o in operands)
+        self.operand_strides = tuple(o.strides for o in operands)
 
         self._operands_device_id = utils.get_operands_device_id(operands)
         self._execution_device_id = getattr(self.execution, "device_id", "cpu")
@@ -376,7 +384,7 @@ class _ImplicitlyBatchedMatmul:
             operands[i], operands_backup[i] = templates.copy_operand_perhaps(
                 None,
                 operands[i],
-                operand_stream_holder,
+                stream_holder,
                 self._execution_device_id,
                 self._operands_device_id,
             )
@@ -397,7 +405,7 @@ class _ImplicitlyBatchedMatmul:
         self._call_prologue = call_prologue
 
         # Set memory allocator.
-        allocator: memory.BaseCUDAMemoryManager | memory.BaseCUDAMemoryManagerAsync | None
+        allocator: WorkspaceAllocator | None
         match self.execution:
             case ExecutionCUDA():
                 allocator = (
@@ -409,12 +417,14 @@ class _ImplicitlyBatchedMatmul:
                 allocator = None  # currently, the nvpl/fftw does not support custom workspace allocation
         self._allocator = allocator
 
-        self._logger.info(f"The data type of operand A is '{a.dtype}', and that of operand B is '{b.dtype}'.")
-        if c is not None:
+        if log_info:
+            self._logger.info(f"The data type of operand A is '{a.dtype}', and that of operand B is '{b.dtype}'.")
+        if c is not None and log_info:
             self._logger.info(f"The data type of operand C is '{c.dtype}'.")
 
         if self.options.inplace:
-            self._logger.info("The operation will be performed inplace with operand C.")
+            if log_info:
+                self._logger.info("The operation will be performed inplace with operand C.")
             assert c is not None  # guaranteed by the inplace-with-c assertion above
 
             # Inplace writes back into C, so the C layout must be unique.
@@ -452,7 +462,8 @@ class _ImplicitlyBatchedMatmul:
             self.c_dtype = typemaps.NAME_TO_DATA_TYPE[c.dtype]
         self.c_dtype_name = typemaps.DATA_TYPE_TO_NAME[self.c_dtype]
 
-        self._logger.info(f"The data type for the result D is '{self.c_dtype_name}'.")
+        if log_info:
+            self._logger.info(f"The data type for the result D is '{self.c_dtype_name}'.")
 
         self.scale_type_name = self.a_dtype_name
 
@@ -481,25 +492,20 @@ class _ImplicitlyBatchedMatmul:
             new_qualifiers[:2] = qualifiers[:2]
             new_qualifiers[2] = GeneralMatrixQualifier.create() if len(qualifiers) < 3 else qualifiers[2]
         self._qualifiers = new_qualifiers
-        self._logger.info(
-            f"The matrix multiplication qualifiers are:\n"
-            f"    A = {GeneralMatrixQualifier.to_string(self._qualifiers[0])}\n"
-            f"    B = {GeneralMatrixQualifier.to_string(self._qualifiers[1])}\n"
-            f"    C = {GeneralMatrixQualifier.to_string(self._qualifiers[2])}"
-        )
+        if log_info:
+            self._logger.info(
+                f"The matrix multiplication qualifiers are:\n"
+                f"    A = {GeneralMatrixQualifier.to_string(self._qualifiers[0])}\n"
+                f"    B = {GeneralMatrixQualifier.to_string(self._qualifiers[1])}\n"
+                f"    C = {GeneralMatrixQualifier.to_string(self._qualifiers[2])}"
+            )
 
         # Set qualifiers based on torch lazy conjugation flag if not provided.
         self._qualifiers[0]["conjugate"] = self._qualifiers[0]["conjugate"] ^ self._operands[0].is_conjugate
         self._qualifiers[1]["conjugate"] = self._qualifiers[1]["conjugate"] ^ self._operands[1].is_conjugate
-        self.lazy_conjugation = (self._operands[0].is_conjugate, self._operands[1].is_conjugate, False)
-        if c is not None:
-            self._qualifiers[2]["conjugate"] = self._qualifiers[2]["conjugate"] ^ self._operands[2].is_conjugate
+        self.lazy_conjugation = (self._operands[0].is_conjugate, self._operands[1].is_conjugate)
         if self._qualifiers[2]["conjugate"]:
             raise ValueError("The conjugate flag is currently not supported for operand C.")
-
-        # Capture operand extents and strides for consistency check when resetting operands.
-        self.operand_extents = tuple(o.shape for o in self._operands)
-        self.operand_strides = tuple(o.strides for o in self._operands)
 
         # Create operand layouts.
         a_layout = BLASMatrixTraits(
@@ -513,7 +519,8 @@ class _ImplicitlyBatchedMatmul:
             is_transpose=False,
             is_lower=self._qualifiers[0]["uplo"] == FillMode.LOWER,
         )
-        self._logger.info("Operand A has traits of %s", a_layout)
+        if log_info:
+            self._logger.info("Operand A has traits of %s", a_layout)
         b_layout = BLASMatrixTraits(
             self.b_dtype,
             *vector_to_square(
@@ -525,7 +532,8 @@ class _ImplicitlyBatchedMatmul:
             is_transpose=False,
             is_lower=self._qualifiers[1]["uplo"] == FillMode.LOWER,
         )
-        self._logger.info("Operand B has traits of %s", b_layout)
+        if log_info:
+            self._logger.info("Operand B has traits of %s", b_layout)
         c_layout = (
             None
             if c is None
@@ -541,7 +549,8 @@ class _ImplicitlyBatchedMatmul:
                 is_lower=self._qualifiers[2]["uplo"] == FillMode.LOWER,
             )
         )
-        self._logger.info("Operand C has traits of %s", c_layout)
+        if log_info:
+            self._logger.info("Operand C has traits of %s", c_layout)
 
         # Get the operation traits.
         self._input_traits = InputMMTraits.from_layouts(a_layout, b_layout, c_layout, self.options.inplace, self._logger)
@@ -582,25 +591,17 @@ class _ImplicitlyBatchedMatmul:
                 batch_stride=math.prod(self._input_traits.d_layout_traits.shape),
             )
         )
-        self._logger.info("Operand A has batch traits of %s.", a_batch)
-        self._logger.info("Operand B has batch traits of %s.", b_batch)
-        self._logger.info("Operand C has batch traits of %s.", c_batch)
-        self._logger.info("Result D has batch traits of %s.", d_batch)
+        if log_info:
+            self._logger.info("Operand A has batch traits of %s.", a_batch)
+            self._logger.info("Operand B has batch traits of %s.", b_batch)
+            self._logger.info("Operand C has batch traits of %s.", c_batch)
+            self._logger.info("Result D has batch traits of %s.", d_batch)
         self._batch_traits = (a_batch, b_batch, c_batch, d_batch)
 
-    def _get_or_create_stream_maybe(
-        self, stream: utils.AnyStream
-    ) -> tuple[utils.StreamHolder | None, utils.StreamHolder | None]:
-        return _get_or_create_stream_maybe(
-            self.execution,
-            self._operands_device_id,
-            self._operands_package,
-            self._internal_op_package,
-            stream,
-        )
-
-    def plan(self, *, stream: AnyStream | int | None = None, log_info=False) -> None:
+    def plan(self, *, stream_holder: utils.StreamHolder | None = None, log_info=False) -> None:
         # NOTE: timing context called from Matmul.plan to avoid redundancy
+
+        # stream_holder is unused here for now.
         mm_layout_checker = mm_layout_checker_getter(self._qualifiers)
 
         mm_traits = BLASMMTraitsView.from_input_traits(
@@ -618,6 +619,8 @@ class _ImplicitlyBatchedMatmul:
             self._qualifiers,
             self._logger,
             self.execution,
+            self.alpha,
+            self.beta,
         )
 
         if log_info:
@@ -644,6 +647,7 @@ class _ImplicitlyBatchedMatmul:
         # Make sure that the data type and extents match.
         utils.check_attribute_match(dtype, new_operand.dtype, "data type")
         utils.check_attribute_match(extents, new_operand.shape, "extents")
+        utils.check_attribute_match(strides, new_operand.strides, "strides")
 
         # Package must be the same to preserve stream ordering
         if self._operands_package != new_operand.name:
@@ -658,8 +662,13 @@ class _ImplicitlyBatchedMatmul:
                 f"({self._operands_device_id})."
             )
 
-        # Conjugate flag of the provided operands must match the original qualifiers
-        if self.lazy_conjugation[operand_index] != new_operand.is_conjugate:
+        # Operand C does not support lazy conjugation. For A and B, the conjugate flag of
+        # operands used in place must match the original one. Cross-space operands are
+        # copied into mirrors, which resolves conjugation (and the original flag was
+        # recorded after that copy).
+        if operand_index == 2:
+            check_no_lazy_conjugation(new_operand, name="operand C")
+        elif self._memspace_eq_exespace and self.lazy_conjugation[operand_index] != new_operand.is_conjugate:
             raise ValueError(f"The provided operand {operand_name} has different conjugate flag than the original operand")
 
         # Wrappers in self._operands / self._operands_backup are preserved for the
@@ -677,14 +686,8 @@ class _ImplicitlyBatchedMatmul:
             )
             self._operands_backup[operand_index] = new_operand
 
-        # After the rebind/copy above, check that the strides of the buffer the matmul
-        # will actually read (the user's tensor in same-space, the mirror in cross-space)
-        # still match what was planned for at construction.
-        # FIXME: a stride mismatch here leaves _operands[operand_index] already mutated;
-        # if the caller catches this they can observe a half-applied reset.
-        utils.check_attribute_match(strides, self._operands[operand_index].strides, "strides")
-
-        self._logger.info(f"Operand '{operand_name}' has been reset to the new value.")
+        if self._logger.isEnabledFor(logging.INFO):
+            self._logger.info(f"Operand '{operand_name}' has been reset to the new value.")
 
         return
 
@@ -696,7 +699,7 @@ class _ImplicitlyBatchedMatmul:
         c=None,
         alpha=None,
         beta=None,
-        stream: AnyStream | int | None = None,
+        stream_holder: utils.StreamHolder | None = None,
         _operands_released=True,
     ):
         if c is not None and self.num_operands == 2:
@@ -725,7 +728,10 @@ class _ImplicitlyBatchedMatmul:
         # Update beta.
         if beta is not None:
             if self.num_operands == 2:
-                self._logger.warning("Matmul: The provided beta value %s is ignored since operand C is not specified.", beta)
+                warnings.warn(
+                    f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.",
+                    stacklevel=4,
+                )
             else:
                 try:
                     self.beta[0] = beta
@@ -734,8 +740,6 @@ class _ImplicitlyBatchedMatmul:
                         f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'."
                     ) from e
 
-        _, operand_stream_holder = self._get_or_create_stream_maybe(stream)
-
         # Reset the provided operands.
         if a is not None:
             a = tensor_wrapper.wrap_operand(a)
@@ -743,7 +747,7 @@ class _ImplicitlyBatchedMatmul:
             self._check_and_set_operand(
                 a,
                 "A",
-                operand_stream_holder,
+                stream_holder,
                 operand_index=index,
                 dtype=self.a_dtype_name,
                 extents=self.operand_extents[index],
@@ -756,7 +760,7 @@ class _ImplicitlyBatchedMatmul:
             self._check_and_set_operand(
                 b,
                 "B",
-                operand_stream_holder,
+                stream_holder,
                 operand_index=index,
                 dtype=self.b_dtype_name,
                 extents=self.operand_extents[index],
@@ -769,7 +773,7 @@ class _ImplicitlyBatchedMatmul:
             self._check_and_set_operand(
                 c,
                 "C",
-                operand_stream_holder,
+                stream_holder,
                 operand_index=index,
                 dtype=self.c_dtype_name,
                 extents=self.operand_extents[index],
@@ -784,11 +788,13 @@ class _ImplicitlyBatchedMatmul:
         c=None,
         alpha=None,
         beta=None,
-        stream: AnyStream | int | None = None,
+        stream_holder: utils.StreamHolder | None = None,
     ):
         if alpha is not None:
             self.alpha[0] = alpha
-        if beta is not None:
+        # Without C, the checked path ignores beta; writing it here would scale
+        # the uninitialized result buffer that stands in for C.
+        if beta is not None and self.num_operands == 3:
             self.beta[0] = beta
 
         if self._memspace_eq_exespace:
@@ -801,14 +807,11 @@ class _ImplicitlyBatchedMatmul:
             return
 
         operands = ((0, a), (1, b)) if self.num_operands == 2 else ((0, a), (1, b), (2, c))
-        _, operand_stream_holder = self._get_or_create_stream_maybe(stream)
         for idx, value in operands:
             if value is None:
                 continue
             wrapped = tensor_wrapper.wrap_operand(value)
-            _realloc_if_needed_and_copy_to_mirror(
-                wrapped, self._operands[idx], self._execution_device_id, operand_stream_holder
-            )
+            _realloc_if_needed_and_copy_to_mirror(wrapped, self._operands[idx], self._execution_device_id, stream_holder)
             self._operands_backup[idx] = wrapped
 
     def _allocate_result_tensor_perhaps(self, *, stream_holder: utils.StreamHolder | None) -> utils.TensorHolder:
@@ -846,11 +849,13 @@ class _ImplicitlyBatchedMatmul:
                 self._logger.debug("The output (empty) tensor has been created.")
         else:  # num_operands == 3 and self.options.inplace
             result = self._operands[2]
-            self._logger.debug("The output tensor is C (in-place execution).")
+            if log_debug:
+                self._logger.debug("The output tensor is C (in-place execution).")
 
         if self.num_operands == 3 and not self.options.inplace:
             result.copy_(self._operands[2], stream_holder)
-            self._logger.debug("Operand C copied to result tensor (out-of-place execution).")
+            if log_debug:
+                self._logger.debug("Operand C copied to result tensor (out-of-place execution).")
 
         return result
 
@@ -873,7 +878,14 @@ class _ImplicitlyBatchedMatmul:
 
         return out
 
-    def execute(self, *, log_info, exec_stream_holder, operand_stream_holder) -> AnyTensor:
+    def execute(
+        self,
+        *,
+        log_info,
+        memspace_stream_holder: utils.StreamHolder | None,
+        exec_stream_holder: utils.StreamHolder | None,
+    ) -> AnyTensor:
+        scopes = self._cuda_scopes
         result = self._allocate_result_tensor_perhaps(stream_holder=exec_stream_holder)
 
         a, b = self._operands[0], self._operands[1]
@@ -883,7 +895,8 @@ class _ImplicitlyBatchedMatmul:
 
         if self.execution.name == "cuda":
             assert exec_stream_holder is not None
-            with utils.cuda_call_ctx(exec_stream_holder, self._blocking, timing=log_info) as (
+            assert scopes is not None
+            with scopes.launch_scope(exec_stream_holder, timing=log_info) as (
                 _,
                 elapsed,
             ):
@@ -891,8 +904,6 @@ class _ImplicitlyBatchedMatmul:
                     a,
                     b,
                     result,
-                    self.alpha,
-                    self.beta,
                     exec_stream_holder,
                 )
         else:
@@ -901,15 +912,13 @@ class _ImplicitlyBatchedMatmul:
                     a,
                     b,
                     result,
-                    self.alpha,
-                    self.beta,
                     exec_stream_holder,
                 )
 
         if log_info and elapsed.data is not None:
             self._logger.info(f"The matrix multiplication calculation took {elapsed.data:.3f} ms to complete.")
 
-        return self._copy_result_tensor_perhaps(result=result, stream_holder=operand_stream_holder)
+        return self._copy_result_tensor_perhaps(result=result, stream_holder=memspace_stream_holder)
 
     def release_operands(self):
         # Same space: _operands hold direct user references.
@@ -1041,27 +1050,17 @@ class _ExplicitlyBatchedMatmul:
         "_function",
         "_logger",
         "_original_batch_lens",
+        "_workspace",
         "batches",
-        "d_Aarray",
-        "d_Barray",
-        "d_Carray",
         "execution",
-        "h_Aarray",
-        "h_Barray",
-        "h_Carray",
         "last_compute_event",
         "options",
-        "workspace_stream",
     )
 
     batches: Final[Sequence[_ImplicitlyBatchedMatmul]]
     _logger: Final[LoggerLike]
     execution: ExecutionCPU | ExecutionCUDA
-
-    def _get_or_create_stream_maybe(
-        self, stream: utils.AnyStream
-    ) -> tuple[utils.StreamHolder | None, utils.StreamHolder | None]:
-        return self.batches[0]._get_or_create_stream_maybe(stream)
+    _workspace: MirroredWorkspace | Workspace
 
     def __init__(
         self,
@@ -1075,8 +1074,8 @@ class _ExplicitlyBatchedMatmul:
         qualifiers: Sequence[MatrixQualifier] | MatrixQualifier | None = None,
         options: MatmulOptions,
         execution: ExecutionCPU | ExecutionCUDA,
-        exec_stream_holder: utils.StreamHolder | None,
-        operand_stream_holder: utils.StreamHolder | None,
+        stream_holder: utils.StreamHolder | None,
+        _cuda_scopes: _Scopes | None,
     ):
         self.options = options
         self._logger = self.options.logger
@@ -1118,10 +1117,10 @@ class _ExplicitlyBatchedMatmul:
                 **batch_kwargs,
                 options=options,
                 execution=execution,
-                exec_stream_holder=exec_stream_holder,
-                operand_stream_holder=operand_stream_holder,
+                stream_holder=stream_holder,
                 _allow_mixed_batch_order=True,
                 _logger=_PrefixedLoggerAdapter(options.logger, {"prefix": f"batch {i}"}),
+                _cuda_scopes=_cuda_scopes,
             )
             if package == "":
                 package = batch._operands_package
@@ -1147,31 +1146,30 @@ class _ExplicitlyBatchedMatmul:
             batches.append(batch)
         self.batches = batches
 
-        num_pointers_all_groups = sum([max(1, batch._batch_traits[3].count) for batch in self.batches])
-        self.h_Aarray = tensor_wrapper.wrap_operand(np.empty(num_pointers_all_groups, dtype=np.int64))
-        self.h_Barray = tensor_wrapper.wrap_operand(np.empty(num_pointers_all_groups, dtype=np.int64))
-        self.h_Carray = tensor_wrapper.wrap_operand(np.empty(num_pointers_all_groups, dtype=np.int64))
+        # A single workspace backs all three pointer arrays: its buffer holds 3*N int64
+        # pointers laid out as [A block | B block | C block]. On CUDA it is a host↔device
+        # MirroredWorkspace (one H→D copy per execute); on CPU a host-only Workspace over
+        # HostMemoryManager (no device, no copy). Both give allocate-on-demand + reuse.
+        num_pointers_all_groups = sum(max(1, batch._batch_traits[3].count) for batch in self.batches)
+        nbytes = 3 * num_pointers_all_groups * np.dtype(np.int64).itemsize
 
         if self.execution.name == "cuda":
-            # exec_stream_holder.package may be cupy/torch/etc. (not "cuda") for non-numpy
-            # operands. Safe here because NDBufferTensor.empty only reads .obj.
-            assert exec_stream_holder is not None
-            self.d_Aarray = NDBufferTensor.empty(
-                (num_pointers_all_groups,), device_id=self.execution.device_id, dtype="int64", stream_holder=exec_stream_holder
+            self._workspace = MirroredWorkspace(
+                get_pinned_memory_resource(self.execution.device_id),
+                self.batches[0]._allocator,  # resolved device allocator (honors options.allocator)
+                self._logger,
+                device_id=self.execution.device_id,
+                label="batched pointer arrays",
             )
-            self.d_Barray = NDBufferTensor.empty(
-                (num_pointers_all_groups,), device_id=self.execution.device_id, dtype="int64", stream_holder=exec_stream_holder
-            )
-            self.d_Carray = NDBufferTensor.empty(
-                (num_pointers_all_groups,), device_id=self.execution.device_id, dtype="int64", stream_holder=exec_stream_holder
-            )
-            self.workspace_stream = exec_stream_holder.obj
         else:
-            self.workspace_stream = None
+            # Host-only, CUDA-free: HostMemoryManager is documented for exactly this
+            # (Workspace + allocate_perhaps(stream_holder=None)); device_id defaults to -1.
+            self._workspace = Workspace(HostMemoryManager(logger=self._logger), self._logger, label="batched pointer arrays")
+        self._workspace.set_size(nbytes)
         self.last_compute_event = None
 
-    def plan(self, *, stream: AnyStream | int | None = None, log_info=False) -> None:
-        # NOTE: timing context called from Matmul.plan to avoid redundancy
+    def plan(self, *, stream_holder: utils.StreamHolder | None = None, log_info=False) -> None:
+        # NOTE: timing context called from Matmul.plan to avoid redundancy.
         group_batch_traits = []
         group_mm_traits = []
         group_qualifiers = []
@@ -1216,7 +1214,7 @@ class _ExplicitlyBatchedMatmul:
         c=None,
         alpha=None,
         beta=None,
-        stream: AnyStream | int | None = None,
+        stream_holder: utils.StreamHolder | None = None,
         _operands_released=True,
     ):
         # An operand value of None means "skip"; otherwise its effective length must equal
@@ -1267,7 +1265,7 @@ class _ExplicitlyBatchedMatmul:
             batch_args[0].reset_operands(
                 *batch_args[1:],
                 **batch_kwargs,
-                stream=stream,
+                stream_holder=stream_holder,
                 _operands_released=_operands_released,
             )
 
@@ -1279,7 +1277,7 @@ class _ExplicitlyBatchedMatmul:
         c=None,
         alpha=None,
         beta=None,
-        stream: AnyStream | int | None = None,
+        stream_holder: utils.StreamHolder | None = None,
     ):
         for batch_args, batch_kwargs in _zip_broadcast(
             self.batches,
@@ -1292,107 +1290,137 @@ class _ExplicitlyBatchedMatmul:
             batch_args[0].reset_operands_unchecked(
                 *batch_args[1:],
                 **batch_kwargs,
-                stream=stream,
+                stream_holder=stream_holder,
             )
 
-    def execute(self, *, log_info, exec_stream_holder, operand_stream_holder) -> Sequence[AnyTensor]:
+    def execute(
+        self,
+        *,
+        log_info,
+        memspace_stream_holder: utils.StreamHolder | None,
+        exec_stream_holder: utils.StreamHolder | None,
+    ) -> Sequence[AnyTensor]:
         # Get the data type to determine which function to call
         dtype = self.batches[0].a_dtype_name
 
         results: list[utils.TensorHolder] = []
 
-        lo, hi = (0, 0)
+        ws = self._workspace
+        # ws.size = 3 * N * sizeof(int64); derive element count and per-block byte stride.
+        n_ptrs = ws.size // (3 * np.dtype(np.int64).itemsize)
+        stride = ws.size // 3
 
-        for batch in self.batches:
-            # Allocate result tensors and collect their pointers
-            result = batch._allocate_result_tensor_perhaps(stream_holder=exec_stream_holder)
-            results.append(result)
-
-            # Collect all matrix pointers from each batch
-            num_pointers_this_batch = max(1, batch._batch_traits[3].count)
-            hi += num_pointers_this_batch
-            A_pointers = get_addresses_of_elements(
-                batch._batch_traits[0].shape,
-                batch._batch_traits[0].strides,
-                batch._operands[0].data_ptr,
-                itemsize=batch._operands[0].itemsize,
-            )
-            B_pointers = get_addresses_of_elements(
-                batch._batch_traits[1].shape,
-                batch._batch_traits[1].strides,
-                batch._operands[1].data_ptr,
-                itemsize=batch._operands[1].itemsize,
-            )
-            C_pointers = get_addresses_of_elements(
-                batch._batch_traits[3].shape,
-                batch._batch_traits[3].strides,
-                result.data_ptr,
-                itemsize=result.itemsize,
-            )
-
-            # Handle broadcast operands within an implicit batch
-            if len(A_pointers) < num_pointers_this_batch:
-                A_pointers = np.tile(A_pointers, num_pointers_this_batch)
-            if len(B_pointers) < num_pointers_this_batch:
-                B_pointers = np.tile(B_pointers, num_pointers_this_batch)
-
-            # Swap A and B pointers if the matrices are swapped because of layout
-            # compatibility
-            if batch._mm_traits.is_swapped_AB:
-                A_pointers, B_pointers = B_pointers, A_pointers
-
-            self.h_Aarray.tensor[lo:hi] = A_pointers
-            self.h_Barray.tensor[lo:hi] = B_pointers
-            self.h_Carray.tensor[lo:hi] = C_pointers
-
-            lo = hi
-
-        # Collect alpha and beta values
-        alpha_array = np.array([batch.alpha[0] for batch in self.batches], dtype=dtype)
-        beta_array = np.array([batch.beta[0] for batch in self.batches], dtype=dtype)
-
-        if log_info:
-            self._logger.info("Starting matrix multiplication...")
-            self._logger.info(f"{self.batches[0]._call_prologue}")
-
-        # Call the appropriate grouped batched gemm function based on dtype
-        if self.execution.name == "cpu":
-            with utils.host_call_ctx(timing=log_info) as elapsed:
-                self._function(
-                    self.h_Aarray,
-                    self.h_Barray,
-                    self.h_Carray,
-                    alpha_array,
-                    beta_array,
-                    exec_stream_holder,
-                )
+        # All batches share Matmul's scopes (None on the CPU execution path).
+        scopes = self.batches[0]._cuda_scopes
+        # allocate_perhaps returns the workspace itself (entered by the `with` below).
+        # CUDA passes the exec stream plus a late-bound last_compute_event;
+        # CPU passes the host-only, quiescent form (stream_holder=None).
+        # The buffer is reused across execute() calls.
+        # (isinstance narrows the union so the methods below type-check.)
+        if isinstance(ws, MirroredWorkspace):
+            ws.allocate_perhaps(exec_stream_holder, get_last_event=lambda: self.last_compute_event)  # type: ignore[arg-type]
         else:
-            assert exec_stream_holder is not None
+            ws.allocate_perhaps(None, get_last_event=None)
 
-            # Copy pointer arrays to device using the appropriate wrapper
-            self.d_Aarray.copy_(self.h_Aarray, exec_stream_holder)
-            self.d_Barray.copy_(self.h_Barray, exec_stream_holder)
-            self.d_Carray.copy_(self.h_Carray, exec_stream_holder)
+        with ws:
+            host_ptr = ws.raw_ptr_host if isinstance(ws, MirroredWorkspace) else ws.raw_ptr
+            host = numpy_from_pointer(host_ptr, 3 * n_ptrs, np.int64)
+            hA, hB, hC = host[:n_ptrs], host[n_ptrs : 2 * n_ptrs], host[2 * n_ptrs :]
 
-            with utils.cuda_call_ctx(exec_stream_holder, self.batches[0]._blocking, timing=log_info) as (
-                self.last_compute_event,
-                elapsed,
-            ):
-                self._function(
-                    self.d_Aarray,
-                    self.d_Barray,
-                    self.d_Carray,
-                    alpha_array,
-                    beta_array,
-                    exec_stream_holder,
+            if getattr(ws, "last_copy_event", None) is not None:
+                ws.last_copy_event.sync()  # type: ignore[union-attr]
+                ws.last_copy_event = None  # type: ignore[union-attr]
+
+            lo, hi = (0, 0)
+            for batch in self.batches:
+                # Allocate result tensors and collect their pointers
+                result = batch._allocate_result_tensor_perhaps(stream_holder=exec_stream_holder)
+                results.append(result)
+
+                # Collect all matrix pointers from each batch
+                num_pointers_this_batch = max(1, batch._batch_traits[3].count)
+                hi += num_pointers_this_batch
+                A_pointers = get_addresses_of_elements(
+                    batch._batch_traits[0].shape,
+                    batch._batch_traits[0].strides,
+                    batch._operands[0].data_ptr,
+                    itemsize=batch._operands[0].itemsize,
                 )
+                B_pointers = get_addresses_of_elements(
+                    batch._batch_traits[1].shape,
+                    batch._batch_traits[1].strides,
+                    batch._operands[1].data_ptr,
+                    itemsize=batch._operands[1].itemsize,
+                )
+                C_pointers = get_addresses_of_elements(
+                    batch._batch_traits[3].shape,
+                    batch._batch_traits[3].strides,
+                    result.data_ptr,
+                    itemsize=result.itemsize,
+                )
+
+                # Handle broadcast operands within an implicit batch
+                if len(A_pointers) < num_pointers_this_batch:
+                    A_pointers = np.tile(A_pointers, num_pointers_this_batch)
+                if len(B_pointers) < num_pointers_this_batch:
+                    B_pointers = np.tile(B_pointers, num_pointers_this_batch)
+
+                # Swap A and B pointers if the matrices are swapped because of layout
+                # compatibility
+                if batch._mm_traits.is_swapped_AB:
+                    A_pointers, B_pointers = B_pointers, A_pointers
+
+                hA[lo:hi] = A_pointers
+                hB[lo:hi] = B_pointers
+                hC[lo:hi] = C_pointers
+
+                lo = hi
+
+            # Collect alpha and beta values
+            alpha_array = np.array([batch.alpha[0] for batch in self.batches], dtype=dtype)
+            beta_array = np.array([batch.beta[0] for batch in self.batches], dtype=dtype)
+
+            if log_info:
+                self._logger.info("Starting matrix multiplication...")
+                self._logger.info(f"{self.batches[0]._call_prologue}")
+
+            # One H→D copy of all 3N pointers; the gemm reads raw_ptr_device on the same
+            # stream, so same-stream ordering guarantees it sees the copied pointers.
+            if isinstance(ws, MirroredWorkspace):
+                ws.copy_to_device(exec_stream_holder)  # type: ignore[arg-type]
+                base = ws.raw_ptr_device
+                assert exec_stream_holder is not None
+                assert scopes is not None
+                with scopes.launch_scope(exec_stream_holder, timing=log_info) as (
+                    self.last_compute_event,
+                    elapsed,
+                ):
+                    self._function(
+                        base,
+                        base + stride,
+                        base + 2 * stride,
+                        alpha_array,
+                        beta_array,
+                        exec_stream_holder,
+                    )
+            else:
+                base = host_ptr
+                with utils.host_call_ctx(timing=log_info) as elapsed:
+                    self._function(
+                        base,
+                        base + stride,
+                        base + 2 * stride,
+                        alpha_array,
+                        beta_array,
+                        exec_stream_holder,
+                    )
 
         if log_info and elapsed.data is not None:
             self._logger.info(f"The matrix multiplication calculation took {elapsed.data:.3f} ms to complete.")
 
         # Return results (copy if needed)
         return [
-            batch._copy_result_tensor_perhaps(result=result, stream_holder=operand_stream_holder)
+            batch._copy_result_tensor_perhaps(result=result, stream_holder=memspace_stream_holder)
             for batch, result in zip(self.batches, results, strict=True)
         ]
 
@@ -1401,12 +1429,8 @@ class _ExplicitlyBatchedMatmul:
             b.release_operands()
 
     def free(self):
-        # Ensure ordering with respect to the last computation
-        # to avoid race conditions when releasing internal resources.
-        if self.last_compute_event is not None:
-            if self.workspace_stream is not None:
-                self.workspace_stream.wait(self.last_compute_event)
-            self.last_compute_event = None
+        self._workspace.release(self.last_compute_event)
+        self.last_compute_event = None
 
         for batch in self.batches:
             batch.free()
@@ -1476,6 +1500,11 @@ class Matmul:
 
     Thread Safety:
         {thread_safety}
+
+    .. note::
+        PyTorch lazy conjugation (e.g., ``a.conj()``) is supported for operands `a` and
+        `b`, but not for `c`. Other lazy flags must be resolved by the caller (see
+        :ref:`pytorch-lazy-flags`).
 
     .. seealso::
         :meth:`reset_operands`, :meth:`reset_operands_unchecked`, :meth:`execute`
@@ -1550,10 +1579,13 @@ class Matmul:
     """
 
     __slots__ = (
+        "_cuda_scopes",
+        "_device_scope",
         "_delegate",
         "_has_plan",
         "_logger",
         "_operands_released",
+        "_stream_resolver",
         "options",
         "valid_state",
     )
@@ -1571,7 +1603,7 @@ class Matmul:
         beta: float | complex | Sequence[float | complex] | None = None,
         qualifiers: MatrixQualifier | Sequence[MatrixQualifier] | None = None,
         options: MatmulOptions | dict[str, Any] | None = None,
-        execution: ExecutionCPU | ExecutionCUDA | str | None = None,
+        execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
         stream: AnyStream | int | None = None,
     ):
         if isinstance(options, Sequence):
@@ -1585,7 +1617,9 @@ class Matmul:
         assert options is not None
         self.options = options
         self._logger = self.options.logger
-        self._logger.info("= SPECIFICATION PHASE =")
+        log_info = self._logger.isEnabledFor(logging.INFO)
+        if log_info:
+            self._logger.info("= SPECIFICATION PHASE =")
 
         if (
             isinstance(a, Sequence)
@@ -1593,7 +1627,8 @@ class Matmul:
             and (c is None or isinstance(c, Sequence))
             and (qualifiers is None or isinstance(qualifiers, Sequence))
         ):
-            self._logger.info("The matrix multiplication is explicitly batched.")
+            if log_info:
+                self._logger.info("The matrix multiplication is explicitly batched.")
             delegate_class: type = _ExplicitlyBatchedMatmul
         elif (
             not isinstance(a, Sequence)
@@ -1601,7 +1636,8 @@ class Matmul:
             and (c is None or not isinstance(c, Sequence))
             and (qualifiers is None or not isinstance(qualifiers, Sequence))
         ):
-            self._logger.info("The matrix multiplication is implicitly batched.")
+            if log_info:
+                self._logger.info("The matrix multiplication is implicitly batched.")
             delegate_class = _ImplicitlyBatchedMatmul
         else:
             raise ValueError(
@@ -1653,40 +1689,54 @@ class Matmul:
 
         execution = _resolve_execution(execution, operands_device_id)
 
-        self._logger.info(
-            f"The input tensors are located on device {operands_device_id}, and the execution space "
-            f"is {execution.name}, with device {getattr(execution, 'device_id', 'cpu')}."
+        blocking = options.blocking != "auto" or operands_device_id == "cpu" or execution.name == "cpu"
+        # Stateful Matmul objects are restricted to their creating thread, so cache
+        # the per-thread scopes once and share them with every batch delegate.
+        self._cuda_scopes = (
+            ThreadLocalCudaScopes(execution.device_id, blocking).local if isinstance(execution, ExecutionCUDA) else None
         )
+        self._device_scope = self._cuda_scopes.device_scope if self._cuda_scopes is not None else contextlib.nullcontext()
 
-        operands_package = utils.get_operands_package(representatives)
-        internal_op_package = _resolve_internal_operand_package(execution.name, operands_package)
-        exec_stream_holder, operand_stream_holder = _get_or_create_stream_maybe(
-            execution,
-            operands_device_id,
-            operands_package,
-            internal_op_package,
-            stream,
-        )
-        holder = exec_stream_holder or operand_stream_holder
-        self._logger.info(f"The specified stream for the Matmul ctor is {holder.obj if holder else None}.")
+        with self._device_scope:
+            if log_info:
+                self._logger.info(
+                    f"The input tensors are located on device {operands_device_id}, and the execution space "
+                    f"is {execution.name}, with device {getattr(execution, 'device_id', 'cpu')}."
+                )
 
-        self._delegate = delegate_class(
-            a,
-            b,
-            c=c,
-            alpha=alpha,
-            beta=beta,
-            qualifiers=qualifiers,
-            options=options,
-            execution=execution,
-            exec_stream_holder=exec_stream_holder,
-            operand_stream_holder=operand_stream_holder,
-        )
-        self._has_plan = False
-        # Track whether user-provided operands have been released
-        self._operands_released = False
-        self.valid_state = True
-        self._logger.info("The Matmul operation has been created.")
+            # Matmul owns the stream resolver, every method resolves the stream here
+            # and forwards it to the delegate. The resolver depends only on
+            # (operand_package, operand_device_id, execution_space, execution_device_id),
+            # all uniform across explicit batches.
+            self._stream_resolver = create_stream_resolver_for_stateful_api(
+                operand_package=utils.get_operands_package(representatives),
+                operand_device_id=operands_device_id,
+                execution_space=execution.name,
+                execution_device_id=getattr(execution, "device_id", "cpu"),
+                logger=self._logger,
+            )
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self._logger.info(f"The specified stream for the Matmul ctor is {stream_holder}.")
+
+            self._delegate = delegate_class(
+                a,
+                b,
+                c=c,
+                alpha=alpha,
+                beta=beta,
+                qualifiers=qualifiers,
+                options=options,
+                execution=execution,
+                stream_holder=stream_holder,
+                _cuda_scopes=self._cuda_scopes,
+            )
+            self._has_plan = False
+            # Track whether user-provided operands have been released
+            self._operands_released = False
+            self.valid_state = True
+            if log_info:
+                self._logger.info("The Matmul operation has been created.")
 
     def _check_valid_matmul(self, *args, **kwargs):
         """
@@ -1725,20 +1775,35 @@ class Matmul:
         Returns:
            {result}
         """
-        exec_stream_holder, operand_stream_holder = self._delegate._get_or_create_stream_maybe(stream)
+        with self._device_scope:
+            stream_holder = self._stream_resolver(stream)
 
-        if log_info := self._logger.isEnabledFor(logging.INFO):
-            self._logger.info("= EXECUTION PHASE =")
-            self._logger.info(
-                "The specified stream for execute() is "
-                f"{getattr(exec_stream_holder or operand_stream_holder, 'obj', 'no stream')}."
+            # ``stream_holder`` is resolved from the ``stream`` argument.
+            # It cannot be indistinctly used for all execution-related work because
+            # of one case: CPU execution with GPU-resident operands, where
+            # ``stream_holder`` is a live stream that exists only for the copy
+            # back to the operands' memory space. Passing it to host work would
+            # be wrong, because host compute takes no stream, and
+            # ``create_empty_tensor`` asserts that a host allocation is given
+            # no stream holder. In the other two cases the stream holders coincide:
+            # CUDA execution always has a live stream, and CPU execution
+            # with CPU operands gets ``None`` from the no-op resolver.
+            # So here we differentiate between ``exec_stream_holder``, used
+            # for the result and workspace allocations and the execution function,
+            # and ``memspace_stream_holder`` used for the final copy back
+            # to the operands' memory space.
+            exec_stream_holder = stream_holder if self._delegate.execution.name == "cuda" else None
+
+            log_info = self._logger.isEnabledFor(logging.INFO)
+            if log_info:
+                self._logger.info("= EXECUTION PHASE =")
+                self._logger.info(f"The specified stream for execute() is {stream_holder}.")
+
+            return self._delegate.execute(
+                log_info=log_info,
+                memspace_stream_holder=stream_holder,
+                exec_stream_holder=exec_stream_holder,
             )
-
-        return self._delegate.execute(
-            log_info=log_info,
-            exec_stream_holder=exec_stream_holder,
-            operand_stream_holder=operand_stream_holder,
-        )
 
     def execute_unchecked(self, *, stream: AnyStream | int | None = None) -> AnyTensor | Sequence[AnyTensor]:
         """
@@ -1759,11 +1824,14 @@ class Matmul:
         .. seealso::
             :meth:`execute`: Safe, validated method for executing the matrix multiplication.
         """
-        exec_stream_holder, operand_stream_holder = self._delegate._get_or_create_stream_maybe(stream)
+        with self._device_scope:
+            stream_holder = self._stream_resolver(stream)
+            # see execute() for why we need this
+            exec_stream_holder = stream_holder if self._delegate.execution.name == "cuda" else None
 
-        return self._delegate.execute(
-            log_info=False, exec_stream_holder=exec_stream_holder, operand_stream_holder=operand_stream_holder
-        )
+            return self._delegate.execute(
+                log_info=False, memspace_stream_holder=stream_holder, exec_stream_holder=exec_stream_holder
+            )
 
     @utils.precondition(_check_valid_matmul)
     def plan(self, *, stream: AnyStream | int | None = None) -> None:
@@ -1780,7 +1848,8 @@ class Matmul:
         Returns:
             None
         """
-        if log_info := self._logger.isEnabledFor(logging.INFO):
+        log_info = self._logger.isEnabledFor(logging.INFO)
+        if log_info:
             self._logger.info("= PLANNING PHASE =")
             if self._has_plan:
                 self._logger.info("Matmul is already planned. Replanning is skipped.")
@@ -1790,13 +1859,15 @@ class Matmul:
         if self._has_plan:
             return
 
-        with utils.host_call_ctx(timing=log_info) as elapsed:
-            self._delegate.plan(stream=stream, log_info=log_info)
+        with self._device_scope:
+            stream_holder = self._stream_resolver(stream)
+            with utils.host_call_ctx(timing=log_info) as elapsed:
+                self._delegate.plan(stream_holder=stream_holder, log_info=log_info)
 
-        if log_info and elapsed.data is not None:
-            self._logger.info(f"The matrix multiplication planning phase took {elapsed.data:.3f} ms to complete.")
+            if log_info and elapsed.data is not None:
+                self._logger.info(f"The matrix multiplication planning phase took {elapsed.data:.3f} ms to complete.")
 
-        self._has_plan = True
+            self._has_plan = True
 
     @utils.precondition(_check_valid_matmul)
     def reset_operands(
@@ -1829,9 +1900,17 @@ class Matmul:
             stream: {stream}
 
         Semantics:
-            - Only the operands explicitly passed are updated. At least one operand
-              is required (all of them after :meth:`release_operands`), otherwise
-              a :class:`ValueError` is raised.
+            - A reset can be partial: supply any of ``a``, ``b``, ``c``, ``alpha``, or
+              ``beta``, and everything else retains its current value. Calling this method
+              without supplying any of them raises a :class:`ValueError`.
+
+            - After :meth:`release_operands`, supply ``a`` and ``b``, and also ``c`` if it
+              was supplied at construction. ``alpha`` and ``beta`` do not need to be
+              supplied again.
+
+            - For an explicit batch, ``alpha`` or ``beta`` can be reset only if it was
+              supplied at construction, and with the same number of values. A scalar and
+              a one-element sequence are interchangeable.
 
             - This method will perform various checks on the new operands to make sure:
 
@@ -1882,28 +1961,30 @@ class Matmul:
             For more details, please refer to `inplace update example
             <https://github.com/NVIDIA/nvmath-python/tree/main/examples/linalg/generic/matmul/example05_stateful_inplace.py>`_.
         """
-        # When operands have not been released and all arguments are None, there is
-        # nothing to update, so reject the call. In the released state we fall through to
-        # the delegate, which enforces post-release completeness.
+        # When operands have not been released and all arguments are None,
+        # there is nothing to update, so reject the call. In the released state
+        # we fall through to the delegate, which enforces post-release completeness.
         if not self._operands_released and all(arg is None for arg in (a, b, c, alpha, beta)):
             raise ValueError("reset_operands() requires at least one operand to be provided.")
 
-        self._delegate.reset_operands(
-            a=a,
-            b=b,
-            c=c,
-            alpha=alpha,
-            beta=beta,
-            stream=stream,
-            # _operands_released is forwarded to the delegate so it can enforce
-            # the post-release requirement that reset_operands() must receive every
-            # operand so the operation has a fully valid state to execute on.
-            _operands_released=self._operands_released,
-        )
-        # Clear the released flag since we now have valid operands, this is
-        # guaranteed since the delegate above raised if the post-release
-        # contract was violated.
-        self._operands_released = False
+        with self._device_scope:
+            stream_holder = self._stream_resolver(stream)
+            self._delegate.reset_operands(
+                a=a,
+                b=b,
+                c=c,
+                alpha=alpha,
+                beta=beta,
+                stream_holder=stream_holder,
+                # _operands_released is forwarded to the delegate so it can enforce
+                # the post-release requirement that reset_operands() must receive every
+                # operand so the operation has a fully valid state to execute on.
+                _operands_released=self._operands_released,
+            )
+            # Clear the released flag since we now have valid operands, this is
+            # guaranteed since the delegate above raised if the post-release
+            # contract was violated.
+            self._operands_released = False
 
     def reset_operands_unchecked(
         self,
@@ -1918,11 +1999,13 @@ class Matmul:
         """
         {reset_operands_unchecked}
         """
-        # The unchecked path waives all validation, so forwarding _operands_released
-        # is not needed because the parameter would go unused anyway.
-        # The caller is responsible for providing a complete and consistent operand set.
-        self._delegate.reset_operands_unchecked(a=a, b=b, c=c, alpha=alpha, beta=beta, stream=stream)
-        self._operands_released = False
+        with self._device_scope:
+            # The unchecked path waives all validation, so forwarding _operands_released
+            # is not needed because the parameter would go unused anyway.
+            # The caller is responsible for providing a complete and consistent operand set.
+            stream_holder = self._stream_resolver(stream)
+            self._delegate.reset_operands_unchecked(a=a, b=b, c=c, alpha=alpha, beta=beta, stream_holder=stream_holder)
+            self._operands_released = False
 
     @utils.precondition(_check_valid_matmul)
     def release_operands(self):
@@ -1930,11 +2013,15 @@ class Matmul:
         {release_operands}
         """
         if self._operands_released:
-            self._logger.info("Operands have already been released; nothing to do.")
+            if self._logger.isEnabledFor(logging.INFO):
+                self._logger.info("Operands have already been released; nothing to do.")
             return
-        self._delegate.release_operands()
-        self._operands_released = True
-        self._logger.info("User-provided operands have been released.")
+
+        with self._device_scope:
+            self._delegate.release_operands()
+            self._operands_released = True
+            if self._logger.isEnabledFor(logging.INFO):
+                self._logger.info("User-provided operands have been released.")
 
     def free(self):
         """Free Matmul resources.
@@ -1945,16 +2032,18 @@ class Matmul:
         """
         if not self.valid_state:
             return
-        try:
-            self._delegate.free()
-        except Exception as e:
-            self._logger.critical("Internal error: only part of the Matmul object's resources have been released.")
-            self._logger.critical(str(e))
-            raise e
-        finally:
-            self.valid_state = False
+        with self._device_scope:
+            try:
+                self._delegate.free()
+            except Exception as e:
+                self._logger.critical("Internal error: only part of the Matmul object's resources have been released.")
+                self._logger.critical(str(e))
+                raise e
+            finally:
+                self.valid_state = False
 
-        self._logger.info("The Matmul object's resources have been released.")
+            if self._logger.isEnabledFor(logging.INFO):
+                self._logger.info("The Matmul object's resources have been released.")
 
     def __enter__(self):
         return self
@@ -1974,7 +2063,7 @@ def matmul(
     beta: float | complex | Sequence[float | complex] | None = None,
     qualifiers: MatrixQualifier | Sequence[MatrixQualifier] | None = None,
     options: MatmulOptions | dict[str, Any] | None = None,
-    execution: ExecutionCPU | ExecutionCUDA | str | None = None,
+    execution: ExecutionCPU | ExecutionCUDA | str | dict[str, Any] | None = None,
     stream: AnyStream | int | None = None,
 ) -> AnyTensor | Sequence[AnyTensor]:
     """

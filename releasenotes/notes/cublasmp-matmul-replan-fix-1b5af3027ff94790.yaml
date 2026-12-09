@@ -1,0 +1,24 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+#features:
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations
+fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes
+ - Fixed re-planning of a distributed matrix multiplication :class:`nvmath.distributed.linalg.advanced.Matmul`
+   (calling ``plan()`` again on the same instance). The previous plan's epilog state is now reset
+   in the cuBLASMp descriptor, and the previous plan's cuBLASMp matrix descriptors are released.
+   Previously, re-planning with a different or no epilog could leave stale state behind, causing
+   incorrect results on the subsequent execution.

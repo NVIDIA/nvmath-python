@@ -1,0 +1,18 @@
+---
+api:
+  - >
+    :meth:`nvmath.linalg.DirectSolver.factorize` now returns a
+    :class:`~nvmath.linalg.FactorizeInfo` object instead of ``None``, enabling
+    asynchronous factorization without forced status synchronization. This is
+    technically a breaking return-type change, though practically non-breaking for
+    most callers: code that ignores the return value is unaffected. It only breaks
+    callers that explicitly assert a ``None`` return value (for example,
+    ``assert solver.factorize() is None``) or enforce ``-> None`` type annotations;
+    to mitigate, ignore the return value or update expectations to
+    :class:`~nvmath.linalg.FactorizeInfo`.
+features:
+  - >
+    For the non-distributed generic direct solver, both the stateful and stateless APIs
+    now defer factorization status retrieval until requested, improving asynchronous
+    execution. :func:`nvmath.linalg.direct_solver` also accepts ``return_info=True``
+    to return a :class:`~nvmath.linalg.FactorizeInfo` object alongside the solution.

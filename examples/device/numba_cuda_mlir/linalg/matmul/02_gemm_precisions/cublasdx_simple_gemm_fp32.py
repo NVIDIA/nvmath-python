@@ -19,7 +19,7 @@ sys.path.append(str(Path(__file__).resolve().parents[4]))
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import random_real  # type: ignore[misc, import-not-found]
-from common_numba import load_to_shared_2d, store_from_shared_2d  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import load_to_shared_2d, store_from_shared_2d  # type: ignore[misc, import-not-found]
 
 
 def main():
@@ -35,15 +35,13 @@ def main():
         block_size=block_size,
     )
 
-    b_dim_rev, c_dim_rev = MM.b_dim[::-1], MM.c_dim[::-1]
-
     @cuda.jit
     def f(a, b, c, alpha, beta, output):
         smem_a = cuda.shared.array(shape=MM.a_dim, dtype=MM.a_value_type)
         # cuBLASDx requires column-major arrays but cuda.shared.array creates row-major
         # arrays (only) so we emulate a column-major array by flipping dimensions
-        smem_b = cuda.shared.array(shape=b_dim_rev, dtype=MM.b_value_type)
-        smem_c = cuda.shared.array(shape=c_dim_rev, dtype=MM.c_value_type)
+        smem_b = cuda.shared.array(shape=MM.b_dim[::-1], dtype=MM.b_value_type)
+        smem_c = cuda.shared.array(shape=MM.c_dim[::-1], dtype=MM.c_value_type)
 
         load_to_shared_2d(a, smem_a, MM.a_dim, row_major=True)
         load_to_shared_2d(b, smem_b, MM.b_dim)

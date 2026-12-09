@@ -204,16 +204,28 @@ below provide module-specific documentation and examples.
 
 - :ref:`host api types`: Overview of stateless vs. stateful APIs
 - :class:`nvmath.fft.FFT`: FFT stateful API class documentation
+- :class:`nvmath.linalg.Matmul`:
+  Matrix multiplication stateful API class documentation
 - :class:`nvmath.linalg.advanced.Matmul`:
   Advanced matrix multiplication stateful API class documentation
 - :class:`nvmath.linalg.DirectSolver`:
   Dense direct linear solver stateful API class documentation
+- :class:`nvmath.sparse.Matmul`:
+  Sparse matrix multiplication stateful API class documentation
 - :class:`nvmath.sparse.advanced.DirectSolver`:
   Sparse direct solver stateful API class documentation
+- :class:`nvmath.tensor.BinaryContraction`:
+  Binary tensor contraction stateful API class documentation
+- :class:`nvmath.tensor.TernaryContraction`:
+  Ternary tensor contraction stateful API class documentation
 - :class:`nvmath.distributed.fft.FFT`:
   Distributed FFT stateful API class documentation
 - :class:`nvmath.distributed.linalg.advanced.Matmul`:
   Distributed advanced matrix multiplication stateful API class documentation
+- :class:`nvmath.distributed.linalg.DirectSolver`:
+  Distributed dense direct linear solver stateful API class documentation
+- :class:`nvmath.distributed.tensor.BinaryContraction`:
+  Distributed binary tensor contraction stateful API class documentation
 
 **Notebooks:**
 

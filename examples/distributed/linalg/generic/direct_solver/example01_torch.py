@@ -36,8 +36,11 @@ assert n % nranks == 0, "for simplicity this example requires n divisible by the
 local_n = n // nranks
 
 # Both 'a' and 'b' use a Slab.X distribution, which is a special case of
-# the 2D block-cylic distribution: each process owns a contiguous row block of the
+# the 2D block-cyclic distribution: each process owns a contiguous row block of the
 # global tensor (process r owns rows [r * local_n : (r + 1) * local_n)).
+# Slab.X is used here for simplicity, but it is generally not the most performant choice.
+# cuSOLVERMp is designed around a 2D block-cyclic distribution of 'a' which balances the
+# factorization work across processes; see example02_2d_block_cyclic_multi_rhs_4p.py.
 distributions = [Slab.X, Slab.X]
 
 # Per-rank seeding for reproducibility.

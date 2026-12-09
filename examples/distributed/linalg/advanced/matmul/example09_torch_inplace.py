@@ -95,7 +95,8 @@ assert result is not c, "This example expects the second matmul to be an out-of-
 
 # Synchronize the default stream, since by default the execution is non-blocking for GPU
 # operands.
-torch.cuda.default_stream().synchronize()
+with torch.cuda.device(device_id):
+    torch.cuda.default_stream().synchronize()
 
 if rank == 0:
     # result has global shape (m, n) and is distributed row-wise (as specified above).

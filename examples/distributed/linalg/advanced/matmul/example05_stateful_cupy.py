@@ -17,7 +17,7 @@ import cupy as cp
 from mpi4py import MPI
 
 import nvmath.distributed
-from nvmath.distributed.distribution import BlockNonCyclic, ProcessGrid
+from nvmath.distributed.distribution import BlockCyclic, ProcessGrid
 
 # Initialize nvmath.distributed.
 comm = MPI.COMM_WORLD
@@ -35,8 +35,8 @@ m, n, k = 128, 512, 1024
 # Note: see example01 for details on matrix distribution and memory layout impact and
 # requirements.
 
-row_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)))  # partitioning on rows
-col_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(1, nranks)))  # partitioning on columns
+row_wise_distribution = BlockCyclic(ProcessGrid(shape=(nranks, 1)), block_sizes=None)  # partitioning on rows
+col_wise_distribution = BlockCyclic(ProcessGrid(shape=(1, nranks)), block_sizes=None)  # partitioning on columns
 
 a_shape = row_wise_distribution.shape(rank, (k, m))
 b_shape = col_wise_distribution.shape(rank, (n, k))
@@ -68,7 +68,8 @@ with nvmath.distributed.linalg.advanced.Matmul(a, b, distributions=distributions
 
     # Synchronize the default stream, since by default the execution is non-blocking for GPU
     # operands.
-    cp.cuda.get_current_stream().synchronize()
+    with cp.cuda.Device(device_id):
+        cp.cuda.get_current_stream().synchronize()
     print(f"Input types = {type(a), type(b)}, device = {a.device, b.device}")
     print(f"Result type = {type(result)}, device = {result.device}")
 

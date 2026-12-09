@@ -1,0 +1,6 @@
+---
+fixes:
+  - >
+    Fixed tensor contractions with repeated output modes producing incorrect
+    results; these now require an explicit ``out`` and fill only the matching
+    diagonal.

@@ -1,0 +1,24 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+#features:
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes
+ - |
+    Fixed distributed matmul ``reset_operands()`` and Redistribute ``reset_operand()`` accepting
+    a new GPU operand whose NVSHMEM symmetric-heap status (i.e. whether the operand is on
+    the symmetric heap or not) did not match the operand it replaces. Such
+    a mismatch now raises ``TypeError``; ``reset_operand(s)_unchecked`` skips the check.

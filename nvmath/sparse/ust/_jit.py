@@ -22,13 +22,7 @@ from cuda.core import (
 )
 
 from nvmath.internal import utils
-
-
-def _check_numba_available():
-    try:
-        import numba  # noqa: F401
-    except ModuleNotFoundError as e:
-        raise RuntimeError("Numba is required to compile user-defined Python functions provided to the UST APIs.") from e
+from nvmath.internal.python_jit import PythonJit, get_python_jit
 
 
 def compile_python_function(
@@ -40,7 +34,7 @@ def compile_python_function(
     compute_capability=None,
 ):
     """
-    Compile the Python function to an intermediate representation using Numba.
+    Compile the Python function to an intermediate representation using numba-cuda-mlir.
 
     Args:
         function: The Python function to compile.
@@ -55,46 +49,30 @@ def compile_python_function(
         The compiled IR.
     """
 
-    _check_numba_available()
-
-    import numba
-    import numba.cuda
+    jit = get_python_jit(PythonJit.numba_cuda_mlir)
+    types = jit.runtime.types
 
     user_return_type, *user_arg_types = signature
 
-    return_type = getattr(numba.cuda.types.types, user_return_type)
+    return_type = getattr(types, user_return_type)
 
     arg_types = []
     for arg_type in user_arg_types:
         m = re.match(r"(\w+)((\[:\])|( *(\*)))?", arg_type)
         assert m is not None, "Internal error."
-        t = getattr(numba.cuda.types.types, m.group(1))
+        t = getattr(types, m.group(1))
         if m.group(2) is not None:
             if m.group(3) == "[:]":
                 t = t[:]
             elif m.group(5) == "*":
-                t = numba.cuda.types.types.voidptr
+                t = types.voidptr
             else:
                 raise AssertionError("Internal error.")
         arg_types.append(t)
 
-    signature = numba.core.typing.signature(return_type, *arg_types)
+    signature = jit.signature(return_type, *arg_types)
 
-    return numba.cuda.compile(
-        function,
-        signature,
-        debug=None,
-        lineinfo=False,
-        device=True,
-        fastmath=False,
-        cc=compute_capability,
-        opt=True,
-        abi="c",
-        abi_info={"abi_name": function_name},
-        output=representation,
-        forceinline=False,
-        launch_bounds=None,
-    )[0]
+    return jit.compile(function, function_name, signature, representation=representation, compute_capability=compute_capability)
 
 
 def compile_cpp_and_link(
@@ -121,6 +99,8 @@ def compile_cpp_and_link(
         linker_options: the linker options to use as a
             :class:`cuda.core.LinkerOptions` object. Alternatively, a dictionary containing
             the options can be provided.
+        intermediate_type: the intermediate representation type (default: "ltoir").
+        target_type: the target code type (default: "cubin").
 
     Returns:
         The linked kernel.
@@ -174,7 +154,8 @@ def launch_kernel(kernel, grid, block, params, *, device_id, stream_holder, bloc
 
     Args:
         kernel: the CUDA kernel to launch.
-        grid, block: the CUDA grid and block dimensions for launch.
+        grid: the CUDA grid dimensions for launch.
+        block: the CUDA block dimensions for launch.
         params: the kernel arguments as a sequence or None.
         device_id: the device ID on which to launch the kernel.
         stream_holder: a `nvmath.internal.utils.StreamHolder` object for the stream to use.

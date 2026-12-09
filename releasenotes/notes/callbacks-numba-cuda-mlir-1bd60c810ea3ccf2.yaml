@@ -1,0 +1,28 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+experimental:
+  - |
+    Python functions passed to the experimental :meth:`nvmath.sparse.ust.Tensor.set_kernel`
+    and to the ``nvmath.sparse`` ``compile_matmul_*`` helpers are now compiled with
+    ``numba-cuda-mlir`` only, which requires Python 3.11 or newer. ``numba-cuda`` is no
+    longer used, even if it is installed. Functions that call ``numba-cuda``-specific APIs
+    (for example ``numba.cuda.atomic`` or ``numba.cuda.np.numpy_support.farray``) must be
+    ported to the equivalent ``numba-cuda-mlir`` APIs.
+features:
+  - |
+    :func:`nvmath.fft.compile_prolog` and :func:`nvmath.fft.compile_epilog` accept a new
+    ``compiler`` option (``'numba-cuda'`` or ``'numba-cuda-mlir'``). By default,
+    ``numba-cuda`` is used if it is installed, otherwise ``numba-cuda-mlir``.
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

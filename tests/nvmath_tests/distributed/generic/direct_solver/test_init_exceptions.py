@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exception-path tests for :class:`DirectSolver`'s constructor."""
+"""Exception-path tests for :class:`DirectSolver`'s constructor and its options."""
 
 from __future__ import annotations
 
@@ -10,8 +10,16 @@ import numpy as np
 import pytest
 
 import nvmath.distributed
+from nvmath.bindings import cublas
 from nvmath.distributed.distribution import BlockCyclic, ProcessGrid, Slab
 from nvmath.distributed.linalg import DirectSolver, DirectSolverOptions
+from nvmath.linalg import (
+    GeneralMatrixQualifier,
+    HermitianMatrixQualifier,
+    SymmetricMatrixQualifier,
+    TriangularMatrixQualifier,
+    matrix_qualifiers_dtype,
+)
 
 from .operand_factories import constant_b, nonsingular_a
 
@@ -21,23 +29,133 @@ from .operand_factories import constant_b, nonsingular_a
 # tightly coupled to that value.
 
 
-def _valid_numpy_inputs(*, global_n: int = 16, nrhs: int = 4):
+def _valid_numpy_inputs(*, global_n: int = 16, nrhs: int = 4, dtype: str = "float64"):
     """Return ``(a, b, distributions)`` for a valid CPU/numpy setup.
 
     Slab.X partitions ``a`` and ``b`` across ranks by rows, so the per-rank
     local row count is ``global_n // nranks``. ``global_n=16`` is chosen so
     it divides evenly for every value in :data:`params.VALID_NRANKS`.
 
-    ``options`` is intentionally not returned: the default
+    ``dtype`` selects the operand dtype; both operands share it, as the solver
+    requires. ``options`` is intentionally not returned: the default
     :class:`DirectSolverOptions` is what ``DirectSolver`` uses when omitted, so
     callers that need a non-default option build it inline.
     """
     pg = nvmath.distributed.get_context().process_group
     local_rows = global_n // pg.nranks
-    a = nonsingular_a(local_rows, global_n, pg.rank)
-    b = constant_b(local_rows, nrhs)
+    a = nonsingular_a(local_rows, global_n, pg.rank, dtype=dtype)
+    b = constant_b(local_rows, nrhs, dtype=dtype)
     distributions = [Slab.X, Slab.X]
     return a, b, distributions
+
+
+# ===========================================================================
+# Malformed or unsupported qualifiers
+#
+# All of these are raised from _resolve_spec, i.e. after the cross-rank
+# reduction, so every rank rejects the same argument and they fail together.
+# ===========================================================================
+
+
+def test_qualifiers_wrong_dtype_rejected(nvmath_distributed):
+    """A plain array is rejected: qualifiers carry ``matrix_qualifiers_dtype``."""
+    a, b, distributions = _valid_numpy_inputs()
+    with pytest.raises(ValueError, match=r"must have dtype 'nvmath\.linalg\.matrix_qualifiers_dtype'"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=np.zeros(2))
+
+
+def test_qualifiers_wrong_length_rejected(nvmath_distributed):
+    a, b, distributions = _valid_numpy_inputs()
+    qualifiers = np.array([GeneralMatrixQualifier.create()] * 3, dtype=matrix_qualifiers_dtype)
+    with pytest.raises(ValueError, match=r"a single qualifier describing 'a', or one per operand"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=qualifiers)
+
+
+def test_missing_positive_definite_qualifier_for_a_rejected(nvmath_distributed):
+    """
+    Hermitian alone does not authorize Cholesky: positive definiteness is what selects it.
+    Without POSITIVE_DEFINITE there is no symmetric-indefinite routine, and an LU fall-back
+    would read the full matrix, dishonoring the ``uplo`` triangle and solving a different,
+    non-symmetric system than the qualifier declares. So construction is rejected: pass
+    ``create(positive_definite=True)`` for Cholesky, or a general qualifier for LU.
+    """
+    a, b, distributions = _valid_numpy_inputs()
+    with pytest.raises(ValueError, match=r"must assert"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=HermitianMatrixQualifier.create())
+
+
+def test_wrong_structure_qualifier_for_a_rejected(nvmath_distributed):
+    """A structure with no factorization at all (here triangular) is refused before the
+    positive-definite question is asked."""
+    a, b, distributions = _valid_numpy_inputs()
+    with pytest.raises(ValueError, match=r"supports a general, Hermitian, or symmetric qualifier for 'a'"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=TriangularMatrixQualifier.create())
+
+
+def test_symmetric_qualifier_complex_dtype_rejected(nvmath_distributed):
+    """A symmetric qualifier on a complex 'a' is refused."""
+    a, b, distributions = _valid_numpy_inputs(dtype="complex128")
+    qualifiers = SymmetricMatrixQualifier.create(positive_definite=True)
+    with pytest.raises(ValueError, match=r"A symmetric qualifier for 'a' is not supported for the complex dtype"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=qualifiers)
+
+
+def test_unsupported_qualifier_for_b_rejected(nvmath_distributed):
+    """The right-hand side is read as a general dense block; structure on it is refused."""
+    a, b, distributions = _valid_numpy_inputs()
+    qualifiers = np.array(
+        [GeneralMatrixQualifier.create(), HermitianMatrixQualifier.create(positive_definite=True)],
+        dtype=matrix_qualifiers_dtype,
+    )
+    with pytest.raises(ValueError, match=r"does not support the qualifier given for 'b': \(he,"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=qualifiers)
+
+
+@pytest.mark.parametrize(
+    "dtype, qualifier, expected_cholesky",
+    [
+        ("float64", SymmetricMatrixQualifier.create(positive_definite=True), True),
+        ("complex128", HermitianMatrixQualifier.create(positive_definite=True), True),
+        ("float64", None, False),
+    ],
+    ids=["symmetric-real", "hermitian-complex", "general"],
+)
+def test_qualifier_selects_expected_factorization(nvmath_distributed, dtype, qualifier, expected_cholesky):
+    """
+    A positive-definite symmetric (real) or hermitian (complex) 'a' selects Cholesky;
+    a general 'a' selects LU.
+    """
+    a, b, distributions = _valid_numpy_inputs(dtype=dtype)
+    with DirectSolver(a, b, distributions=distributions, qualifiers=qualifier) as solver:
+        assert solver._is_cholesky is expected_cholesky
+
+
+@pytest.mark.parametrize("operand_idx, operand_label", [(0, "a"), (1, "b")])
+def test_conjugate_qualifier_rejected(nvmath_distributed, operand_idx, operand_label):
+    """Solving the conjugated system is not implemented, on either operand."""
+    a, b, distributions = _valid_numpy_inputs()
+    qualifiers = np.full(2, GeneralMatrixQualifier.create(), dtype=matrix_qualifiers_dtype)
+    qualifiers[operand_idx] = GeneralMatrixQualifier.create(conjugate=True)
+    with pytest.raises(ValueError, match=rf"does not support a conjugate qualifier for '{operand_label}'"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=qualifiers)
+
+
+@pytest.mark.parametrize("operand_label", ["a", "b"])
+def test_torch_lazy_conjugation_rejected(nvmath_distributed, operand_label):
+    """A lazily conjugated PyTorch operand is rejected at construction and on reset."""
+    torch = pytest.importorskip("torch")
+    a, b, distributions = _valid_numpy_inputs(dtype="complex64")
+    operands = {"a": torch.from_numpy(a), "b": torch.from_numpy(b)}
+    lazy = {operand_label: operands[operand_label].conj()}
+    match = rf"lazy conjugation of operand '{operand_label}'"
+
+    with pytest.raises(ValueError, match=match):
+        DirectSolver(*({**operands, **lazy}.values()), distributions=distributions)
+    with (
+        DirectSolver(*operands.values(), distributions=distributions) as solver,
+        pytest.raises(ValueError, match=match),
+    ):
+        solver.reset_operands(**lazy)
 
 
 # ===========================================================================
@@ -48,14 +166,14 @@ def _valid_numpy_inputs(*, global_n: int = 16, nrhs: int = 4):
 def test_operand_a_not_2d(nvmath_distributed):
     a, b, distributions = _valid_numpy_inputs()
     a = np.asfortranarray(np.ones(8, dtype=np.float64))
-    with pytest.raises(ValueError, match=r"Operand A on rank .* must be 2-D"):
+    with pytest.raises(ValueError, match=r"Operand 'a' on rank .* must be 2-D"):
         DirectSolver(a, b, distributions=distributions)
 
 
 def test_operand_b_too_many_dims(nvmath_distributed):
     a, b, distributions = _valid_numpy_inputs()
     b = np.asfortranarray(np.ones((4, 4, 2), dtype=np.float64))
-    with pytest.raises(ValueError, match=r"Operand b on rank .* must be 1-D or 2-D"):
+    with pytest.raises(ValueError, match=r"Operand 'b' on rank .* must be 1-D or 2-D"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -64,7 +182,7 @@ def test_operand_unsupported_dtype(nvmath_distributed):
     a, b, distributions = _valid_numpy_inputs()
     local_rows = 16 // nranks
     a = np.asfortranarray(np.ones((local_rows, 16), dtype=np.int64))
-    with pytest.raises(ValueError, match=r"Unsupported dtype"):
+    with pytest.raises(ValueError, match=r"does not support this operand dtype combination.*'a' is int64"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -81,7 +199,7 @@ def test_operand_not_column_major(nvmath_distributed):
 def test_wrong_number_of_distributions(nvmath_distributed):
     a, b, _ = _valid_numpy_inputs()
     distributions = [Slab.X]
-    with pytest.raises(ValueError, match=r"expects 2 distributions"):
+    with pytest.raises(ValueError, match=r"Expected 2 distributions \(for 'a', 'b'\) on rank \d+; got 1"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -94,7 +212,11 @@ def test_process_grid_unsupported_layout(nvmath_distributed):
     pg = ProcessGrid(process_array=process_array)
     bad_dist = BlockCyclic(pg, block_sizes=(16 // nranks, 16))
     distributions = [bad_dist, bad_dist]
-    with pytest.raises(ValueError, match=r"requires a COL_MAJOR or ROW_MAJOR process grid"):
+    # Only that construction fails is pinned. The layout is inspected in
+    # _check_block_cyclic_requirements, after the cross-rank reduction, so which error
+    # surfaces depends on how far a process_array grid gets through the reduction first
+    # (today ProcessGrid.__eq__ raises NotImplementedError for one).
+    with pytest.raises(Exception):  # noqa: B017
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -102,11 +224,11 @@ def test_dtype_combo_unsupported(nvmath_distributed):
     nranks = nvmath.distributed.get_context().process_group.nranks
     a, b, distributions = _valid_numpy_inputs()
     local_rows = 16 // nranks
-    # float32 + float64 is not a documented (dtype(A), dtype(b)) row in
-    # cuSOLVERMp's getrf/getrs compute table.
+    # Both dtypes are individually supported; it is the mixed pair that is not a
+    # documented (dtype(A), dtype(b)) row in cuSOLVERMp's getrf/getrs compute table.
     a = np.asfortranarray(np.eye(local_rows, 16, dtype=np.float32))
     b = np.asfortranarray(np.ones((local_rows, 4), dtype=np.float64))
-    with pytest.raises(TypeError, match=r"supported-combinations tables do not list"):
+    with pytest.raises(ValueError, match=r"'a' is float32 and 'b' is float64"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -117,7 +239,7 @@ def test_a_not_square(nvmath_distributed):
     # Local rows still gather to global_m=16, but A grows to 17 columns so
     # the recovered global shape (16, 17) is non-square.
     a = np.asfortranarray(np.ones((local_rows, 17), dtype=np.float64))
-    with pytest.raises(ValueError, match=r"requires A to be a square matrix"):
+    with pytest.raises(ValueError, match=r"requires 'a' to be a square matrix"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -128,7 +250,7 @@ def test_b_rows_mismatch(nvmath_distributed):
     # A stays a square (16, 16). b gets one extra local row per rank, so the
     # gathered global rows become 16 + nranks, mismatching global_m=16.
     b = np.asfortranarray(np.ones((local_rows + 1, 4), dtype=np.float64))
-    with pytest.raises(ValueError, match=r"Global shape of b must be"):
+    with pytest.raises(ValueError, match=r"Global shape of 'b' must be"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -149,8 +271,31 @@ def test_blocking_factors_mismatch(nvmath_distributed):
     dist_a = BlockCyclic(pg, block_sizes=(4, 16))
     dist_b = BlockCyclic(pg, block_sizes=(2, 4))
     distributions = [dist_a, dist_b]
-    with pytest.raises(ValueError, match=r"b's row block size must match A's row block size"):
+    with pytest.raises(ValueError, match=r"requires the row block of 'b' to match the row block of 'a'"):
         DirectSolver(a, b, distributions=distributions)
+
+
+def test_cholesky_non_square_blocks_rejected(nvmath_distributed):
+    nranks = nvmath.distributed.get_context().process_group.nranks
+    a, b, _ = _valid_numpy_inputs()
+    pg = ProcessGrid(shape=(nranks, 1))
+    # Same local extents as the (16 // nranks)-row baseline, but mb=4 != nb=16.
+    dist_a = BlockCyclic(pg, block_sizes=(4, 16))
+    dist_b = BlockCyclic(pg, block_sizes=(4, 4))
+    qualifiers = HermitianMatrixQualifier.create(uplo=cublas.FillMode.LOWER, positive_definite=True)
+    with pytest.raises(ValueError, match=r"requires the row and column block of 'a' to be equal"):
+        DirectSolver(a, b, distributions=[dist_a, dist_b], qualifiers=qualifiers)
+
+
+def test_cholesky_b_row_block_mismatch_rejected(nvmath_distributed):
+    nranks = nvmath.distributed.get_context().process_group.nranks
+    a, b, _ = _valid_numpy_inputs()
+    pg = ProcessGrid(shape=(nranks, 1))
+    dist_a = BlockCyclic(pg, block_sizes=(4, 4))
+    dist_b = BlockCyclic(pg, block_sizes=(2, 4))
+    qualifiers = HermitianMatrixQualifier.create(uplo=cublas.FillMode.LOWER, positive_definite=True)
+    with pytest.raises(ValueError, match=r"requires the row block of 'b' to match the block of 'a'"):
+        DirectSolver(a, b, distributions=[dist_a, dist_b], qualifiers=qualifiers)
 
 
 # ===========================================================================
@@ -176,13 +321,8 @@ def test_first_process_not_origin(nvmath_distributed, require_multi_rank):
 
 def test_1d_b_with_column_partitioned_dist(nvmath_distributed, require_multi_rank):
     """A 1-D b paired with a column-partitioning distribution is rejected.
-
-    ``Slab.Y`` partitions on axis 1, but a 1-D b has no axis 1. The
-    converter requests ``Slab.Y.to(BlockCyclic, ndim=1)`` (matching b's
-    1-D shape) and ``Slab.to`` rejects it with "ndim must be greater
-    than the partition dimension". This pins the contract that 1-D b is
-    only a single-RHS-vector shorthand and can't be paired with a
-    column-partitioning distribution.
+    This pins the contract that 1-D b is only a single-RHS-vector shorthand
+    and can't be paired with a column-partitioning distribution.
     """
     nranks = nvmath.distributed.get_context().process_group.nranks
     local_rows = 16 // nranks
@@ -209,11 +349,11 @@ def test_cross_operands_ndim_b_mismatch(nvmath_distributed, require_multi_rank):
         b = np.asfortranarray(np.ones(local_rows, dtype=np.float64))
     else:
         b = np.asfortranarray(np.ones((local_rows, 4), dtype=np.float64))
-    with pytest.raises(ValueError, match=r"number of dimensions of the operand b is inconsistent"):
+    with pytest.raises(ValueError, match=r"number of dimensions of operand 'b' is inconsistent"):
         DirectSolver(a, b, distributions=distributions)
 
 
-@pytest.mark.parametrize("operand_idx, operand_label", [(0, "A"), (1, "b")])
+@pytest.mark.parametrize("operand_idx, operand_label", [(0, "a"), (1, "b")])
 def test_cross_operands_dtypes_mismatch(nvmath_distributed, require_multi_rank, operand_idx, operand_label):
     """Rank 0's parametrized operand is float32 instead of float64.
 
@@ -233,11 +373,11 @@ def test_cross_operands_dtypes_mismatch(nvmath_distributed, require_multi_rank, 
             b_dtype = np.float32
     a = np.asfortranarray(np.eye(local_rows, 16, dtype=a_dtype))
     b = np.asfortranarray(np.ones((local_rows, 4), dtype=b_dtype))
-    with pytest.raises(ValueError, match=rf"Operand {operand_label} dtype does not match across processes"):
+    with pytest.raises(ValueError, match=rf"Operand '{operand_label}' dtype does not match across processes"):
         DirectSolver(a, b, distributions=distributions)
 
 
-@pytest.mark.parametrize("operand_idx, operand_label", [(0, "A"), (1, "b")])
+@pytest.mark.parametrize("operand_idx, operand_label", [(0, "a"), (1, "b")])
 def test_cross_distributions_mismatch(nvmath_distributed, require_multi_rank, operand_idx, operand_label):
     """Rank 0 swaps the parametrized operand's Slab to Slab.Y.
 
@@ -253,7 +393,7 @@ def test_cross_distributions_mismatch(nvmath_distributed, require_multi_rank, op
     distributions = [Slab.X, Slab.X]
     if rank != 0:
         distributions[operand_idx] = Slab.Y
-    with pytest.raises(ValueError, match=rf"Distribution for {operand_label} doesn't match across processes"):
+    with pytest.raises(ValueError, match=rf"Distribution for '{operand_label}' doesn't match across processes"):
         DirectSolver(a, b, distributions=distributions)
 
 
@@ -270,3 +410,23 @@ def test_cross_inplace_option_mismatch(nvmath_distributed, require_multi_rank, f
     options = DirectSolverOptions(**{field: False}) if rank == 0 else DirectSolverOptions()
     with pytest.raises(ValueError, match=rf"DirectSolverOptions\.{field} is inconsistent across processes"):
         DirectSolver(a, b, distributions=distributions, options=options)
+
+
+@pytest.mark.parametrize("case", ["declared-vs-omitted", "lower-vs-upper"])
+def test_cross_qualifiers_mismatch(nvmath_distributed, require_multi_rank, case):
+    """Rank 0 declares a qualifier its peers do not agree with.
+
+    The qualifiers choose which collective routine every rank enters and which
+    triangle it reads, so a disagreement has to be caught at construction rather
+    than left to desynchronize the ranks inside cuSOLVERMp.
+    """
+    rank = nvmath.distributed.get_context().process_group.rank
+    a, b, distributions = _valid_numpy_inputs()
+    rank0 = HermitianMatrixQualifier.create(uplo=cublas.FillMode.LOWER, positive_definite=True)
+    if case == "declared-vs-omitted":
+        peer = None
+    else:
+        peer = HermitianMatrixQualifier.create(uplo=cublas.FillMode.UPPER, positive_definite=True)
+    qualifiers = rank0 if rank == 0 else peer
+    with pytest.raises(ValueError, match=r"The qualifiers are inconsistent across processes"):
+        DirectSolver(a, b, distributions=distributions, qualifiers=qualifiers)

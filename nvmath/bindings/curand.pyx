@@ -2,13 +2,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 12.0.1 to 13.2.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport intptr_t
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
 cimport cpython
 from cpython.memoryview cimport PyMemoryView_FromMemory
-
-from enum import IntEnum as _IntEnum
 
 import numpy as _numpy
 
@@ -17,10 +25,8 @@ import numpy as _numpy
 # Enum
 ###############################################################################
 
-class Status(_IntEnum):
+class Status(_cyb_IntEnum):
     """
-    CURAND function call status types
-
     See `curandStatus`.
     """
     SUCCESS = CURAND_STATUS_SUCCESS
@@ -37,10 +43,8 @@ class Status(_IntEnum):
     ARCH_MISMATCH = CURAND_STATUS_ARCH_MISMATCH
     INTERNAL_ERROR = CURAND_STATUS_INTERNAL_ERROR
 
-class RngType(_IntEnum):
+class RngType(_cyb_IntEnum):
     """
-    CURAND generator types
-
     See `curandRngType`.
     """
     TEST = CURAND_RNG_TEST
@@ -56,10 +60,8 @@ class RngType(_IntEnum):
     QUASI_SOBOL64 = CURAND_RNG_QUASI_SOBOL64
     QUASI_SCRAMBLED_SOBOL64 = CURAND_RNG_QUASI_SCRAMBLED_SOBOL64
 
-class Ordering(_IntEnum):
+class Ordering(_cyb_IntEnum):
     """
-    CURAND ordering of results in memory
-
     See `curandOrdering`.
     """
     PSEUDO_BEST = CURAND_ORDERING_PSEUDO_BEST
@@ -69,10 +71,8 @@ class Ordering(_IntEnum):
     PSEUDO_DYNAMIC = CURAND_ORDERING_PSEUDO_DYNAMIC
     QUASI_DEFAULT = CURAND_ORDERING_QUASI_DEFAULT
 
-class DirectionVectorSet(_IntEnum):
+class DirectionVectorSet(_cyb_IntEnum):
     """
-    CURAND choice of direction vector set
-
     See `curandDirectionVectorSet`.
     """
     DIRECTION_VECTORS_32_JOEKUO6 = CURAND_DIRECTION_VECTORS_32_JOEKUO6
@@ -80,7 +80,7 @@ class DirectionVectorSet(_IntEnum):
     DIRECTION_VECTORS_64_JOEKUO6 = CURAND_DIRECTION_VECTORS_64_JOEKUO6
     SCRAMBLED_DIRECTION_VECTORS_64_JOEKUO6 = CURAND_SCRAMBLED_DIRECTION_VECTORS_64_JOEKUO6
 
-class Method(_IntEnum):
+class Method(_cyb_IntEnum):
     """
     See `curandMethod`.
     """
@@ -128,16 +128,7 @@ cpdef inline check_status(int status):
 ###############################################################################
 
 cpdef intptr_t create_generator(int rng_type) except? 0:
-    """Create new random number generator.
-
-    Args:
-        rng_type (RngType): Type of generator to create.
-
-    Returns:
-        intptr_t: Pointer to generator.
-
-    .. seealso:: `curandCreateGenerator`
-    """
+    """See `curandCreateGenerator`."""
     cdef Generator generator
     with nogil:
         __status__ = curandCreateGenerator(&generator, <_RngType>rng_type)
@@ -146,16 +137,7 @@ cpdef intptr_t create_generator(int rng_type) except? 0:
 
 
 cpdef intptr_t create_generator_host(int rng_type) except? 0:
-    """Create new host CPU random number generator.
-
-    Args:
-        rng_type (RngType): Type of generator to create.
-
-    Returns:
-        intptr_t: Pointer to generator.
-
-    .. seealso:: `curandCreateGeneratorHost`
-    """
+    """See `curandCreateGeneratorHost`."""
     cdef Generator generator
     with nogil:
         __status__ = curandCreateGeneratorHost(&generator, <_RngType>rng_type)
@@ -164,26 +146,14 @@ cpdef intptr_t create_generator_host(int rng_type) except? 0:
 
 
 cpdef destroy_generator(intptr_t generator):
-    """Destroy an existing generator.
-
-    Args:
-        generator (intptr_t): Generator to destroy.
-
-    .. seealso:: `curandDestroyGenerator`
-    """
+    """See `curandDestroyGenerator`."""
     with nogil:
         __status__ = curandDestroyGenerator(<Generator>generator)
     check_status(__status__)
 
 
 cpdef int get_version() except? -1:
-    """Return the version number of the library.
-
-    Returns:
-        int: CURAND library version.
-
-    .. seealso:: `curandGetVersion`
-    """
+    """See `curandGetVersion`."""
     cdef int version
     with nogil:
         __status__ = curandGetVersion(&version)
@@ -192,16 +162,7 @@ cpdef int get_version() except? -1:
 
 
 cpdef int get_property(int type) except? -1:
-    """Return the value of the curand property.
-
-    Args:
-        type (int): CUDA library property.
-
-    Returns:
-        int: integer value for the requested property.
-
-    .. seealso:: `curandGetProperty`
-    """
+    """See `curandGetProperty`."""
     cdef int value
     with nogil:
         __status__ = curandGetProperty(<LibraryPropertyType>type, &value)
@@ -210,272 +171,142 @@ cpdef int get_property(int type) except? -1:
 
 
 cpdef set_stream(intptr_t generator, intptr_t stream):
-    """Set the current stream for CURAND kernel launches.
-
-    Args:
-        generator (intptr_t): Generator to modify.
-        stream (intptr_t): Stream to use or ``NULL`` for null stream.
-
-    .. seealso:: `curandSetStream`
-    """
+    """See `curandSetStream`."""
     with nogil:
         __status__ = curandSetStream(<Generator>generator, <Stream>stream)
     check_status(__status__)
 
 
 cpdef set_pseudo_random_generator_seed(intptr_t generator, unsigned long long seed):
-    """Set the seed value of the pseudo-random number generator.
-
-    Args:
-        generator (intptr_t): Generator to modify.
-        seed (unsigned long long): Seed value.
-
-    .. seealso:: `curandSetPseudoRandomGeneratorSeed`
-    """
+    """See `curandSetPseudoRandomGeneratorSeed`."""
     with nogil:
         __status__ = curandSetPseudoRandomGeneratorSeed(<Generator>generator, seed)
     check_status(__status__)
 
 
 cpdef set_generator_offset(intptr_t generator, unsigned long long offset):
-    """Set the absolute offset of the pseudo or quasirandom number generator.
-
-    Args:
-        generator (intptr_t): Generator to modify.
-        offset (unsigned long long): Absolute offset position.
-
-    .. seealso:: `curandSetGeneratorOffset`
-    """
+    """See `curandSetGeneratorOffset`."""
     with nogil:
         __status__ = curandSetGeneratorOffset(<Generator>generator, offset)
     check_status(__status__)
 
 
 cpdef set_generator_ordering(intptr_t generator, int order):
-    """Set the ordering of results of the pseudo or quasirandom number generator.
-
-    Args:
-        generator (intptr_t): Generator to modify.
-        order (Ordering): Ordering of results.
-
-    .. seealso:: `curandSetGeneratorOrdering`
-    """
+    """See `curandSetGeneratorOrdering`."""
     with nogil:
         __status__ = curandSetGeneratorOrdering(<Generator>generator, <_Ordering>order)
     check_status(__status__)
 
 
 cpdef set_quasi_random_generator_dimensions(intptr_t generator, unsigned int num_dimensions):
-    """Set the number of dimensions.
-
-    Args:
-        generator (intptr_t): Generator to modify.
-        num_dimensions (unsigned int): Number of dimensions.
-
-    .. seealso:: `curandSetQuasiRandomGeneratorDimensions`
-    """
+    """See `curandSetQuasiRandomGeneratorDimensions`."""
     with nogil:
         __status__ = curandSetQuasiRandomGeneratorDimensions(<Generator>generator, num_dimensions)
     check_status(__status__)
 
 
 cpdef generate(intptr_t generator, intptr_t output_ptr, size_t num):
-    """Generate 32-bit pseudo or quasirandom numbers.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        num (size_t): Number of random 32-bit values to generate.
-
-    .. seealso:: `curandGenerate`
-    """
+    """See `curandGenerate`."""
     with nogil:
         __status__ = curandGenerate(<Generator>generator, <unsigned int*>output_ptr, num)
     check_status(__status__)
 
 
 cpdef generate_long_long(intptr_t generator, intptr_t output_ptr, size_t num):
-    """Generate 64-bit quasirandom numbers.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        num (size_t): Number of random 64-bit values to generate.
-
-    .. seealso:: `curandGenerateLongLong`
-    """
+    """See `curandGenerateLongLong`."""
     with nogil:
         __status__ = curandGenerateLongLong(<Generator>generator, <unsigned long long*>output_ptr, num)
     check_status(__status__)
 
 
 cpdef generate_uniform(intptr_t generator, intptr_t output_ptr, size_t num):
-    """Generate uniformly distributed floats.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        num (size_t): Number of floats to generate.
-
-    .. seealso:: `curandGenerateUniform`
-    """
+    """See `curandGenerateUniform`."""
     with nogil:
         __status__ = curandGenerateUniform(<Generator>generator, <float*>output_ptr, num)
     check_status(__status__)
 
 
 cpdef generate_uniform_double(intptr_t generator, intptr_t output_ptr, size_t num):
-    """Generate uniformly distributed doubles.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        num (size_t): Number of doubles to generate.
-
-    .. seealso:: `curandGenerateUniformDouble`
-    """
+    """See `curandGenerateUniformDouble`."""
     with nogil:
         __status__ = curandGenerateUniformDouble(<Generator>generator, <double*>output_ptr, num)
     check_status(__status__)
 
 
 cpdef generate_normal(intptr_t generator, intptr_t output_ptr, size_t n, float mean, float stddev):
-    """Generate normally distributed doubles.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        n (size_t): Number of floats to generate.
-        mean (float): Mean of normal distribution.
-        stddev (float): Standard deviation of normal distribution.
-
-    .. seealso:: `curandGenerateNormal`
-    """
+    """See `curandGenerateNormal`."""
     with nogil:
         __status__ = curandGenerateNormal(<Generator>generator, <float*>output_ptr, n, mean, stddev)
     check_status(__status__)
 
 
 cpdef generate_normal_double(intptr_t generator, intptr_t output_ptr, size_t n, double mean, double stddev):
-    """Generate normally distributed doubles.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        n (size_t): Number of doubles to generate.
-        mean (double): Mean of normal distribution.
-        stddev (double): Standard deviation of normal distribution.
-
-    .. seealso:: `curandGenerateNormalDouble`
-    """
+    """See `curandGenerateNormalDouble`."""
     with nogil:
         __status__ = curandGenerateNormalDouble(<Generator>generator, <double*>output_ptr, n, mean, stddev)
     check_status(__status__)
 
 
 cpdef generate_log_normal(intptr_t generator, intptr_t output_ptr, size_t n, float mean, float stddev):
-    """Generate log-normally distributed floats.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        n (size_t): Number of floats to generate.
-        mean (float): Mean of associated normal distribution.
-        stddev (float): Standard deviation of associated normal distribution.
-
-    .. seealso:: `curandGenerateLogNormal`
-    """
+    """See `curandGenerateLogNormal`."""
     with nogil:
         __status__ = curandGenerateLogNormal(<Generator>generator, <float*>output_ptr, n, mean, stddev)
     check_status(__status__)
 
 
 cpdef generate_log_normal_double(intptr_t generator, intptr_t output_ptr, size_t n, double mean, double stddev):
-    """Generate log-normally distributed doubles.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        n (size_t): Number of doubles to generate.
-        mean (double): Mean of normal distribution.
-        stddev (double): Standard deviation of normal distribution.
-
-    .. seealso:: `curandGenerateLogNormalDouble`
-    """
+    """See `curandGenerateLogNormalDouble`."""
     with nogil:
         __status__ = curandGenerateLogNormalDouble(<Generator>generator, <double*>output_ptr, n, mean, stddev)
     check_status(__status__)
 
 
-cpdef create_poisson_distribution(double lambda_, intptr_t discrete_distribution):
-    """Construct the histogram array for a Poisson distribution.
-
-    Args:
-        lambda_ (double): lambda for the Poisson distribution.
-        discrete_distribution (intptr_t): pointer to the histogram in device memory.
-
-    .. seealso:: `curandCreatePoissonDistribution`
-    """
+cpdef intptr_t create_poisson_distribution(double lambda_) except? 0:
+    """See `curandCreatePoissonDistribution`."""
+    cdef DiscreteDistribution discrete_distribution
     with nogil:
-        __status__ = curandCreatePoissonDistribution(lambda_, <DiscreteDistribution*>discrete_distribution)
+        __status__ = curandCreatePoissonDistribution(lambda_, &discrete_distribution)
     check_status(__status__)
+    return <intptr_t>discrete_distribution
 
 
 cpdef destroy_distribution(intptr_t discrete_distribution):
-    """Destroy the histogram array for a discrete distribution (e.g. Poisson).
-
-    Args:
-        discrete_distribution (intptr_t): pointer to device memory where the histogram is stored.
-
-    .. seealso:: `curandDestroyDistribution`
-    """
+    """See `curandDestroyDistribution`."""
     with nogil:
         __status__ = curandDestroyDistribution(<DiscreteDistribution>discrete_distribution)
     check_status(__status__)
 
 
 cpdef generate_poisson(intptr_t generator, intptr_t output_ptr, size_t n, double lambda_):
-    """Generate Poisson-distributed unsigned ints.
-
-    Args:
-        generator (intptr_t): Generator to use.
-        output_ptr (intptr_t): Pointer to device memory to store CUDA-generated results, or Pointer to host memory to store CPU-generated results.
-        n (size_t): Number of unsigned ints to generate.
-        lambda_ (double): lambda for the Poisson distribution.
-
-    .. seealso:: `curandGeneratePoisson`
-    """
+    """See `curandGeneratePoisson`."""
     with nogil:
         __status__ = curandGeneratePoisson(<Generator>generator, <unsigned int*>output_ptr, n, lambda_)
     check_status(__status__)
 
 
 cpdef generate_poisson_method(intptr_t generator, intptr_t output_ptr, size_t n, double lambda_, int method):
+    """See `curandGeneratePoissonMethod`."""
     with nogil:
         __status__ = curandGeneratePoissonMethod(<Generator>generator, <unsigned int*>output_ptr, n, lambda_, <_Method>method)
     check_status(__status__)
 
 
 cpdef generate_binomial(intptr_t generator, intptr_t output_ptr, size_t num, unsigned int n, double p):
+    """See `curandGenerateBinomial`."""
     with nogil:
         __status__ = curandGenerateBinomial(<Generator>generator, <unsigned int*>output_ptr, num, n, p)
     check_status(__status__)
 
 
 cpdef generate_binomial_method(intptr_t generator, intptr_t output_ptr, size_t num, unsigned int n, double p, int method):
+    """See `curandGenerateBinomialMethod`."""
     with nogil:
         __status__ = curandGenerateBinomialMethod(<Generator>generator, <unsigned int*>output_ptr, num, n, p, <_Method>method)
     check_status(__status__)
 
 
 cpdef generate_seeds(intptr_t generator):
-    """Setup starting states.
-
-    Args:
-        generator (intptr_t): Generator to update.
-
-    .. seealso:: `curandGenerateSeeds`
-    """
+    """See `curandGenerateSeeds`."""
     with nogil:
         __status__ = curandGenerateSeeds(<Generator>generator)
     check_status(__status__)
@@ -571,3 +402,4 @@ cpdef get_direction_vectors64(int set_, size_t size):
     cdef object buf = PyMemoryView_FromMemory(
         <char*><intptr_t>vec, size * sizeof(curandDirectionVectors64_t), cpython.PyBUF_READ)
     return _numpy.ndarray((size, 64,), buffer=buf, dtype=_numpy.uint64)
+del _cyb_IntEnum

@@ -2,69 +2,69 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import _cython_3_2_5
+import _cython_3_3_1
 import enum
 from typing import Any, Callable, ClassVar
 
 __pyx_capi__: dict
 __test__: dict
-check_status: _cython_3_2_5.cython_function_or_method
-create: _cython_3_2_5.cython_function_or_method
-destroy: _cython_3_2_5.cython_function_or_method
-estimate1d: _cython_3_2_5.cython_function_or_method
-estimate2d: _cython_3_2_5.cython_function_or_method
-estimate3d: _cython_3_2_5.cython_function_or_method
-estimate_many: _cython_3_2_5.cython_function_or_method
-exec_c2c: _cython_3_2_5.cython_function_or_method
-exec_c2r: _cython_3_2_5.cython_function_or_method
-exec_d2z: _cython_3_2_5.cython_function_or_method
-exec_r2c: _cython_3_2_5.cython_function_or_method
-exec_z2d: _cython_3_2_5.cython_function_or_method
-exec_z2z: _cython_3_2_5.cython_function_or_method
-get_plan_property_int64: _cython_3_2_5.cython_function_or_method
-get_property: _cython_3_2_5.cython_function_or_method
-get_size: _cython_3_2_5.cython_function_or_method
-get_size1d: _cython_3_2_5.cython_function_or_method
-get_size2d: _cython_3_2_5.cython_function_or_method
-get_size3d: _cython_3_2_5.cython_function_or_method
-get_size_many: _cython_3_2_5.cython_function_or_method
-get_size_many64: _cython_3_2_5.cython_function_or_method
-get_version: _cython_3_2_5.cython_function_or_method
-make_plan1d: _cython_3_2_5.cython_function_or_method
-make_plan2d: _cython_3_2_5.cython_function_or_method
-make_plan3d: _cython_3_2_5.cython_function_or_method
-make_plan_many: _cython_3_2_5.cython_function_or_method
-make_plan_many64: _cython_3_2_5.cython_function_or_method
-plan1d: _cython_3_2_5.cython_function_or_method
-plan2d: _cython_3_2_5.cython_function_or_method
-plan3d: _cython_3_2_5.cython_function_or_method
-plan_many: _cython_3_2_5.cython_function_or_method
-reset_plan_property: _cython_3_2_5.cython_function_or_method
-set_auto_allocation: _cython_3_2_5.cython_function_or_method
-set_plan_property_int64: _cython_3_2_5.cython_function_or_method
-set_stream: _cython_3_2_5.cython_function_or_method
-set_work_area: _cython_3_2_5.cython_function_or_method
-xt_clear_callback: _cython_3_2_5.cython_function_or_method
-xt_exec: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor_c2c: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor_c2r: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor_d2z: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor_r2c: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor_z2d: _cython_3_2_5.cython_function_or_method
-xt_exec_descriptor_z2z: _cython_3_2_5.cython_function_or_method
-xt_free: _cython_3_2_5.cython_function_or_method
-xt_get_size_many: _cython_3_2_5.cython_function_or_method
-xt_make_plan_many: _cython_3_2_5.cython_function_or_method
-xt_malloc: _cython_3_2_5.cython_function_or_method
-xt_memcpy: _cython_3_2_5.cython_function_or_method
-xt_query_plan: _cython_3_2_5.cython_function_or_method
-xt_set_callback_shared_size: _cython_3_2_5.cython_function_or_method
-xt_set_gpus: _cython_3_2_5.cython_function_or_method
-xt_set_jit_callback: _cython_3_2_5.cython_function_or_method
-xt_set_subformat_default: _cython_3_2_5.cython_function_or_method
-xt_set_work_area: _cython_3_2_5.cython_function_or_method
-xt_set_work_area_policy: _cython_3_2_5.cython_function_or_method
+check_status: _cython_3_3_1.cython_function_or_method
+create: _cython_3_3_1.cython_function_or_method
+destroy: _cython_3_3_1.cython_function_or_method
+estimate1d: _cython_3_3_1.cython_function_or_method
+estimate2d: _cython_3_3_1.cython_function_or_method
+estimate3d: _cython_3_3_1.cython_function_or_method
+estimate_many: _cython_3_3_1.cython_function_or_method
+exec_c2c: _cython_3_3_1.cython_function_or_method
+exec_c2r: _cython_3_3_1.cython_function_or_method
+exec_d2z: _cython_3_3_1.cython_function_or_method
+exec_r2c: _cython_3_3_1.cython_function_or_method
+exec_z2d: _cython_3_3_1.cython_function_or_method
+exec_z2z: _cython_3_3_1.cython_function_or_method
+get_plan_property_int64: _cython_3_3_1.cython_function_or_method
+get_property: _cython_3_3_1.cython_function_or_method
+get_size: _cython_3_3_1.cython_function_or_method
+get_size1d: _cython_3_3_1.cython_function_or_method
+get_size2d: _cython_3_3_1.cython_function_or_method
+get_size3d: _cython_3_3_1.cython_function_or_method
+get_size_many: _cython_3_3_1.cython_function_or_method
+get_size_many64: _cython_3_3_1.cython_function_or_method
+get_version: _cython_3_3_1.cython_function_or_method
+make_plan1d: _cython_3_3_1.cython_function_or_method
+make_plan2d: _cython_3_3_1.cython_function_or_method
+make_plan3d: _cython_3_3_1.cython_function_or_method
+make_plan_many: _cython_3_3_1.cython_function_or_method
+make_plan_many64: _cython_3_3_1.cython_function_or_method
+plan1d: _cython_3_3_1.cython_function_or_method
+plan2d: _cython_3_3_1.cython_function_or_method
+plan3d: _cython_3_3_1.cython_function_or_method
+plan_many: _cython_3_3_1.cython_function_or_method
+reset_plan_property: _cython_3_3_1.cython_function_or_method
+set_auto_allocation: _cython_3_3_1.cython_function_or_method
+set_plan_property_int64: _cython_3_3_1.cython_function_or_method
+set_stream: _cython_3_3_1.cython_function_or_method
+set_work_area: _cython_3_3_1.cython_function_or_method
+xt_clear_callback: _cython_3_3_1.cython_function_or_method
+xt_exec: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor_c2c: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor_c2r: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor_d2z: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor_r2c: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor_z2d: _cython_3_3_1.cython_function_or_method
+xt_exec_descriptor_z2z: _cython_3_3_1.cython_function_or_method
+xt_free: _cython_3_3_1.cython_function_or_method
+xt_get_size_many: _cython_3_3_1.cython_function_or_method
+xt_make_plan_many: _cython_3_3_1.cython_function_or_method
+xt_malloc: _cython_3_3_1.cython_function_or_method
+xt_memcpy: _cython_3_3_1.cython_function_or_method
+xt_query_plan: _cython_3_3_1.cython_function_or_method
+xt_set_callback_shared_size: _cython_3_3_1.cython_function_or_method
+xt_set_gpus: _cython_3_3_1.cython_function_or_method
+xt_set_jit_callback: _cython_3_3_1.cython_function_or_method
+xt_set_subformat_default: _cython_3_3_1.cython_function_or_method
+xt_set_work_area: _cython_3_3_1.cython_function_or_method
+xt_set_work_area_policy: _cython_3_3_1.cython_function_or_method
 
 class Compatibility(enum.IntEnum):
     """
@@ -108,6 +108,8 @@ class Property(enum.IntEnum):
     See `cufftProperty`.
     """
     __new__: ClassVar[Callable] = ...
+    BLUESTEIN_ONLY: ClassVar[Property] = ...
+    DISABLE_FMA: ClassVar[Property] = ...
     MAX_NUM_HOST_THREADS: ClassVar[Property] = ...
     PATIENT_JIT: ClassVar[Property] = ...
     _generate_next_value_: ClassVar[Callable] = ...

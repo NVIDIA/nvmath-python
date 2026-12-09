@@ -11,16 +11,28 @@ import pytest
 
 from nvmath.bindings import cublasLt as cublaslt
 from nvmath.linalg._internal.layout import BLASMatrixTraits, BLASMMTraitsView, InputMMTraits
+from nvmath.linalg.generic import DiagonalMatrixQualifier
 from nvmath.linalg.generic._configuration.layout import (
     is_supported_gemm_layout,
     is_supported_symm_layout_left,
     is_supported_symm_layout_right,
     is_supported_trmm_layout_left,
     is_supported_trmm_layout_right,
+    vector_to_square,
 )
 
 COL = cublaslt.Order.COL
 ROW = cublaslt.Order.ROW
+
+
+def test_vector_to_square_rejects_non_vector_diagonal_layout():
+    qualifier = DiagonalMatrixQualifier.create()
+
+    with pytest.raises(ValueError):
+        vector_to_square((2, 3), (3, 1), qualifier)
+
+    with pytest.raises(ValueError):
+        vector_to_square((4,), (1, 2), qualifier)
 
 
 def create_blas_view_transformation_lookup(layout_checker=None, logger=None):

@@ -2,32 +2,43 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from nvmath.bindings.cublas import ComputeType  # type: ignore
+from nvmath._utils import module_init_force_cupy_lib_load
 
-from . import advanced
-from .generic import (
-    DiagonalMatrixQualifier,
+# Must precede submodule imports: dlopen NVIDIA libs before any transitive
+# import can load cupy (cupy#9127).
+module_init_force_cupy_lib_load()
+
+from nvmath.bindings.cublas import ComputeType  # type: ignore  # noqa: E402
+
+from . import advanced  # noqa: E402
+from .generic import (  # noqa: E402
     DiagType,
     ExecutionCPU,
     ExecutionCUDA,
     FillMode,
-    GeneralMatrixQualifier,
-    HermitianMatrixQualifier,
     InvalidMatmulState,
     Matmul,
     MatmulOptions,
-    MatrixQualifier,
     SideMode,
-    SymmetricMatrixQualifier,
-    TriangularMatrixQualifier,
     matmul,
-    matrix_qualifiers_dtype,
 )
-from .generic.solvermod import (
+from .generic.solvermod import (  # noqa: E402
     DirectSolver,
     DirectSolverOptions,
+    FactorizeInfo,
     InvalidDirectSolverState,
     direct_solver,
+)
+
+# Kept ahead of .generic, whose submodules import from here.
+from .qualifiers import (  # noqa: E402
+    DiagonalMatrixQualifier,
+    GeneralMatrixQualifier,
+    HermitianMatrixQualifier,
+    MatrixQualifier,
+    SymmetricMatrixQualifier,
+    TriangularMatrixQualifier,
+    matrix_qualifiers_dtype,
 )
 
 __all__ = [
@@ -36,6 +47,7 @@ __all__ = [
     "DiagonalMatrixQualifier",
     "ExecutionCPU",
     "ExecutionCUDA",
+    "FactorizeInfo",
     "GeneralMatrixQualifier",
     "HermitianMatrixQualifier",
     "InvalidMatmulState",

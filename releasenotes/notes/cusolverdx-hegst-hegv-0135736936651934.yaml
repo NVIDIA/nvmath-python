@@ -1,0 +1,29 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary:
+#api:
+#  - Backward incompatible changes
+features:
+#  - Non-breaking additions or performance improvements
+  - |
+    The ``Solver`` device API now exposes the cuSOLVERDx ``'hegst'`` and
+    ``'hegv'`` functions, adding reduction of a Hermitian-definite generalized
+    eigenproblem to standard form and the generalized eigenvalue solver for
+    Hermitian dense matrices. They require libmathdx 0.4.2 or later
+    (CUDA Toolkit 13).
+  - |
+    The new ``eig_type`` parameter of ``Solver`` selects the form of the
+    Hermitian-definite generalized eigenproblem solved by ``'hegst'`` and
+    ``'hegv'``, matching LAPACK's ``itype``. It defaults to ``1``.
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations
+#fixes:
+#  - Bug fixes only
+#issues:
+#  - Known issues that are not yet fixed
+#security:
+#  - Non-breaking fixes of security issues
+# doc:
+#  - Notable documentation changes

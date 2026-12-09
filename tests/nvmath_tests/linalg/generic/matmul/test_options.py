@@ -9,14 +9,12 @@ import pytest
 import nvmath
 from nvmath.bindings import cublas
 from nvmath.internal.tensor_wrapper import maybe_register_package
-from nvmath.linalg.generic import Matmul, MatmulOptions, matmul
+from nvmath.linalg.generic import ExecutionCUDA, Matmul, MatmulOptions, matmul
 
 from ...utils import assert_tensors_equal, is_torch_available, sample_matrix
 from . import NVPL_AVAILABLE
 
 try:
-    import cupy_backends.cuda
-
     maybe_register_package("cupy")
     HAS_CUPY = True
 except ModuleNotFoundError:
@@ -323,14 +321,11 @@ def test_device_id():
     check_matmul_with_options(10, options, use_cuda=False)
 
 
-@pytest.mark.skip(reason="The generic matmul API uses ExecutionCUDA instead of MatmulOptions for execution space.")
 def test_invalid_device_id():
     """
     Tests if specifying negative device id raises an error
     """
-    if not HAS_CUPY:
-        pytest.skip("cupy is required for this test")
-
-    options = MatmulOptions(device_id=-1)
-    with pytest.raises((RuntimeError, cupy_backends.cuda.api.runtime.CUDARuntimeError, ValueError), match="device"):
-        check_matmul_with_options(10, options)
+    a = b = sample_matrix("numpy", "float32", (10, 10), use_cuda=False)
+    execution = ExecutionCUDA(device_id=-1)
+    with pytest.raises(ValueError, match="^device_id must be >= 0, got -1$"):
+        matmul(a, b, execution=execution)

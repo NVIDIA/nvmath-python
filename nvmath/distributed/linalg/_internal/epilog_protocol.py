@@ -17,13 +17,15 @@ __all__ = [
     "EpilogOutputHandler",
 ]
 
+import logging
 import math
 from abc import abstractmethod
 from typing import Protocol, runtime_checkable
 
+from nvmath._internal._strides_helpers import compute_axis_order, compute_strides
 from nvmath.bindings import cublasMp  # type: ignore
 from nvmath.internal import typemaps
-from nvmath.linalg._internal.utils import axis_order_in_memory, calculate_strides, check_batch_tileable
+from nvmath.linalg._internal.utils import check_batch_tileable
 
 Epilog = cublasMp.MatmulEpilogue
 
@@ -86,6 +88,17 @@ class EpilogInputHandler(Protocol):
         """
         raise NotImplementedError
 
+    @abstractmethod
+    def reset(self, mm_desc_ifc):
+        """
+        Reset the matmul descriptor attributes set by this handler to their default values.
+
+        Args:
+            mm_desc_ifc: The MM descriptor to update, provided
+                as a MatmulDescInterface object.
+        """
+        raise NotImplementedError
+
 
 @runtime_checkable
 class EpilogOutputHandler(Protocol):
@@ -139,6 +152,17 @@ class EpilogOutputHandler(Protocol):
         """
         raise NotImplementedError
 
+    @abstractmethod
+    def reset(self, mm_desc_ifc):
+        """
+        Reset the matmul descriptor attributes set by this handler to their default values.
+
+        Args:
+            mm_desc_ifc: The MM descriptor to update, provided
+                as a MatmulDescInterface object.
+        """
+        raise NotImplementedError
+
 
 class BiasHandler(EpilogInputHandler):
     def __init__(self, logger, mm_traits, enumerator, c_dtype_name, d_dtype_name, aux_dtype_name):
@@ -177,7 +201,8 @@ class BiasHandler(EpilogInputHandler):
             s, d = bias_mm_shape[0], bias_mm_strides[0]
             bias_mm_shape += [1]
             bias_mm_strides += [s * d]
-        self.logger.debug(f"The MM shape for the bias is {bias_mm_shape} with strides {bias_mm_strides}.")
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(f"The MM shape for the bias is {bias_mm_shape} with strides {bias_mm_strides}.")
 
         Mb, Nb = bias_mm_shape
         if Mb != mm_traits.d_layout.shape[0]:
@@ -206,6 +231,10 @@ class BiasHandler(EpilogInputHandler):
         # Set the bias data type.
         if bias_tensor.dtype != self.d_dtype_name:
             mm_desc_ifc.bias_data_type = typemaps.NAME_TO_DATA_TYPE[bias_tensor.dtype]
+
+    def reset(self, mm_desc_ifc):
+        mm_desc_ifc.bias_pointer = 0
+        mm_desc_ifc.bias_data_type = -1  # -1 is cuBLASMp's "unset" sentinel
 
 
 def round_up(m, base):
@@ -245,7 +274,7 @@ class ReluAuxHandler(EpilogOutputHandler):
 
         self.aux_shape = mm_traits.batch_shape + [m, n]
         aux_axis_order = [batch_len, batch_len + 1] + list(mm_traits.batch_axis_order)  # Column order for the bitmask.
-        self.aux_strides = calculate_strides(self.aux_shape, aux_axis_order)
+        self.aux_strides = compute_strides(self.aux_shape, aux_axis_order)
         if aux_dtype_name is not None:
             raise ValueError("Custom type for auxiliary outputs is not supported for RELU epilogs.")
         self.aux_dtype_name = "uint8"
@@ -271,6 +300,10 @@ class ReluAuxHandler(EpilogOutputHandler):
         # Set the aux pointer.
         mm_desc_ifc.epilogue_aux_pointer = ptr
 
+    def reset(self, mm_desc_ifc):
+        mm_desc_ifc.epilogue_aux_ld = 0
+        mm_desc_ifc.epilogue_aux_pointer = 0
+
 
 class GeluAuxHandler(EpilogOutputHandler):
     def __init__(self, logger, mm_traits, enumerator, c_dtype_name, d_dtype_name, aux_dtype_name):
@@ -289,7 +322,7 @@ class GeluAuxHandler(EpilogOutputHandler):
 
         self.aux_shape = mm_traits.batch_shape + [m, n]
         aux_axis_order = [batch_len, batch_len + 1] + list(mm_traits.batch_axis_order)  # Column order for the GELU inputs.
-        self.aux_strides = calculate_strides(self.aux_shape, aux_axis_order)
+        self.aux_strides = compute_strides(self.aux_shape, aux_axis_order)
 
         if aux_dtype_name:
             self.aux_dtype_name = aux_dtype_name
@@ -318,6 +351,11 @@ class GeluAuxHandler(EpilogOutputHandler):
         # Set the aux pointer.
         mm_desc_ifc.epilogue_aux_pointer = ptr
 
+    def reset(self, mm_desc_ifc):
+        mm_desc_ifc.epilogue_aux_ld = 0
+        mm_desc_ifc.epilogue_aux_pointer = 0
+        mm_desc_ifc.epilogue_aux_data_type = -1  # -1 is cuBLASMp's "unset" sentinel
+
 
 class BgradHandler(EpilogOutputHandler):
     def __init__(self, logger, mm_traits, enumerator, c_dtype_name, d_dtype_name, aux_dtype_name):
@@ -342,7 +380,7 @@ class BgradHandler(EpilogOutputHandler):
             self.bgrad_shape = mm_traits.batch_shape + self.bgrad_shape + [1]
 
         bgrad_axis_order = [batch_len + a for a in range(len(shape))] + list(mm_traits.batch_axis_order)  # Column order.
-        self.bgrad_strides = calculate_strides(self.bgrad_shape, bgrad_axis_order)
+        self.bgrad_strides = compute_strides(self.bgrad_shape, bgrad_axis_order)
 
         self.d_dtype_name = d_dtype_name
         self.bgrad_dtype_name = d_dtype_name
@@ -363,6 +401,9 @@ class BgradHandler(EpilogOutputHandler):
     def update_pointer(self, mm_desc_ifc, ptr):
         # Set the bgrad pointer.
         mm_desc_ifc.bias_pointer = ptr
+
+    def reset(self, mm_desc_ifc):
+        mm_desc_ifc.bias_pointer = 0
 
 
 class DReluAuxHandler(EpilogInputHandler):
@@ -424,6 +465,10 @@ class DReluAuxHandler(EpilogInputHandler):
         # Set the aux LD.
         mm_desc_ifc.epilogue_aux_ld = self.aux_ld
         # The relu aux data type is bitmask, don't set.
+
+    def reset(self, mm_desc_ifc):
+        mm_desc_ifc.epilogue_aux_ld = 0
+        mm_desc_ifc.epilogue_aux_pointer = 0
 
 
 class DGeluAuxHandler(EpilogInputHandler):
@@ -490,7 +535,7 @@ class DGeluAuxHandler(EpilogInputHandler):
                     f"of the matrix multiplication definition {mm_traits.batch_shape}."
                 )
 
-            if (gelu_aux_batch_axis_order := axis_order_in_memory(gelu_aux_batch_strides)) != mm_traits.batch_axis_order:
+            if (gelu_aux_batch_axis_order := compute_axis_order(gelu_aux_batch_strides)) != mm_traits.batch_axis_order:
                 raise ValueError(
                     f"The batch axis order of the GELU auxiliary input {gelu_aux_batch_axis_order} "
                     f"must match with that of the other operands {mm_traits.batch_axis_order}."
@@ -509,7 +554,10 @@ class DGeluAuxHandler(EpilogInputHandler):
                 f"along the dimension {len(gelu_aux_strides) - 2}, which corresponds to the M dimension."
             )
 
-        self.batch_offset = min(gelu_aux_batch_strides) if gelu_aux_batch_strides else 0  # gelu_aux broadcast
+        # Singleton axes may have arbitrary strides, including 0.
+        self.batch_offset = min(
+            (s for n, s in zip(gelu_aux_batch_shape, gelu_aux_batch_strides, strict=True) if n > 1), default=0
+        )
 
         if self.batch_offset > 0:
             assert self.batch_offset >= self.mm_m * self.mm_n, "Tensor data must not overlap."
@@ -525,6 +573,11 @@ class DGeluAuxHandler(EpilogInputHandler):
         # Set the gelu aux data type.
         if gelu_aux_tensor.dtype != self.d_dtype_name:
             mm_desc_ifc.epilogue_aux_data_type = typemaps.NAME_TO_DATA_TYPE[gelu_aux_tensor.dtype]
+
+    def reset(self, mm_desc_ifc):
+        mm_desc_ifc.epilogue_aux_ld = 0
+        mm_desc_ifc.epilogue_aux_pointer = 0
+        mm_desc_ifc.epilogue_aux_data_type = -1  # -1 is cuBLASMp's "unset" sentinel
 
 
 EPILOG_INPUT_HANDLERS_MAP: dict[cublasMp.MatmulEpilogue, list[type[EpilogInputHandler]]] = {

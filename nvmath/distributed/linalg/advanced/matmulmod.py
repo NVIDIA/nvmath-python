@@ -4,7 +4,9 @@
 
 __all__ = ["MatmulComputeType", "Matmul", "matmul"]
 
+import copy
 import logging
+import math
 import os
 import typing
 from collections import defaultdict, namedtuple
@@ -17,7 +19,13 @@ from cuda.core import Device
 
 import nvmath.distributed
 from nvmath import memory
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
+from nvmath._internal._strides_helpers import compute_strides
+from nvmath._internal.cuda_scopes import ThreadLocalCudaScopes
 from nvmath._internal.layout import is_contiguous_and_dense
+from nvmath._internal.stream.resolution import StatefulCudaStreamResolver, create_stream_resolver_for_stateful_api
+from nvmath._internal.utils import check_no_lazy_conjugation, lazy_conjugation_error
+from nvmath._internal.workspace import Workspace, get_pinned_memory_resource
 from nvmath._utils import CudaDataType
 from nvmath.bindings import (
     cublas,
@@ -25,7 +33,7 @@ from nvmath.bindings import (
 )
 from nvmath.distributed._internal import tensor_wrapper
 from nvmath.distributed._internal.tensor_ifc import DistributedTensor
-from nvmath.distributed.distribution import BlockCyclic, BlockNonCyclic, ConvertDistributionError, Distribution, ProcessGrid
+from nvmath.distributed.distribution import BlockCyclic, ConvertDistributionError, Distribution, ProcessGrid
 from nvmath.distributed.linalg._internal import matmul_desc_ifc
 from nvmath.distributed.linalg._internal.epilog_protocol import (
     EPILOG_INPUT_HANDLERS_MAP,
@@ -34,16 +42,13 @@ from nvmath.distributed.linalg._internal.epilog_protocol import (
     EpilogOutputHandler,
 )
 from nvmath.distributed.linalg.advanced import MatmulEpilog, _configuration
-from nvmath.internal import formatters, typemaps, utils
+from nvmath.internal import typemaps, utils
 from nvmath.linalg._internal.typemaps import (
     COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE,
     NAMES_TO_DEFAULT_COMPUTE_TYPE,
     NAMES_TO_DEFAULT_SCALE_TYPE,
     SCALE_TYPE_TO_DEFAULT_COMPUTE_TYPE,
     SUPPORTED_TYPES,
-)
-from nvmath.linalg._internal.utils import (
-    calculate_strides,
 )
 
 from ._configuration import MatmulOptions, matrix_qualifiers_dtype
@@ -140,7 +145,13 @@ class _ProblemSpec:
     is_leaf: bool = True
 
 
-def _problem_spec_reducer(p1: _ProblemSpec, p2: _ProblemSpec):
+def _problem_spec_reducer(p1: _ProblemSpec | Exception, p2: _ProblemSpec | Exception):
+    # NOTE: This is a reduction function used as part of ProcessGroup.allreduce_object()
+    # and *must NOT* raise exceptions. The mpi4py `allreduce` implementation doesn't
+    # propagate exceptions to all processes and can deadlock. Instead, exceptions are
+    # propagated explicitly inside this function by *returning* them, and the
+    # `allreduce_object` caller on each process must check if the result is an
+    # Exception and then raise it.
     try:
         if isinstance(p1, Exception):
             return p1  # propagate exception
@@ -226,7 +237,11 @@ def _problem_spec_reducer(p1: _ProblemSpec, p2: _ProblemSpec):
                     )
 
                 p.qualifiers = p.qualifiers if p.qualifiers is not None else np.zeros((3,), dtype=matrix_qualifiers_dtype)
-                if p.qualifiers.dtype != matrix_qualifiers_dtype:
+                if (
+                    not isinstance(p.qualifiers, np.ndarray)
+                    or p.qualifiers.dtype != matrix_qualifiers_dtype
+                    or p.qualifiers.shape != (3,)
+                ):
                     return ValueError(
                         "The qualifiers must be specified as a NumPy array of length 3 "
                         "corresponding to the operands A, B, and C of type "
@@ -280,6 +295,16 @@ def _problem_spec_reducer(p1: _ProblemSpec, p2: _ProblemSpec):
             if p.is_leaf:
                 for i in range(num_operands):
                     p.distributions[i]._global_shape_reduction_prologue(p.rank, p.shapes[i])
+
+                for i, distribution in enumerate(p.distributions):
+                    if distribution.replication_factor > 1:
+                        operand = operand_name[i] if i < 2 else "output"
+                        return ValueError(
+                            f"Operand distribution with replication_factor > 1 is not "
+                            f"supported for distributed matrix multiplication, but operand "
+                            f"{operand} distribution has replication factor "
+                            f"{p.distributions[i].replication_factor}."
+                        )
 
         # Determine the memory layout shared by all processes.
         for i in range(num_operands):
@@ -346,12 +371,13 @@ multiplication: :math:`\\mathcal{F}(\\alpha a @ b + \\beta c)`. The default is n
 available epilogs.""".replace("\n", " "),
         #
         "epilog_inputs": """\
-Specify the additional inputs needed for the selected epilog as a dictionary, where the key is the epilog input name and
-the value is the epilog input. The epilog input must be a tensor with the same package and in the same memory space as
-the operands (see the constructor for more information on the operands). If the required epilog inputs are not provided,
-an exception is raised that lists the required epilog inputs. Some epilog inputs are generated by other epilogs. For
-example, the epilog input for :class:`MatmulEpilog.DRELU` is generated by matrix multiplication with the same operands
-using :class:`MatmulEpilog.RELU_AUX`. """.replace("\n", " "),
+Specify the additional inputs as a dictionary keyed by epilog input name. Pass epilog
+inputs as tensors from the same package and memory space as the operands. For a
+narrow-precision auxiliary output with ``block_scaling=False``, ``aux_quantization_scale``
+also accepts a Python ``int`` or ``float``. An exception lists any missing required epilog
+inputs. Some epilogs use inputs generated by other epilogs. For example, the input for
+:class:`MatmulEpilog.DRELU` can be generated by matrix multiplication with the same
+operands using :class:`MatmulEpilog.RELU_AUX`. """.replace("\n", " "),
         #
         "qualifiers": """\
 Specify the matrix qualifiers as a :class:`numpy.ndarray` of
@@ -521,7 +547,7 @@ being the auxiliary output provided as a `dict`. """.replace("\n", " "),
         * For in-place matrix multiplication (where the result is written into `c`) the result has the same shape as `c`.
 """.strip(),
         #
-        "reset_operands_unchecked": utils._reset_operand_unchecked_docstring(True),
+        "reset_operands_unchecked": utils._reset_operand_unchecked_docstring(True, sheap_invariant=True),
     }
 )
 
@@ -667,12 +693,25 @@ class Matmul:
     Semantics:
         {semantics}
 
+    Thread Safety:
+        A :class:`Matmul` instance should only be used by its creating thread; it is not
+        safe to use concurrently from multiple threads.
+
     Narrow-precision support:
         {narrow_precision}
+
+    .. note::
+        PyTorch lazy conjugation (e.g., ``a.conj()``) is supported for operands `a` and
+        `b`, but not for `c`. For an operand on the GPU, it requires the
+        ``is_transpose`` qualifier of that operand to be set, like any conjugate
+        qualifier; CPU operands have no such restriction. Other lazy flags must be
+        resolved by the caller (see :ref:`pytorch-lazy-flags`).
 
     .. seealso::
         :meth:`plan`, :meth:`reset_operands`,
         :meth:`reset_operands_unchecked`, :meth:`execute`
+
+        :ref:`NCCL communicator splits <distributed-nccl-communicator-splits>`
 
     Examples:
 
@@ -765,7 +804,6 @@ class Matmul:
         ...     # Execute the operation to get the new result.
         ...     r2 = mm.execute()
 
-
         All the resources used by the object are released at the end of the block.
 
         Further examples can be found in the
@@ -806,6 +844,7 @@ class Matmul:
             MatmulOptions, utils.check_or_create_options(MatmulOptions, options, "Distributed matrix multiplication options")
         )
         self.logger = options.logger if options.logger is not None else logging.getLogger()
+        log_info = self.logger.isEnabledFor(logging.INFO)
 
         # The matrix multiplication has two required operands 'a' and 'b', and one optional
         # operand 'c'.
@@ -818,7 +857,15 @@ class Matmul:
 
         version = cublasMp.get_version()
 
-        problem_spec = _ProblemSpec(
+        # The lazy conjugation check of operand C is local, so its error (if any) is
+        # contributed to the problem spec reduction below instead of being raised here,
+        # which makes all processes fail together.
+        conjugation_error = lazy_conjugation_error(c, name="operand C") if c is not None else None
+
+        problem_spec = conjugation_error or _ProblemSpec(
+            # Copying the distributions is needed to ensure they're all separate objects
+            # (i.e. there aren't multiple references to the same object), because each
+            # needs to be reduced separately as it applies to its own operand.
             distributions=[d.copy() for d in distributions],
             shapes=[list(o.shape) for o in operands],  # local shapes
             operand_dtypes=[o.dtype for o in operands],
@@ -867,14 +914,16 @@ class Matmul:
             )
         self.inplace = False if self.num_operands == 2 else options.inplace
 
-        self.logger.info("= SPECIFICATION PHASE =")
-        if self.inplace:
-            self.logger.info("The MM operation will be performed in-place (the result will be written into operand C).")
-        self.logger.info("For performance and debugging hints, use CUBLASMP_LOG_LEVEL=5 and CUBLASLT_LOG_LEVEL=5")
-        self.logger.info(f"The data type of operand A is '{a.dtype}', and that of operand B is '{b.dtype}'.")
+        if log_info:
+            self.logger.info("= SPECIFICATION PHASE =")
+            if self.inplace:
+                self.logger.info("The MM operation will be performed in-place (the result will be written into operand C).")
+            self.logger.info("For performance and debugging hints, use CUBLASMP_LOG_LEVEL=5 and CUBLASLT_LOG_LEVEL=5")
+            self.logger.info(f"The data type of operand A is '{a.dtype}', and that of operand B is '{b.dtype}'.")
 
         if c is not None:
-            self.logger.info(f"The data type of operand C is {c.dtype}.")
+            if log_info:
+                self.logger.info(f"The data type of operand C is {c.dtype}.")
             if beta is None:
                 raise ValueError("A value for beta must be provided if operand C is provided.")
 
@@ -885,7 +934,8 @@ class Matmul:
         for i in range(self.num_operands):
             global_shape = problem_spec.distributions[i]._global_shape_reduction_epilogue()
             problem_spec.shapes[i] = list(global_shape)
-            self.logger.info(f"The global shape of operand {operand_name[i]} is {global_shape}.")
+            if log_info:
+                self.logger.info(f"The global shape of operand {operand_name[i]} is {global_shape}.")
 
         for i in range(3):
             try:
@@ -895,9 +945,20 @@ class Matmul:
 
         self.distributions = distributions = cast(Sequence[BlockCyclic], problem_spec.distributions)
 
-        self.logger.info(f"The distribution of operand A is {self.distributions[0]}")
-        self.logger.info(f"The distribution of operand B is {self.distributions[1]}")
-        self.logger.info(f"The distribution of operand C/D is {self.distributions[2]}")
+        for i, distribution in enumerate(distributions):
+            if distribution.process_grid.layout not in (
+                ProcessGrid.Layout.ROW_MAJOR,
+                ProcessGrid.Layout.COL_MAJOR,
+            ):
+                raise TypeError(
+                    f"BlockCyclic distribution must have ROW_MAJOR or COL_MAJOR process grid layout, "
+                    f"but distribution for operand {operand_name[i]} is {distribution}."
+                )
+
+        if log_info:
+            self.logger.info(f"The distribution of operand A is {self.distributions[0]}")
+            self.logger.info(f"The distribution of operand B is {self.distributions[1]}")
+            self.logger.info(f"The distribution of operand C/D is {self.distributions[2]}")
 
         # Currently, a.dtype != b.dtype is only supported for FP8 (different FP8 kinds are
         # allowed), so we assume that A and B have equal width.
@@ -911,8 +972,6 @@ class Matmul:
         self.operands: list[DistributedTensor] = operands
 
         self.package = utils.get_operands_package(operands)
-        # Package used for internal stream operations. NumPy uses cuda.core.
-        self.internal_op_package = "cuda" if self.package == "numpy" else self.package
         self.memory_space = "cuda"
         self.device_id = utils.get_operands_device_id(operands)
         if self.device_id == "cpu":
@@ -924,46 +983,6 @@ class Matmul:
                 f"runtime on this process: operands' device ID is {self.device_id} and the runtime "
                 f"device ID is {distributed_ctx.device_id}"
             )
-        self.logger.info(
-            f"The input operands' memory space is {self.memory_space}, and the execution space is on device {self.device_id}."
-        )
-
-        nccl_comm = distributed_ctx.nccl_comm
-
-        # Allocate device memory (in stream context) if needed.
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-        self.logger.info(f"The specified stream for the Matmul ctor is {stream_holder.obj}.")
-
-        # Copy operands to device (and store reference to CPU operand), if needed.
-        self.cpu_c_ref = None
-        if self.memory_space == "cpu":
-            if self.inplace:
-                self.cpu_c_ref = self.operands[2]  # Hold reference, needed for inplace operations.
-            # Currently, AG+GEMM in cuBLASMp performs better when B is on symmetric
-            # memory, so the buffer for B is allocated in preparation for NCCL symmetric
-            # memory registration.
-            self.operands = [
-                o.to(self.device_id, stream_holder, symmetric_memory="nccl" if i == 1 else None)
-                for i, o in enumerate(self.operands)
-            ]
-
-        self._set_result_sheap_flag()
-
-        # Set qualifiers.
-        self.qualifiers = problem_spec.qualifiers
-        # Set qualifiers based on torch lazy conjugation flag if not provided.
-        self.qualifiers[0]["is_conjugate"] = self.qualifiers[0]["is_conjugate"] ^ self.operands[0].is_conjugate
-        self.qualifiers[1]["is_conjugate"] = self.qualifiers[1]["is_conjugate"] ^ self.operands[1].is_conjugate
-        self.lazy_conjugation = (self.operands[0].is_conjugate, self.operands[1].is_conjugate, False)
-        if self.num_operands == 3:
-            self.qualifiers[2]["is_conjugate"] = self.qualifiers[2]["is_conjugate"] ^ self.operands[2].is_conjugate
-            if self.qualifiers[2]["is_conjugate"]:
-                raise ValueError("The conjugate flag is currently not supported for operand C.")
-            if self.qualifiers[2]["is_transpose"]:
-                raise ValueError("The transpose flag is currently not supported for operand C.")
-        for i in range(2):
-            if self.qualifiers[i]["is_conjugate"] and not self.qualifiers[i]["is_transpose"]:
-                raise ValueError("Conjugate is not supported without transpose")
 
         # Set blocking or non-blocking behavior.
         self.blocking = self.options.blocking is True or self.memory_space == "cpu"
@@ -974,395 +993,488 @@ class Matmul:
                 "This call is non-blocking and will return immediately after the operation is launched on the device."
             )
 
-        # The result class is that of the first wrapped device operand.
-        self.result_class = self.operands[0].__class__
+        # As long as we restrict a stateful Matmul object to be used only by its
+        # creating thread (see Thread Safety section in the docstring),
+        # we can cache `ThreadLocalCudaScopes(...).local` here once on the
+        # constructing thread, so that it always resolves to the same
+        # per-thread `_Scopes`.
+        self._cuda_scopes = ThreadLocalCudaScopes(self.device_id, self.blocking).local
 
-        # Create cuBLASMp handle.
-        with utils.device_ctx(self.device_id):
+        with self._cuda_scopes.device_scope:
+            # Distributed Matmul only supports CUDA execution for now, so the factory always
+            # returns a StatefulCudaStreamResolver, whose __call__ returns a StreamHolder
+            # rather than the protocol's StreamHolder | None. Casting once here lets mypy
+            # treat every resolver call as non-optional, so we can avoid having to use
+            # `type: ignore` or a None check. Relax if/when CPU execution is added.
+            self._stream_resolver = cast(
+                StatefulCudaStreamResolver,
+                create_stream_resolver_for_stateful_api(
+                    operand_package=self.package,
+                    operand_device_id=self.device_id,
+                    execution_space="cuda",
+                    execution_device_id=distributed_ctx.device_id,
+                    logger=self.logger,
+                ),
+            )
+            if log_info:
+                self.logger.info(
+                    f"The input operands' memory space is {self.memory_space}, and the execution space is on "
+                    f"device {self.device_id}."
+                )
+
+            nccl_comm = distributed_ctx.nccl_comm
+
+            # Allocate device memory (in stream context) if needed.
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self.logger.info(f"The specified stream for the Matmul ctor is {stream_holder}.")
+
+            # Copy operands to device (and store reference to CPU operand), if needed.
+            self.cpu_c_ref = None
+            if self.memory_space == "cpu":
+                if self.inplace:
+                    self.cpu_c_ref = self.operands[2]  # Hold reference, needed for inplace operations.
+                # Currently, AG+GEMM in cuBLASMp performs better when B is on symmetric
+                # memory, so the buffer for B is allocated in preparation for NCCL symmetric
+                # memory registration.
+                self.operands = [
+                    o.to(self.device_id, stream_holder, symmetric_memory="nccl" if i == 1 else None)
+                    for i, o in enumerate(self.operands)
+                ]
+
+            self._set_result_sheap_flag()
+
+            # Memory type (NVSHMEM symmetric heap or not) of the operands provided at
+            # construction. reset_operand() requires the new operands to match it, and
+            # reset_operand_unchecked() does not check this.
+            self._operands_on_symmetric_heap: tuple[bool, ...] = tuple(o.is_symmetric_memory for o in self.operands)
+
+            # Set qualifiers.
+            self.qualifiers = problem_spec.qualifiers.copy()
+            # Combine user qualifiers with torch lazy conjugation flags on a private copy.
+            self.qualifiers[0]["is_conjugate"] = self.qualifiers[0]["is_conjugate"] ^ self.operands[0].is_conjugate
+            self.qualifiers[1]["is_conjugate"] = self.qualifiers[1]["is_conjugate"] ^ self.operands[1].is_conjugate
+            self.lazy_conjugation = (self.operands[0].is_conjugate, self.operands[1].is_conjugate)
+            if self.num_operands == 3:
+                if self.qualifiers[2]["is_conjugate"]:
+                    raise ValueError("The conjugate flag is currently not supported for operand C.")
+                if self.qualifiers[2]["is_transpose"]:
+                    raise ValueError("The transpose flag is currently not supported for operand C.")
+            for i in range(2):
+                if self.qualifiers[i]["is_conjugate"] and not self.qualifiers[i]["is_transpose"]:
+                    raise ValueError("Conjugate is not supported without transpose")
+
+            # The result class is that of the first wrapped device operand.
+            self.result_class = self.operands[0].__class__
+
+            # Create cuBLASMp handle.
             self.handle: int = cublasMp.create(stream_holder.ptr)
 
-        # Determine the data types for a and b.
-        self.a_dtype = typemaps.NAME_TO_DATA_TYPE[a.dtype]
-        self.b_dtype = typemaps.NAME_TO_DATA_TYPE[b.dtype]
-        self.a_dtype_name = a.dtype
-        self.b_dtype_name = b.dtype
+            # Determine the data types for a and b.
+            self.a_dtype = typemaps.NAME_TO_DATA_TYPE[a.dtype]
+            self.b_dtype = typemaps.NAME_TO_DATA_TYPE[b.dtype]
+            self.a_dtype_name = a.dtype
+            self.b_dtype_name = b.dtype
 
-        self.is_complex = "complex" in self.a_dtype_name or "complex" in self.b_dtype_name
+            self.is_complex = "complex" in self.a_dtype_name or "complex" in self.b_dtype_name
 
-        for i, dtype_name in enumerate((a.dtype, b.dtype)):
-            if self.qualifiers[i]["is_conjugate"] and "complex" not in dtype_name:
-                raise ValueError("The conjugate flag only applies to complex operands")
+            for i, dtype_name in enumerate((a.dtype, b.dtype)):
+                if self.qualifiers[i]["is_conjugate"] and "complex" not in dtype_name:
+                    raise ValueError("The conjugate flag only applies to complex operands")
 
-        # Determine the data types for c and d.
-        self.d_dtype = None if self.inplace else options.result_type
-        if self.num_operands == 3:
-            self.c_dtype = typemaps.NAME_TO_DATA_TYPE[c.dtype]
-            if self.d_dtype is None:
-                self.d_dtype = self.c_dtype
+            # Determine the data types for c and d.
+            self.d_dtype = None if self.inplace else options.result_type
+            if self.num_operands == 3:
+                self.c_dtype = typemaps.NAME_TO_DATA_TYPE[c.dtype]
+                if self.d_dtype is None:
+                    self.d_dtype = self.c_dtype
 
-        elif self.num_operands == 2:
-            if self.d_dtype is None:
-                self.d_dtype = self.a_dtype
+            elif self.num_operands == 2:
+                if self.d_dtype is None:
+                    self.d_dtype = self.a_dtype
 
-            # c_dtype matches d_dtype, except if output is FP4/FP8, then C uses float16
-            if self.d_dtype in (CudaDataType.CUDA_R_4F_E2M1, CudaDataType.CUDA_R_8F_E5M2, CudaDataType.CUDA_R_8F_E4M3):
-                self.c_dtype = CudaDataType.CUDA_R_16F
-            else:
-                self.c_dtype = self.d_dtype
-
-        self.c_dtype_name = typemaps.DATA_TYPE_TO_NAME[self.c_dtype]
-        self.d_dtype_name = typemaps.DATA_TYPE_TO_NAME[self.d_dtype]
-        self.c_dtype_width = typemaps.NAME_TO_DATA_WIDTH[self.c_dtype_name]
-        self.d_dtype_width = typemaps.NAME_TO_DATA_WIDTH[self.d_dtype_name]
-
-        self.logger.info(f"The data type for the result D is '{self.d_dtype_name}'.")
-
-        def assert_valid_compute_type(compute_type):
-            if compute_type not in COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE["real"]:
-                message = f"Unsupported compute type. The compute type '{repr(compute_type)}' is currently not supported."
-                raise ValueError(message)
-
-        # Determine the scale type.
-        if options.scale_type is None:
-            if options.compute_type is not None:
-                assert_valid_compute_type(options.compute_type)
-                if self.is_complex:
-                    scale_type_map = COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE["complex"]
+                # c_dtype matches d_dtype, except if output is FP4/FP8, then C uses float16
+                if self.d_dtype in (CudaDataType.CUDA_R_4F_E2M1, CudaDataType.CUDA_R_8F_E5M2, CudaDataType.CUDA_R_8F_E4M3):
+                    self.c_dtype = CudaDataType.CUDA_R_16F
                 else:
-                    scale_type_map = COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE["real"]
-                self.scale_type = scale_type_map[options.compute_type]
-            else:
-                self.scale_type = NAMES_TO_DEFAULT_SCALE_TYPE[(self.a_dtype_name, self.b_dtype_name)]
-            self.scale_type_name = typemaps.DATA_TYPE_TO_NAME[self.scale_type]
-        else:
-            self.scale_type = options.scale_type
-            if self.scale_type not in SCALE_TYPE_TO_DEFAULT_COMPUTE_TYPE:
-                message = f"Unsupported scale type. The data type '{repr(self.scale_type)}' is currently not supported."
-                raise ValueError(message)
-            self.scale_type_name = typemaps.DATA_TYPE_TO_NAME[self.scale_type]
-        self.logger.info(f"The scale type is '{self.scale_type_name}'.")
+                    self.c_dtype = self.d_dtype
 
-        # Determine the compute type.
-        if options.compute_type is None:
-            if options.scale_type is not None:
-                self.compute_type = SCALE_TYPE_TO_DEFAULT_COMPUTE_TYPE[options.scale_type]
-            else:
-                self.compute_type = NAMES_TO_DEFAULT_COMPUTE_TYPE[(self.a_dtype_name, self.b_dtype_name)]
-        else:
-            self.compute_type = options.compute_type
-        assert_valid_compute_type(self.compute_type)
-        self.logger.info(f"The compute type is {self.compute_type.name}.")
+            self.c_dtype_name = typemaps.DATA_TYPE_TO_NAME[self.c_dtype]
+            self.d_dtype_name = typemaps.DATA_TYPE_TO_NAME[self.d_dtype]
+            self.c_dtype_width = typemaps.NAME_TO_DATA_WIDTH[self.c_dtype_name]
+            self.d_dtype_width = typemaps.NAME_TO_DATA_WIDTH[self.d_dtype_name]
 
-        def is_supported(atype, btype, compute_type, scale_type):
-            ct = cublas.ComputeType
-            st = CudaDataType
-            abtype = atype if atype == btype else (atype, btype)
-            if compute_type in (ct.COMPUTE_16F, ct.COMPUTE_16F_PEDANTIC):
-                return scale_type == st.CUDA_R_16F and abtype == "float16"
-            elif compute_type == ct.COMPUTE_32F_PEDANTIC:
-                if scale_type == st.CUDA_R_32F:
-                    return abtype in ("float32", "bfloat16", "float16", "float8_e4m3fn", "float8_e5m2")
-                elif scale_type == st.CUDA_C_32F:
-                    return abtype == "complex64"
-            elif compute_type == ct.COMPUTE_32F:
-                if scale_type == st.CUDA_R_32F:
-                    return abtype in (
-                        "float32",
-                        "bfloat16",
-                        "float16",
-                        "float8_e4m3fn",
-                        "float8_e5m2",
-                        ("float8_e4m3fn", "float8_e5m2"),
-                        ("float8_e5m2", "float8_e4m3fn"),
+            if log_info:
+                self.logger.info(f"The data type for the result D is '{self.d_dtype_name}'.")
+
+            def assert_valid_compute_type(compute_type):
+                if compute_type not in COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE["real"]:
+                    message = f"Unsupported compute type. The compute type '{repr(compute_type)}' is currently not supported."
+                    raise ValueError(message)
+
+            # Determine the scale type.
+            if options.scale_type is None:
+                if options.compute_type is not None:
+                    assert_valid_compute_type(options.compute_type)
+                    if self.is_complex:
+                        scale_type_map = COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE["complex"]
+                    else:
+                        scale_type_map = COMPUTE_TYPE_TO_DEFAULT_SCALE_TYPE["real"]
+                    self.scale_type = scale_type_map[options.compute_type]
+                else:
+                    self.scale_type = NAMES_TO_DEFAULT_SCALE_TYPE[(self.a_dtype_name, self.b_dtype_name)]
+                self.scale_type_name = typemaps.DATA_TYPE_TO_NAME[self.scale_type]
+            else:
+                self.scale_type = options.scale_type
+                if self.scale_type not in SCALE_TYPE_TO_DEFAULT_COMPUTE_TYPE:
+                    message = f"Unsupported scale type. The data type '{repr(self.scale_type)}' is currently not supported."
+                    raise ValueError(message)
+                self.scale_type_name = typemaps.DATA_TYPE_TO_NAME[self.scale_type]
+            if log_info:
+                self.logger.info(f"The scale type is '{self.scale_type_name}'.")
+
+            # Determine the compute type.
+            if options.compute_type is None:
+                if options.scale_type is not None:
+                    self.compute_type = SCALE_TYPE_TO_DEFAULT_COMPUTE_TYPE[options.scale_type]
+                else:
+                    self.compute_type = NAMES_TO_DEFAULT_COMPUTE_TYPE[(self.a_dtype_name, self.b_dtype_name)]
+            else:
+                self.compute_type = options.compute_type
+            assert_valid_compute_type(self.compute_type)
+            if log_info:
+                self.logger.info(f"The compute type is {self.compute_type.name}.")
+
+            def is_supported(atype, btype, compute_type, scale_type):
+                ct = cublas.ComputeType
+                st = CudaDataType
+                abtype = atype if atype == btype else (atype, btype)
+                if compute_type in (ct.COMPUTE_16F, ct.COMPUTE_16F_PEDANTIC):
+                    return scale_type == st.CUDA_R_16F and abtype == "float16"
+                elif compute_type == ct.COMPUTE_32F_PEDANTIC:
+                    if scale_type == st.CUDA_R_32F:
+                        return abtype in ("float32", "bfloat16", "float16", "float8_e4m3fn", "float8_e5m2")
+                    elif scale_type == st.CUDA_C_32F:
+                        return abtype == "complex64"
+                elif compute_type == ct.COMPUTE_32F:
+                    if scale_type == st.CUDA_R_32F:
+                        return abtype in (
+                            "float32",
+                            "bfloat16",
+                            "float16",
+                            "float8_e4m3fn",
+                            "float8_e5m2",
+                            ("float8_e4m3fn", "float8_e5m2"),
+                            ("float8_e5m2", "float8_e4m3fn"),
+                        )
+                    elif scale_type == st.CUDA_C_32F:
+                        return abtype == "complex64"
+                elif compute_type in (
+                    ct.COMPUTE_32F_FAST_16F,
+                    ct.COMPUTE_32F_FAST_16BF,
+                    ct.COMPUTE_32F_FAST_TF32,
+                    ct.COMPUTE_32F_EMULATED_16BFX9,
+                ):
+                    if scale_type == st.CUDA_R_32F:
+                        return abtype == "float32"
+                    if scale_type == st.CUDA_C_32F:
+                        return abtype == "complex64"
+                elif compute_type in (ct.COMPUTE_64F, ct.COMPUTE_64F_PEDANTIC, ct.COMPUTE_64F_EMULATED_FIXEDPOINT):
+                    if scale_type == st.CUDA_R_64F:
+                        return abtype == "float64"
+                    if scale_type == st.CUDA_C_64F:
+                        return abtype == "complex128"
+                return False
+
+            def is_supported_nvfp4(ctype, dtype, compute_type, scale_type):
+                """
+                Validate type combinations based on cuBLAS documentation.
+                https://docs.nvidia.com/cuda/cublas/index.html#id105,
+                see Table 4 and related text.
+                """
+                ct = cublas.ComputeType
+                st = CudaDataType
+
+                # Check compute/scale types
+                if not (compute_type == ct.COMPUTE_32F and scale_type == st.CUDA_R_32F):
+                    raise ValueError(
+                        f"Selected scale_type={repr(self.scale_type)} compute_type={repr(self.compute_type)} "
+                        f"are not supported. Only the following combination is supported: "
+                        f"A and B must both be float4_e2m1fn_x2, compute_type=COMPUTE_32F, scale_type=CUDA_R_32F."
                     )
-                elif scale_type == st.CUDA_C_32F:
-                    return abtype == "complex64"
-            elif compute_type in (
-                ct.COMPUTE_32F_FAST_16F,
-                ct.COMPUTE_32F_FAST_16BF,
-                ct.COMPUTE_32F_FAST_TF32,
-                ct.COMPUTE_32F_EMULATED_16BFX9,
-            ):
-                if scale_type == st.CUDA_R_32F:
-                    return abtype == "float32"
-                if scale_type == st.CUDA_C_32F:
-                    return abtype == "complex64"
-            elif compute_type in (ct.COMPUTE_64F, ct.COMPUTE_64F_PEDANTIC, ct.COMPUTE_64F_EMULATED_FIXEDPOINT):
-                if scale_type == st.CUDA_R_64F:
-                    return abtype == "float64"
-                if scale_type == st.CUDA_C_64F:
-                    return abtype == "complex128"
-            return False
 
-        def is_supported_nvfp4(ctype, dtype, compute_type, scale_type):
-            """
-            Validate type combinations based on cuBLAS documentation.
-            https://docs.nvidia.com/cuda/cublas/index.html#id105,
-            see Table 4 and related text.
-            """
-            ct = cublas.ComputeType
-            st = CudaDataType
+                # Check valid C/D type combinations (Table 4)
+                valid_cd_combos = {
+                    ("bfloat16", "bfloat16"),
+                    ("bfloat16", "float4_e2m1fn_x2"),
+                    ("float16", "float16"),
+                    ("float16", "float4_e2m1fn_x2"),
+                    ("float32", "float32"),
+                }
+                if (ctype, dtype) not in valid_cd_combos:
+                    raise ValueError(
+                        f"Invalid C/D type combination for FP4: ctype={self.c_dtype_name}, dtype={self.d_dtype_name}. "
+                        f"Valid combinations are: (bfloat16, bfloat16), (bfloat16, float4_e2m1fn_x2), "
+                        f"(float16, float16), (float16, float4_e2m1fn_x2), (float32, float32). "
+                        f"See cuBLAS documentation Table 4."
+                    )
 
-            # Check compute/scale types
-            if not (compute_type == ct.COMPUTE_32F and scale_type == st.CUDA_R_32F):
+            if self.using_fp4_ab:
+                # Validate remaining type combinations (A and B are already
+                # known to be float4_e2m1fn_x2)
+                is_supported_nvfp4(self.c_dtype_name, self.d_dtype_name, self.compute_type, self.scale_type)
+            elif not is_supported(self.a_dtype_name, self.b_dtype_name, self.compute_type, self.scale_type):
                 raise ValueError(
                     f"Selected scale_type={repr(self.scale_type)} compute_type={repr(self.compute_type)} "
-                    f"are not supported. Only the following combination is supported: "
-                    f"A and B must both be float4_e2m1fn_x2, compute_type=COMPUTE_32F, scale_type=CUDA_R_32F."
+                    + f"are not supported for data types {self.a_dtype_name} (A) and {self.b_dtype_name} (B)."
                 )
 
-            # Check valid C/D type combinations (Table 4)
-            valid_cd_combos = {
-                ("bfloat16", "bfloat16"),
-                ("bfloat16", "float4_e2m1fn_x2"),
-                ("float16", "float16"),
-                ("float16", "float4_e2m1fn_x2"),
-                ("float32", "float32"),
-            }
-            if (ctype, dtype) not in valid_cd_combos:
+            # Set alpha and beta.
+            self.alpha = np.zeros((1,), dtype=self.scale_type_name)
+            try:
+                self.alpha[0] = alpha if alpha is not None else 1
+            except (ValueError, TypeError) as e:
                 raise ValueError(
-                    f"Invalid C/D type combination for FP4: ctype={self.c_dtype_name}, dtype={self.d_dtype_name}. "
-                    f"Valid combinations are: (bfloat16, bfloat16), (bfloat16, float4_e2m1fn_x2), "
-                    f"(float16, float16), (float16, float4_e2m1fn_x2), (float32, float32). "
-                    f"See cuBLAS documentation Table 4."
+                    f"The value provided for alpha {alpha} is not convertible to dtype '{self.alpha.dtype}'."
+                ) from e
+
+            self.beta = np.zeros((1,), dtype=self.scale_type_name)
+            if beta is not None and self.num_operands == 2:
+                self.logger.warning(f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.")
+            try:
+                self.beta[0] = beta if beta is not None and self.num_operands == 3 else 0
+            except (ValueError, TypeError) as e:
+                raise ValueError(f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'.") from e
+
+            # Capture physical operand extents and strides for consistency check when
+            # resetting operands. In the case of FP4, these must be the packed (physical)
+            # values, not the logical ones , because reset() receives packed FP4
+            # tensors and must compare against the same physical format.
+            # Hence, these two do not need special handling for FP4.
+            self.operand_extents = tuple(o.shape for o in self.operands)
+            self.operand_strides = tuple(o.strides for o in self.operands)
+
+            # Set narrow-precision (FP8 and lower) quantization_scales.
+            if self.input_type_width <= 8:
+                self.quantization_scales = self._validate_operand_scales(quantization_scales, all_required=True)
+                # Validation creates a private MatmulQuantizationScales container
+                # from a dict. Take a shallow copy of a supplied MatmulQuantizationScales
+                # so release_operands() can clear the fields Matmul owns and
+                # preserve the user-supplied instance.
+                if self.quantization_scales is quantization_scales:
+                    self.quantization_scales = copy.copy(self.quantization_scales)
+            elif quantization_scales is not None:
+                self.logger.warning(
+                    "Matmul: The provided scales are ignored, since they are only "
+                    "applicable to narrow-precision (FP8 and lower) operations."
                 )
 
-        if self.using_fp4_ab:
-            # Validate remaining type combinations (A and B are already
-            # known to be float4_e2m1fn_x2)
-            is_supported_nvfp4(self.c_dtype_name, self.d_dtype_name, self.compute_type, self.scale_type)
-        elif not is_supported(self.a_dtype_name, self.b_dtype_name, self.compute_type, self.scale_type):
-            raise ValueError(
-                f"Selected scale_type={repr(self.scale_type)} compute_type={repr(self.compute_type)} "
-                + f"are not supported for data types {self.a_dtype_name} (A) and {self.b_dtype_name} (B)."
+            if self.options.result_amax and self.d_dtype_width > 8:
+                raise ValueError("result_amax=True is allowed only for narrow-precision (FP8 and lower) results")
+
+            # Check operands alignment if needed
+            if self.input_type_width <= 8:
+                for operand, operand_name in zip(self.operands, "ABC", strict=False):
+                    if operand.data_ptr % 16 != 0:
+                        raise ValueError(
+                            f"For narrow-precision (FP8 and lower) multiplication, operand {operand_name} "
+                            "should be aligned to 16 bytes."
+                        )
+
+            # Create local operand layouts.
+            a_layout = MatrixLayout(
+                shape=self.operands[0].shape,
+                strides=self.operands[0].strides,
+                is_transpose=bool(self.qualifiers[0]["is_transpose"]),
+                is_conjugate=bool(self.qualifiers[0]["is_conjugate"]),
+            )
+            b_layout = MatrixLayout(
+                shape=self.operands[1].shape,
+                strides=self.operands[1].strides,
+                is_transpose=bool(self.qualifiers[1]["is_transpose"]),
+                is_conjugate=bool(self.qualifiers[1]["is_conjugate"]),
+            )
+            c_layout = (
+                MatrixLayout(shape=self.operands[2].shape, strides=self.operands[2].strides) if self.num_operands == 3 else None
             )
 
-        # Set alpha and beta.
-        self.alpha = np.zeros((1,), dtype=self.scale_type_name)
-        try:
-            self.alpha[0] = alpha if alpha is not None else 1
-        except (ValueError, TypeError) as e:
-            raise ValueError(f"The value provided for alpha {alpha} is not convertible to dtype '{self.alpha.dtype}'.") from e
+            input_layout = ("T" if a_layout.is_transpose else "N") + ("T" if b_layout.is_transpose else "N")
+            if self.input_type_width <= 8 and input_layout != "TN":
+                raise ValueError(f"FP4/FP8 matrix multiplications support only TN input layout. Got {input_layout}")
 
-        self.beta = np.zeros((1,), dtype=self.scale_type_name)
-        if beta is not None and self.num_operands == 2:
-            self.logger.warning(f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.")
-        try:
-            self.beta[0] = beta if beta is not None and self.num_operands == 3 else 0
-        except (ValueError, TypeError) as e:
-            raise ValueError(f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'.") from e
+            # Get the operation traits.
+            A_shape = problem_spec.shapes[0]  # this is global
+            B_shape = problem_spec.shapes[1]  # this is global
+            M0, K0 = (A_shape[0], A_shape[1]) if not a_layout.is_transpose else (A_shape[1], A_shape[0])
+            K1, N0 = (B_shape[0], B_shape[1]) if not b_layout.is_transpose else (B_shape[1], B_shape[0])
+            if K0 != K1:
+                raise ValueError(
+                    f"The 'K' extent must match for the operands: K={K0} in operand A is not equal to K={K1} in operand B."
+                )
 
-        # Set narrow-precision (FP8 and lower) quantization_scales.
-        if self.input_type_width <= 8:
-            self.quantization_scales = self._validate_operand_scales(quantization_scales, all_required=True)
-        elif quantization_scales is not None:
-            self.logger.warning(
-                "Matmul: The provided scales are ignored, since they are only applicable to narrow-precision (FP8 and lower) "
-                "operations."
+            if self.using_fp4_ab:
+                # Adjust K, and A and B layouts for FP4.
+                # C is never FP4, so no packed-to-logical conversion is needed.
+
+                K0 *= 2  # Unpack: K//2 -> K
+
+                # Note that narrow precision requires TN (checked above) and both
+                # operands are column-major, so K is the first dimension.
+                a_layout.shape = (a_layout.shape[0] * 2, a_layout.shape[1])
+                a_layout.strides = (a_layout.strides[0], a_layout.strides[1] * 2)
+                b_layout.shape = (b_layout.shape[0] * 2, b_layout.shape[1])
+                b_layout.strides = (b_layout.strides[0], b_layout.strides[1] * 2)
+
+                if log_info:
+                    self.logger.info(f"A: packed shape {self.operands[0].shape} -> logical shape {a_layout.shape}")
+                    self.logger.info(f"B: packed shape {self.operands[1].shape} -> logical shape {b_layout.shape}")
+            else:
+                if log_info:
+                    self.logger.info(f"A: shape {self.operands[0].shape}, strides {self.operands[0].strides}")
+                    self.logger.info(f"B: shape {self.operands[1].shape}, strides {self.operands[1].strides}")
+
+            self.mm_traits = MMTraits(
+                M=M0,
+                N=N0,
+                K=K0,
+                a_layout=a_layout,
+                b_layout=b_layout,
+                c_layout=c_layout,
+                d_layout=None,  # this is determined in plan
             )
+            self.result_layout: None | MatrixLayout = None  # Wait till planning to determine this based on the epilog.
+            if log_info:
+                self.logger.info(
+                    f"The matrix multiplication attributes are M={self.mm_traits.M}, N={self.mm_traits.N}, "
+                    f"K={self.mm_traits.K}, transA={a_layout.is_transpose} and transB={b_layout.is_transpose}."
+                )
 
-        if self.options.result_amax and self.d_dtype_width > 8:
-            raise ValueError("result_amax=True is allowed only for narrow-precision (FP8 and lower) results")
-
-        # Check operands alignment if needed
-        if self.input_type_width <= 8:
-            for operand, operand_name in zip(self.operands, "ABC", strict=False):
-                if operand.data_ptr % 16 != 0:
-                    raise ValueError(
-                        f"For narrow-precision (FP8 and lower) multiplication, operand {operand_name} should be aligned to 16 "
-                        "bytes."
-                    )
-
-        # Capture physical operand extents and strides for consistency check when resetting
-        # operands. In the case of FP4, these must be the packed (physical) values,
-        # not the logical ones , because reset() receives packed FP4 tensors
-        # and must compare against the same physical format.
-        # Hence, these two do not need special handling for FP4.
-        self.operand_extents = tuple(o.shape for o in self.operands)
-        self.operand_strides = tuple(o.strides for o in self.operands)
-
-        # Create local operand layouts.
-        a_layout = MatrixLayout(
-            shape=self.operands[0].shape,
-            strides=self.operands[0].strides,
-            is_transpose=bool(self.qualifiers[0]["is_transpose"]),
-            is_conjugate=bool(self.qualifiers[0]["is_conjugate"]),
-        )
-        b_layout = MatrixLayout(
-            shape=self.operands[1].shape,
-            strides=self.operands[1].strides,
-            is_transpose=bool(self.qualifiers[1]["is_transpose"]),
-            is_conjugate=bool(self.qualifiers[1]["is_conjugate"]),
-        )
-        c_layout = (
-            MatrixLayout(shape=self.operands[2].shape, strides=self.operands[2].strides) if self.num_operands == 3 else None
-        )
-
-        input_layout = ("T" if a_layout.is_transpose else "N") + ("T" if b_layout.is_transpose else "N")
-        if self.input_type_width <= 8 and input_layout != "TN":
-            raise ValueError(f"FP4/FP8 matrix multiplications support only TN input layout. Got {input_layout}")
-
-        # Get the operation traits.
-        A_shape = problem_spec.shapes[0]  # this is global
-        B_shape = problem_spec.shapes[1]  # this is global
-        M0, K0 = (A_shape[0], A_shape[1]) if not a_layout.is_transpose else (A_shape[1], A_shape[0])
-        K1, N0 = (B_shape[0], B_shape[1]) if not b_layout.is_transpose else (B_shape[1], B_shape[0])
-        if K0 != K1:
-            raise ValueError(
-                f"The 'K' extent must match for the operands: K={K0} in operand A is not equal to K={K1} in operand B."
-            )
-
-        if self.using_fp4_ab:
-            # Adjust K, and A and B layouts for FP4.
-            # C is never FP4, so no packed-to-logical conversion is needed.
-
-            K0 *= 2  # Unpack: K//2 -> K
-
-            # Note that narrow precision requires TN (checked above) and both
-            # operands are column-major, so K is the first dimension.
-            a_layout.shape = (a_layout.shape[0] * 2, a_layout.shape[1])
-            a_layout.strides = (a_layout.strides[0], a_layout.strides[1] * 2)
-            b_layout.shape = (b_layout.shape[0] * 2, b_layout.shape[1])
-            b_layout.strides = (b_layout.strides[0], b_layout.strides[1] * 2)
-
-            self.logger.info(f"A: packed shape {self.operands[0].shape} -> logical shape {a_layout.shape}")
-            self.logger.info(f"B: packed shape {self.operands[1].shape} -> logical shape {b_layout.shape}")
-        else:
-            self.logger.info(f"A: shape {self.operands[0].shape}, strides {self.operands[0].strides}")
-            self.logger.info(f"B: shape {self.operands[1].shape}, strides {self.operands[1].strides}")
-
-        self.mm_traits = MMTraits(
-            M=M0,
-            N=N0,
-            K=K0,
-            a_layout=a_layout,
-            b_layout=b_layout,
-            c_layout=c_layout,
-            d_layout=None,  # this is determined in plan
-        )
-        self.result_layout: None | MatrixLayout = None  # Wait till planning to determine this based on the epilog.
-        self.logger.info(
-            f"The matrix multiplication attributes are M={self.mm_traits.M}, N={self.mm_traits.N}, "
-            f"K={self.mm_traits.K}, transA={a_layout.is_transpose} and transB={b_layout.is_transpose}."
-        )
-
-        def use_alt_cache():
-            if distributions[0].process_grid == distributions[1].process_grid == distributions[2].process_grid:
-                # cuBLASMp uses SUMMA if all the process grids are equal, but there are
-                # cases that are problematic with SUMMA, so avoid SUMMA for now for those
-                # cases by using alternate cache for one of the process grids.
-                for d in distributions:
-                    if isinstance(d, BlockNonCyclic) or d._is_1d_distribution():
+            def use_alt_cache():
+                if distributions[0].process_grid == distributions[1].process_grid == distributions[2].process_grid:
+                    # cuBLASMp uses SUMMA if all the process grids are equal, but there are
+                    # cases that are problematic with SUMMA, so avoid SUMMA for now for
+                    # those cases by using alternate cache for one of the process grids.
+                    for d in distributions:
+                        if d.block_sizes_inferred or d._is_1d_distribution():
+                            return True
+                    nprow, npcol = distributions[0].process_grid.shape
+                    if (distributions[2].block_sizes[0] == M0 // nprow) or (distributions[2].block_sizes[1] == N0 // npcol):
                         return True
-                nprow, npcol = distributions[0].process_grid.shape
-                if (distributions[2].block_sizes[0] == M0 // nprow) or (distributions[2].block_sizes[1] == N0 // npcol):
-                    return True
-            return False
+                return False
 
-        # Create process grids.
-        alt_cache = use_alt_cache()
-        self.lib_process_grids = []
-        with utils.device_ctx(self.device_id):
+            # Create process grids.
+            alt_cache = use_alt_cache()
+            self.lib_process_grids = []
             for i, d in enumerate(distributions):
                 grid = d.process_grid
                 assert grid.layout is not None
                 from_alt_cache = alt_cache and i == 2
                 lib_grid = _grid_cache.get_library_process_grid(grid, self.device_id, nccl_comm, from_alt=from_alt_cache)
                 self.lib_process_grids.append(lib_grid)
-        self.logger.info("Created cuBLASMp process grids")
+            if log_info:
+                self.logger.info("Created cuBLASMp process grids")
 
-        # Set memory allocator.
-        # cuBLASMp requires the workspace on NCCL symmetric heap.
-        self.allocator = CublasMpMemoryManager(self.device_id, list(set(self.lib_process_grids)), self.logger)
+            # Set memory allocator.
+            # cuBLASMp requires the workspace on NCCL symmetric heap.
+            self.allocator = CublasMpMemoryManager(self.device_id, list(set(self.lib_process_grids)), self.logger)
 
-        # Create and set the operation descriptor.
-        self.mm_desc = cublasMp.matmul_descriptor_create(self.compute_type)
-        self.mm_desc_ifc = matmul_desc_ifc.MatmulDescInterface(self.mm_desc)
-        self.mm_desc_ifc.transa = (
-            cublas.Operation.C
-            if (a_layout.is_conjugate and a_layout.is_transpose)
-            else cublas.Operation.T
-            if a_layout.is_transpose
-            else cublas.Operation.N
-        )
-        self.mm_desc_ifc.transb = (
-            cublas.Operation.C
-            if (b_layout.is_conjugate and b_layout.is_transpose)
-            else cublas.Operation.T
-            if b_layout.is_transpose
-            else cublas.Operation.N
-        )
-        if self.options.sm_count_communication:
-            self.mm_desc_ifc.communication_sm_count = self.options.sm_count_communication
-        if self.options.algo_type:
-            self.mm_desc_ifc.algo_type = self.options.algo_type
+            # Create and set the operation descriptor.
+            self.mm_desc = cublasMp.matmul_descriptor_create(self.compute_type)
+            self.mm_desc_ifc = matmul_desc_ifc.MatmulDescInterface(self.mm_desc)
+            self.mm_desc_ifc.transa = (
+                cublas.Operation.C
+                if (a_layout.is_conjugate and a_layout.is_transpose)
+                else cublas.Operation.T
+                if a_layout.is_transpose
+                else cublas.Operation.N
+            )
+            self.mm_desc_ifc.transb = (
+                cublas.Operation.C
+                if (b_layout.is_conjugate and b_layout.is_transpose)
+                else cublas.Operation.T
+                if b_layout.is_transpose
+                else cublas.Operation.N
+            )
+            if self.options.sm_count_communication:
+                self.mm_desc_ifc.communication_sm_count = self.options.sm_count_communication
+            if self.options.algo_type:
+                self.mm_desc_ifc.algo_type = self.options.algo_type
 
-        if version == 800 and self.d_dtype_width <= 16 and self.compute_type.name.startswith("COMPUTE_32F"):
-            # This is only needed for cuBLASMp 0.8 (versions >= 0.8.1 do this by default).
-            self.mm_desc_ifc.communication_type = CudaDataType.CUDA_R_32F
+            if version == 800 and self.d_dtype_width <= 16 and self.compute_type.name.startswith("COMPUTE_32F"):
+                # This is only needed for cuBLASMp 0.8 (versions >= 0.8.1 do this
+                # by default).
+                self.mm_desc_ifc.communication_type = CudaDataType.CUDA_R_32F
 
-        # This ensures cuBLASMp always returns full (reduced) bias gradient
-        # output. This is independent of whether the output is partitioned
-        # or replicated.
-        self.mm_desc_ifc.bias_result_scheme = cublasMp.ResultScheme.FULL
+            # This ensures cuBLASMp always returns full (reduced) bias gradient
+            # output. This is independent of whether the output is partitioned
+            # or replicated.
+            self.mm_desc_ifc.bias_result_scheme = cublasMp.ResultScheme.FULL
 
-        self.problem_spec = problem_spec
+            self.problem_spec = problem_spec
 
-        # Whether to register operand buffers (currently only B) with NCCL symmetric
-        # memory or not. This is a hidden option and the environment variable is
-        # expected to hold "0" or "1".
-        self._register_buffers_option = bool(int(os.getenv("NVMATH_DIST_MATMUL_REGISTER_BUFFERS", default="1")))
+            # Whether to register operand buffers (currently only B) with NCCL symmetric
+            # memory or not. This is a hidden option and the environment variable is
+            # expected to hold "0" or "1".
+            self._register_buffers_option = bool(int(os.getenv("NVMATH_DIST_MATMUL_REGISTER_BUFFERS", default="1")))
 
-        # Register operand buffers with NCCL symmetric memory for performance.
-        self._register_buffers()
+            # Register operand buffers with NCCL symmetric memory for performance.
+            self._register_buffers()
 
-        # Planning preferences
-        self.preferences = None
+            # Planning preferences
+            self.preferences = None
 
-        # Epilog attributes.
-        self.epilog = None
+            # Epilog attributes.
+            self.epilog = None
+            self._epilog_aux_scale_required = False
 
-        # Epilog attributes: name-to-operand.
-        self.epilog_operands: dict[str, typing.Any] = {}
+            # Epilog attributes: name-to-operand.
+            self.epilog_operands: dict[str, typing.Any] = {}
 
-        # Epilog attributes: epilog input name-to-handler.
-        self.epilog_input_name_to_handler: dict[str, typing.Any] = {}
+            # Epilog attributes: epilog input name-to-handler.
+            self.epilog_input_name_to_handler: dict[str, typing.Any] = {}
 
-        # Epilog attributes: name-to-output tensor.
-        self.epilog_outputs: dict[str, typing.Any] = {}
+            # Epilog attributes: name-to-output tensor.
+            self.epilog_outputs: dict[str, typing.Any] = {}
 
-        # Keep track of epilog input traits for resetting operands.
-        self.epilog_inputs_traits: dict[str, typing.Any] = {}
+            # Keep track of epilog input traits for resetting operands.
+            self.epilog_inputs_traits: dict[str, typing.Any] = {}
 
-        # Keep track of epilog output handlers to allocate output in execute().
-        self.epilog_output_handlers: list[EpilogOutputHandler] = []
+            # Keep track of epilog output handlers to allocate output in execute().
+            self.epilog_output_handlers: list[EpilogOutputHandler] = []
 
-        # Non-epilog aux outputs. Currently, only used for quantization outputs (amax etc.)
-        self.aux_outputs: dict[str, typing.Any] | None = None
+            # Non-epilog aux outputs. Currently, only used for quantization
+            # outputs (amax etc.)
+            self.aux_outputs: dict[str, typing.Any] | None = None
 
-        # Plan attributes.
-        self.matrix_descriptors: list[int] = []
-        self.mm_planned = False
+            # Plan attributes.
+            self.matrix_descriptors: list[int] = []
+            self.mm_planned = False
 
-        # Workspace attributes.
-        self.workspace_device: None | memory.MemoryPointer = None
-        self.workspace_size_device = 0
-        self.workspace_host: None | np.ndarray = None
-        self.workspace_size_host = 0
-        self.workspace_allocated_size = 0
-        self.workspace_allocated_here = False
+            # Workspace.
+            self._device_workspace = Workspace(self.allocator, self.logger, label="cuBLASMp device workspace")
+            self._host_workspace = Workspace(
+                get_pinned_memory_resource(self.device_id),
+                self.logger,
+                device_id=self.device_id,
+                label="cuBLASMp host workspace",
+            )
 
-        # Attributes to establish stream ordering.
-        self.workspace_stream = None
-        self.last_compute_event = None
+            # Attributes to establish stream ordering.
+            self.last_compute_event = None
 
-        # Track whether the user has called release_operands().
-        self._operands_released = False
-        # Device-side array with the quantization_scales
-        self.quantization_scales_device: dict[str, utils.TensorHolder] = {}
+            # Track whether the user has called release_operands().
+            self._operands_released = False
+            # Device-side array with the quantization_scales
+            self.quantization_scales_device: dict[str, utils.TensorHolder] = {}
+            # Track Python scalar values already copied into private GPU buffers.
+            self._scalar_scale_values: dict[str, int | float] = {}
+            # Keep private scalar buffers and their original allocation
+            # streams until free().
+            self._scalar_scale_buffers: dict[str, tuple[utils.TensorHolder, utils.StreamHolder]] = {}
 
-        self.valid_state = True
-        self.logger.info("The distributed Matmul operation has been created.")
+            self.valid_state = True
+            if log_info:
+                self.logger.info("The distributed Matmul operation has been created.")
 
     def __enter__(self):
         return self
@@ -1381,7 +1493,7 @@ class Matmul:
         # Currently only registration of B is relevant.
         self._deregister_operand_buffer_perhaps(operand_index=1)
 
-    def _register_operand_buffer_perhaps(self, operand_index):
+    def _register_operand_buffer_perhaps(self, operand_index, *, enable_logging: bool = True):
         """Attempt to register the operand buffer with cuBLASMp (for NCCL symmetric
         memory). Note that cuBLASMp does nothing if the buffer is already registered."""
         # With CPU operands, the GPU execution buffers are internal and we can
@@ -1397,9 +1509,11 @@ class Matmul:
         # allocated with the same buffer size on every process (copy from CPU to GPU
         # with symmetric_memory="nccl" option guarantees this).
         if self.memory_space == "cuda" and self.problem_spec.b_min_size != self.problem_spec.b_max_size:
-            self.logger.info(
-                "Skipping registration of B buffer with NCCL symmetric memory because it is not the same size on every process."
-            )
+            if enable_logging and self.logger.isEnabledFor(logging.INFO):
+                self.logger.info(
+                    "Skipping registration of B buffer with NCCL symmetric memory because it is not the same size on every "
+                    "process."
+                )
             return
 
         grid_ptrs = set(self.lib_process_grids)
@@ -1407,7 +1521,7 @@ class Matmul:
             self.operands[operand_index],
             "B",
             grid_ptrs,
-            self.logger,
+            self.logger if enable_logging else None,
             # For CPU operands, GPU mirrors are allocated with nccl4py so we expect
             # registration to succeed.
             ignore_errors=self.memory_space != "cpu",
@@ -1447,9 +1561,9 @@ class Matmul:
                 f"Use reset_operands() to provide new operands before performing the {what.lower()}."
             )
 
-    def _free_plan_resources(self, exception: Exception | None = None) -> bool:
+    def _free_plan_resources(self) -> bool:
         """
-        Free resources allocated in planning.
+        Free resources allocated in planning. The device scope must already be active.
         """
 
         # Destroy matrix descriptors.
@@ -1458,63 +1572,35 @@ class Matmul:
                 cublasMp.matrix_descriptor_destroy(descriptor)
         self.matrix_descriptors = []
 
+        # Reset the epilogue descriptor attributes set during a previous plan(), so that
+        # re-planning with a different (or no) epilog doesn't use stale values.
+        self.mm_desc_ifc.epilogue = MatmulEpilog.DEFAULT
+        for handler in self.epilog_input_name_to_handler.values():
+            handler.reset(self.mm_desc_ifc)
+        for handler in self.epilog_output_handlers:
+            handler.reset(self.mm_desc_ifc)
+        self.mm_desc_ifc.epilogue_aux_amax_pointer = 0
+        self.mm_desc_ifc.epilogue_aux_scale_pointer = 0
+        self._epilog_aux_scale_required = False
+
         self.mm_planned = False
         return True
+
+    def _rollback_plan_resources(self, exception: Exception | None = None) -> bool:
+        # atomic invokes rollback after plan's device scope has exited.
+        with self._cuda_scopes.device_scope:
+            return self._free_plan_resources()
 
     def _check_planned(self, *args, **kwargs):
         what = kwargs["what"]
         if not self.mm_planned:
             raise RuntimeError(f"{what} cannot be performed before plan() has been called.")
 
-    def _free_workspace_memory(self, exception: Exception | None = None) -> bool:
+    def _augment_cublasmp_error(self, exception: Exception | None = None) -> bool:
         """
-        Free workspace by releasing the MemoryPointer object.
-        """
-        if self.workspace_device is None:
-            assert self.workspace_host is None, "Internal error."
-            return True
-
-        with utils.device_ctx(self.device_id):
-            if self.workspace_stream is not None:
-                # The workspace is on NCCL symmetric memory (allocated by cuBLASMp
-                # with ncclMemAlloc).
-                # Wait for the computation to finish before calling ncclMemFree.
-                self.workspace_stream.sync()
-            self.workspace_device.free()
-        self.workspace_device = self.workspace_host = None
-        self.workspace_allocated_size = 0
-        self.logger.debug("[_free_workspace_memory] The workspace has been released.")
-
-        return True
-
-    def _reset_workspace_allocation_tracking(self):
-        """
-        Reset workspace allocation tracking attributes to False at the end of the methods
-        where workspace memory is potentially allocated. This is necessary to prevent any
-        exceptions raised before method entry from using stale tracking values.
-        """
-        self.workspace_allocated_here = False
-
-    @utils.precondition(_check_valid_matmul)
-    def _release_workspace_memory_perhaps(self, release_workspace):
-        """
-        Free workspace memory if it's larger than the specified limit.
-        """
-        if not release_workspace:
-            return True
-
-        # Establish ordering wrt the computation and free workspace if requested.
-        if self.last_compute_event is not None:
-            self.workspace_stream.wait(self.last_compute_event)
-            self.logger.debug("Established ordering with respect to the computation before releasing the workspace.")
-            self.last_compute_event = None
-
-        self.logger.debug("[_release_workspace_memory_perhaps] The workspace memory will be released.")
-        return self._free_workspace_memory()
-
-    def _release_workspace_memory_perhaps_wrapper(self, exception: Exception | None = None) -> bool:
-        """
-        This is used in @atomic.
+        Add a doc-link addendum to cuBLASMp dtype-support errors raised from execute().
+        Used as an @atomic hook so it fires on any exception, regardless of where
+        workspace release itself is handled.
         """
         if isinstance(exception, cublasMp.cuBLASMpError) and (
             "NOT_SUPPORTED" in str(exception) or "INVALID_VALUE" in str(exception)
@@ -1525,70 +1611,16 @@ class Matmul:
             )
             # For cuBLASMpError we know that args attribute is (str,)
             exception.args = (exception.args[0] + addendum,)
-        self._release_workspace_memory_perhaps(release_workspace=self.workspace_allocated_here)
-        self._reset_workspace_allocation_tracking()
         return True
 
     @utils.precondition(_check_valid_matmul)
-    @utils.precondition(_check_planned, "Workspace memory allocation")
-    @utils.atomic(_free_workspace_memory, method=True)
-    def _allocate_workspace_memory(self, stream_holder: utils.StreamHolder):
-        """
-        Allocate workspace memory using the specified allocator.
-        """
-
-        assert self.workspace_size_device is not None, "Internal Error."
-        assert self.workspace_allocated_here is False, "Internal Error."
-
-        if self.workspace_size_device == 0:  # For performance, bypass allocator for workspace size == 0.
-            self.workspace_device = memory.MemoryPointer(0, 0, finalizer=None)
-        else:
-            self.logger.debug("Allocating device workspace for performing the matrix multiplication...")
-            with utils.device_ctx(self.device_id), stream_holder.ctx:
-                try:
-                    if isinstance(self.allocator, memory.BaseCUDAMemoryManagerAsync):
-                        self.workspace_device = self.allocator.memalloc_async(self.workspace_size_device, stream_holder.obj)
-                    else:
-                        self.workspace_device = self.allocator.memalloc(self.workspace_size_device)
-                    self.workspace_allocated_here = True
-                except TypeError as e:
-                    message = (
-                        "The method 'memalloc' in the allocator object must conform to the interface in the "
-                        "'BaseCUDAMemoryManager' protocol."
-                    )
-                    raise TypeError(message) from e
-
-        if self.workspace_size_host > 0:
-            self.logger.debug("Allocating host workspace for performing the matrix multiplication...")
-            self.workspace_host = np.empty(self.workspace_size_host, dtype=np.int8)
-
-        self.workspace_allocated_size = self.workspace_size_device
-        self.workspace_stream = stream_holder.obj
-        self.logger.debug(
-            f"Finished allocating device workspace of size {formatters.MemoryStr(self.workspace_size_device)} in the context "
-            f"of stream {self.workspace_stream}."
-        )
-        self.logger.debug(f"Finished allocating host workspace of size {formatters.MemoryStr(self.workspace_size_host)}.")
-
-    def _allocate_workspace_memory_perhaps(self, stream_holder: utils.StreamHolder):
-        """
-        Allocate workspace memory using the specified allocator, if it hasn't already been
-        done.
-        """
-
-        if self.workspace_device is not None and self.workspace_allocated_size >= self.workspace_size_device:
-            return
-
-        return self._allocate_workspace_memory(stream_holder)
-
-    @utils.precondition(_check_valid_matmul)
     def _infer_blocking_sizes(self, problem_spec, m, k, n, epilog_AR):
-        # Infer block sizes for the case of BlockNonCyclic 1D distributions with uniform
-        # partition sizes. Even though the block sizes were set individually for each
-        # distribution when BlockNonCyclic._bind() was called, the block sizes might need
-        # to be tweaked because they have to match across matrices A, B and C/D for m, n, k
-        # and so must be inferred jointly.
-        if not all(isinstance(d, BlockNonCyclic) and d._is_1d_distribution() for d in self.distributions):
+        # Infer block sizes for the case of BlockCyclic with inferred block sizes and 1D
+        # distribution with uniform partition sizes. Even though the block sizes were
+        # inferred and set individually for each distribution when BlockCyclic._bind() was
+        # called, the block sizes might need to be tweaked because they have to match
+        # across matrices A, B and C/D for m, n, k and so must be inferred jointly.
+        if not all(d.block_sizes_inferred and d._is_1d_distribution() for d in self.distributions):
             return
 
         assert all(d._bound for d in self.distributions), "Internal error"
@@ -1681,12 +1713,12 @@ class Matmul:
         """Return distributed matrix multiplication algorithm that is expected to run.
         Currently only tries to infer the tensor parallelism comm-overlap algorithms.
 
-        0 if naive
+        1 if SUMMA (aka generic algo)
         2 if GEMM+RS
         3 if AG+GEMM
         4 if GEMM+AR
         5 if local GEMM
-        -1 otherwise (unknown, probably naive or SUMMA)
+        -1 otherwise (unknown, probably naive (removed in cuBLASMp 0.11) or SUMMA)
         """
         nranks = self.nranks
         if nranks == 1:
@@ -1716,6 +1748,7 @@ class Matmul:
                 return -1
 
             block_sizes = self.distributions[i].block_sizes
+            assert block_sizes is not None
             if global_shape[i][partitioned_dim] // nranks != block_sizes[partitioned_dim]:
                 # has to be non-cyclic
                 return -1
@@ -1728,7 +1761,11 @@ class Matmul:
 
         C_distribution = "R" if self.distributions[2]._is_row_wise() else "C"
 
-        expected_algo = 0  # naive
+        if cublasMp.get_version() >= 1100:
+            # cuBLASMp 0.11 dropped the fallback algorithm.
+            expected_algo = 1  # SUMMA if none of the others apply.
+        else:
+            expected_algo = -1  # naive (aka fallback) or SUMMA (aka generic)
         if epilog_AR:
             expected_algo = 4  # GEMM+AR
         elif (
@@ -1858,6 +1895,14 @@ class Matmul:
         else:
             raise ValueError("block_scaling == True is not supported for non-FP8/FP4 types.")
 
+    def _required_operand_scale_names(self) -> str:
+        names = "ab"
+        if self.d_dtype_width <= 8 and not self.options.block_scaling:
+            names += "d"
+        if self.num_operands == 3 and self.c_dtype_width <= 8:
+            names += "c"
+        return names
+
     def _validate_operand_scales(self, quantization_scales, all_required):
         """
         Validates quantization scales, wrapping them into a MatmulQuantizationScales
@@ -1883,10 +1928,8 @@ class Matmul:
         )
 
         # Validate which scales are required/allowed
-        expected_scales = "AB"
-        if self.d_dtype_width <= 8 and not self.options.block_scaling:
-            expected_scales += "D"
-        elif quantization_scales.d is not None:
+        expected_scales = self._required_operand_scale_names()
+        if "d" not in expected_scales and quantization_scales.d is not None:
             if self.options.block_scaling:
                 raise ValueError("Quantization scaling is not supported for D when `block_scaling` option is enabled.")
             if self.d_dtype_width > 8:
@@ -1894,16 +1937,14 @@ class Matmul:
                     "Quantization scaling is not supported for D when it is not a narrow-precision (FP8 and lower) type."
                 )
 
-        if self.num_operands == 3 and self.c_dtype_width <= 8:
-            expected_scales += "C"
-        elif quantization_scales.c is not None:
+        if "c" not in expected_scales and quantization_scales.c is not None:
             raise ValueError(
                 "Quantization scaling is not supported for C when it is not a narrow-precision (FP8 and lower) type."
             )
 
         if all_required:
             for operand in expected_scales:
-                if getattr(quantization_scales, operand.lower()) is None:
+                if getattr(quantization_scales, operand) is None:
                     raise ValueError(f"Scale for {operand.upper()} is not specified")
 
         # Validate each scale by delegating to scalar/tensor specific validators
@@ -1918,12 +1959,13 @@ class Matmul:
                 # For block scaling, pass operand size for shape validation
                 if self.options.block_scaling and operand in ("a", "b"):
                     operand_idx = 0 if operand == "a" else 1
-                    operand_size = self.operands[operand_idx].size  # type: ignore[union-attr,index]
+                    operand_size = math.prod(self.operand_extents[operand_idx])
 
                     # For FP4, data is always packed: double the size to get logical size
                     if self.using_fp4_ab:
                         operand_size *= 2  # Packed tensor has half the elements
-                        self.logger.debug(f"FP4 scale validation for {operand}: adjusted operand_size={operand_size}")
+                        if self.logger.isEnabledFor(logging.DEBUG):
+                            self.logger.debug(f"FP4 scale validation for {operand}: adjusted operand_size={operand_size}")
                 else:
                     operand_size = None
                 self._validate_tensor_scale(scale, operand, operand_size)
@@ -1954,35 +1996,63 @@ class Matmul:
                 # No operand_size for epilog_aux scales
                 self._validate_tensor_scale(aux_quantization_scale, "epilog_aux", operand_size=None)
 
-    def _prepare_validated_scalar_scale(self, scale: int | float, operand: str, stream_holder: utils.StreamHolder):
-        """
-        Converts validated scalar to float32 tensor and copies to GPU.
-        Assumes validation already done in _validate_scalar_scale.
-        """
-        # If it's a scalar, copy to GPU. Float32 is the only type allowed by
-        # cublasLtMatmulScale_t for tensor-wide scaling.
-        self.logger.debug(f"Scale for {operand.upper()} will be copied to device {self.device_id}.")
-        scale_op = tensor_wrapper.wrap_operand(np.asarray([scale], dtype="float32"))
-        self.quantization_scales_device[operand] = scale_op.to(self.device_id, stream_holder)
+    def _update_quantization_scale_buffer(self, operand, scale, stream, stream_holder):
+        device_scales = self.quantization_scales_device
+        holder = device_scales.get(operand)
+        is_scalar = isinstance(scale, (int, float))
+        was_scalar = operand in self._scalar_scale_values
 
-    def _prepare_validated_tensor_scale(self, scale, operand: str, stream_holder: utils.StreamHolder):
-        """
-        Wraps validated tensor and copies to GPU.
-        Assumes all validation already done in _validate_tensor_scale (called in __init__).
-        This is pure preparation - no validation here.
+        if is_scalar or self.memory_space == "cpu":
+            stream_holder = stream_holder or self._stream_resolver(stream)
+            source = tensor_wrapper.wrap_operand(np.asarray([scale], dtype="float32") if is_scalar else scale)
+            if is_scalar:
+                # Once allocated, the private buffer for this scale lives until free().
+                # Reuse it if an earlier plan or reset already allocated it.
+                cached_buffer = self._scalar_scale_buffers.get(operand)
+                if cached_buffer is None:
+                    # No private buffer exists yet, so allocate one and
+                    # copy the scalar into it.
+                    holder = source.to(self.device_id, stream_holder)
+                    # The allocator frees on this stream. For nonblocking compute,
+                    # free() queues a wait here before releasing the buffer.
+                    self._scalar_scale_buffers[operand] = (holder, stream_holder)
+                else:
+                    # Copy on this call's stream and preserve the original
+                    # allocation stream.
+                    holder, _ = cached_buffer
+                    holder.copy_(source, stream_holder=stream_holder)
+                # Set the active scale to the private holder.
+                device_scales[operand] = holder
+            # A CPU tensor scale can reuse a previous CPU tensor's GPU mirror
+            # when the dtype matches and the shapes are compatible.
+            elif (
+                holder is not None
+                and holder.tensor is not None
+                and not was_scalar
+                and holder.dtype == source.dtype
+                and (
+                    holder.shape == source.shape
+                    or (source.dtype == "float32" and holder.shape in ((), (1,)) and source.shape in ((), (1,)))
+                )
+            ):
+                if source.shape != holder.shape:
+                    # View the CPU scale tensor in the GPU mirror's shape for the copy.
+                    source = source.reshape(holder.shape, copy=False)
+                holder.copy_(source, stream_holder=stream_holder)
+            else:
+                device_scales[operand] = source.to(self.device_id, stream_holder)
+        else:
+            # The caller's GPU tensor can reuse a live holder for the same tensor type.
+            if holder is None or holder.tensor is None or was_scalar:
+                device_scales[operand] = tensor_wrapper.wrap_operand(scale)
+            else:
+                holder.tensor = scale
 
-        Note: We wrap the tensor a second time here (first wrap was for validation).
-        This is acceptable because wrapping is cheap and we get early error detection.
-        """
-        # Wrap the scale (second time - first was for validation in __init__)
-        self.quantization_scales_device[operand] = tensor_wrapper.wrap_operand(scale)
-
-        # Copy to GPU if on CPU (no validation, just preparation)
-        if self.quantization_scales_device[operand].device in (None, "cpu"):
-            self.logger.debug(f"Scale for {operand.upper()} will be copied to device {self.device_id}.")
-            self.quantization_scales_device[operand] = self.quantization_scales_device[operand].to(
-                self.device_id, stream_holder
-            )
+        if is_scalar:
+            self._scalar_scale_values[operand] = scale
+        else:
+            self._scalar_scale_values.pop(operand, None)
+        return stream_holder
 
     def _prepare_single_validated_scale(self, scale, operand: str, cublas_operand: str, stream_holder: utils.StreamHolder):
         """
@@ -1993,11 +2063,17 @@ class Matmul:
         if scale is None:
             return
 
-        # Delegate to specific preparer (validation already done)
-        if isinstance(scale, (int, float)):
-            self._prepare_validated_scalar_scale(scale, operand, stream_holder)
-        else:
-            self._prepare_validated_tensor_scale(scale, operand, stream_holder)
+        # Reuse equal scalar values while preserving signed zero.
+        # Refresh mutable CPU tensors.
+        cached_scale = self._scalar_scale_values.get(operand)
+        already_copied = cached_scale is scale or (
+            isinstance(scale, (int, float))
+            and cached_scale is not None
+            and cached_scale == scale
+            and (scale != 0 or math.copysign(1.0, cached_scale) == math.copysign(1.0, scale))
+        )
+        if not already_copied:
+            self._update_quantization_scale_buffer(operand, scale, None, stream_holder)
 
         # Set pointer and mode in descriptor
         setattr(self.mm_desc_ifc, f"{cublas_operand}_scale_pointer", self.quantization_scales_device[operand].data_ptr)
@@ -2006,14 +2082,17 @@ class Matmul:
             # MXFP8 uses 32-element blocks with UE8M0, FP4 uses 16-element blocks with UE4M3
             if self.using_fp4_ab:
                 # FP4: 16-element block scaling with UE4M3 format
-                self.logger.debug(f"Using VEC16_UE4M3 scale mode for operand {operand.upper()}.")
+                if self.logger.isEnabledFor(logging.DEBUG):
+                    self.logger.debug(f"Using VEC16_UE4M3 scale mode for operand {operand.upper()}.")
                 setattr(self.mm_desc_ifc, f"{cublas_operand}_scale_mode", cublasMp.MatmulMatrixScale.VEC16_UE4M3)
             else:
                 # FP8: 32-element block scaling with UE8M0 format
-                self.logger.debug(f"Using VEC32_UE8M0 scale mode for operand {operand.upper()}.")
+                if self.logger.isEnabledFor(logging.DEBUG):
+                    self.logger.debug(f"Using VEC32_UE8M0 scale mode for operand {operand.upper()}.")
                 setattr(self.mm_desc_ifc, f"{cublas_operand}_scale_mode", cublasMp.MatmulMatrixScale.VEC32_UE8M0)
         else:
-            self.logger.debug(f"Using SCALAR_32F scale mode for operand {operand.upper()}.")
+            if self.logger.isEnabledFor(logging.DEBUG):
+                self.logger.debug(f"Using SCALAR_32F scale mode for operand {operand.upper()}.")
             setattr(self.mm_desc_ifc, f"{cublas_operand}_scale_mode", cublasMp.MatmulMatrixScale.SCALAR_FP32)
 
     def _prepare_operand_quantization_scales(self, scales, stream_holder: utils.StreamHolder):
@@ -2026,7 +2105,7 @@ class Matmul:
             self._prepare_single_validated_scale(scale, operand, cublas_operand=operand, stream_holder=stream_holder)
 
     @utils.precondition(_check_valid_matmul)
-    @utils.atomic(_free_plan_resources, method=True)
+    @utils.atomic(_rollback_plan_resources, method=True)
     def plan(
         self, *, preferences=None, epilog=None, epilog_inputs=None, stream: utils.AnyStream | int | None = None
     ):  # Epilog inputs require as many inputs (with specific shapes etc) as required by the epilogue. It's a dict.
@@ -2055,288 +2134,327 @@ class Matmul:
         <https://github.com/NVIDIA/nvmath-python/tree/main/examples/distributed/linalg/advanced/matmul>`_
         directory.
         """
-        self.logger.info("= PLANNING PHASE =")
+        log_info = self.logger.isEnabledFor(logging.INFO)
+        if log_info:
+            self.logger.info("= PLANNING PHASE =")
 
-        # Clear epilog operands, since different epilogs can be provided in different calls.
-        # We don't need to worry about ordering, since it's the user's responsibility to
-        # order calls that accept a stream argument. This applies to CPU operands as well,
-        # even though we move them to the GPU, since the execution is blocking.
-        self.epilog_operands = {}  # Clear operands in case of repeated planning.
-        self.epilog_input_name_to_handler = {}  # Clear input name to handler map as well,
-        self.epilog_inputs_traits = {}  # ... and the input traits as well.
+        # Make the execution device current up front so all device work below runs under it.
+        with self._cuda_scopes.device_scope:
+            # Release plan resources from a previous plan() call to prevent leaks on
+            # re-plan, as well as reset any stale epilogue state. This is a no-op on the
+            # first call.
+            self._free_plan_resources()
 
-        preferences = utils.check_or_create_options(
-            _configuration.MatmulPlanPreferences, preferences, "Distributed matrix multiplication plan preferences"
-        )
-        self.preferences = preferences
+            # Clear epilog operands, since different epilogs can be provided in
+            # different calls. We don't need to worry about ordering, since it's
+            # the user's responsibility to order calls that accept a stream argument.
+            # This applies to CPU operands as well, even though we move them to the GPU,
+            # since the execution is blocking.
+            self.epilog_operands = {}  # Clear operands in case of repeated planning.
+            self.epilog_input_name_to_handler = {}  # Clear input name to handler map as well,
+            self.epilog_inputs_traits = {}  # ... and the input traits as well.
+            self.epilog_output_handlers = []
 
-        if self._operands_released:
-            raise RuntimeError("The Matmul has no operands. Please call reset_operands")
-
-        mm_traits = self.mm_traits
-
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-        self.logger.info(f"The specified stream for the matrix multiplication plan is {stream_holder.obj}.")
-
-        if epilog is None and epilog_inputs is not None:
-            self.logger.warning(
-                f"Matmul: The provided epilog inputs {epilog_inputs.keys()} are ignored since an epilog is not specified."
+            preferences = utils.check_or_create_options(
+                _configuration.MatmulPlanPreferences, preferences, "Distributed matrix multiplication plan preferences"
             )
+            self.preferences = preferences
 
-        m, n, k = mm_traits.M, mm_traits.N, mm_traits.K
+            if self._operands_released:
+                raise RuntimeError("The Matmul has no operands. Please call reset_operands")
 
-        if self.num_operands == 3:
-            if epilog == MatmulEpilog.ALLREDUCE:
-                allreduce_c_global_shape = tuple(
-                    x * y for x, y in zip(self.distributions[2].process_grid.shape, (m, n), strict=False)
+            mm_traits = self.mm_traits
+
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self.logger.info(f"The specified stream for the matrix multiplication plan is {stream_holder}.")
+
+            if epilog is None and epilog_inputs is not None:
+                self.logger.warning(
+                    f"Matmul: The provided epilog inputs {epilog_inputs.keys()} are ignored since an epilog is not specified."
                 )
-                if tuple(self.problem_spec.shapes[2]) != allreduce_c_global_shape:
+
+            m, n, k = mm_traits.M, mm_traits.N, mm_traits.K
+
+            if self.num_operands == 3:
+                if epilog == MatmulEpilog.ALLREDUCE:
+                    allreduce_c_global_shape = tuple(
+                        x * y for x, y in zip(self.distributions[2].process_grid.shape, (m, n), strict=False)
+                    )
+                    if tuple(self.problem_spec.shapes[2]) != allreduce_c_global_shape:
+                        raise ValueError(
+                            f"The global shape of C according to its distribution ({self.problem_spec.shapes[2]}) is "
+                            f"not the expected one when using AllReduce epilogue ({allreduce_c_global_shape})"
+                        )
+                    if self.operands[2].shape != (m, n):
+                        raise ValueError(
+                            f"The shape of C on every process when using AllReduce epilogue must be (m, n)={(m, n)}"
+                        )
+                elif tuple(self.problem_spec.shapes[2]) != (m, n):
                     raise ValueError(
                         f"The global shape of C according to its distribution ({self.problem_spec.shapes[2]}) is "
-                        f"not the expected one when using AllReduce epilogue ({allreduce_c_global_shape})"
+                        f"not the expected shape ({(m, n)})"
                     )
-                if self.operands[2].shape != (m, n):
-                    raise ValueError(f"The shape of C on every process when using AllReduce epilogue must be (m, n)={(m, n)}")
-            elif tuple(self.problem_spec.shapes[2]) != (m, n):
-                raise ValueError(
-                    f"The global shape of C according to its distribution ({self.problem_spec.shapes[2]}) is "
-                    f"not the expected shape ({(m, n)})"
+
+            transA = self.mm_traits.a_layout.is_transpose
+            transB = self.mm_traits.b_layout.is_transpose
+
+            operand_names = "abc"
+            if not self.distributions[0]._bound:
+                for i, d in enumerate(self.distributions):
+                    assert not d._bound, "Internal error"
+                    if i < self.num_operands:
+                        if i == 0:
+                            global_shape = (m, k) if not transA else (k, m)
+                        elif i == 1:
+                            global_shape = (k, n) if not transB else (n, k)
+                        else:
+                            global_shape = (
+                                (m, n) if epilog != MatmulEpilog.ALLREDUCE else allreduce_c_global_shape  # type: ignore
+                            )
+                        shape = getattr(self.mm_traits, f"{operand_names[i]}_layout").shape
+                    else:
+                        if epilog == MatmulEpilog.ALLREDUCE:
+                            global_shape = tuple(
+                                x * y
+                                for x, y in zip(self.distributions[2].process_grid.shape, (m, n), strict=False)  # type: ignore
+                            )
+                        else:
+                            global_shape = (m, n)
+                        shape = None
+                    d._bind(global_shape, shape=shape)
+                self._infer_blocking_sizes(self.problem_spec, m, k, n, epilog == MatmulEpilog.ALLREDUCE)
+
+            # Check block size on m dimension.
+            m_block_size_A = self.distributions[0].block_sizes[1] if transA else self.distributions[0].block_sizes[0]  # type: ignore[index]
+            m_block_size_D = self.distributions[2].block_sizes[0]  # type: ignore[index]
+            if m_block_size_A != m_block_size_D:
+                raise ValueError("Block size of m dimension must be the same for A and C/D")
+
+            # Check block size on n dimension.
+            n_block_size_B = self.distributions[1].block_sizes[0] if transB else self.distributions[1].block_sizes[1]  # type: ignore[index]
+            n_block_size_D = self.distributions[2].block_sizes[1]  # type: ignore[index]
+            if n_block_size_B != n_block_size_D:
+                raise ValueError("Block size of n dimension must be the same for B and C/D")
+
+            # Check block size on k dimension.
+            k_block_size_A = self.distributions[0].block_sizes[0] if transA else self.distributions[0].block_sizes[1]  # type: ignore[index]
+            k_block_size_B = self.distributions[1].block_sizes[1] if transB else self.distributions[1].block_sizes[0]  # type: ignore[index]
+            if k_block_size_A != k_block_size_B:
+                raise ValueError("Block size of k dimension must be the same for A and B")
+
+            self._expected_algo = self._infer_algo(m, k, n, epilog == MatmulEpilog.ALLREDUCE)
+
+            # Fill the result traits, now that we know the epilog.
+            result_shape = self.distributions[2]._data_shape
+            self.result_layout = MatrixLayout(
+                shape=result_shape,
+                strides=compute_strides(result_shape, (0, 1)) if not self.inplace else self.operands[2].strides,
+            )
+            mm_traits.d_layout = self.result_layout
+
+            self.epilog = epilog
+            if epilog is not None:
+                assert epilog in EPILOG_INPUT_HANDLERS_MAP, "Not supported."
+                if log_info:
+                    self.logger.info(f"The specified epilog is {epilog.name}.")
+
+                epilog_minimum_versions = EPILOG_MINIMUM_VERSIONS_MAP[epilog]
+                version = cublasMp.get_version()
+                if version < epilog_minimum_versions["cublasMp"]:
+                    message = (
+                        f"The epilog {epilog.name} requires cublasMp >= {epilog_minimum_versions['cublasMp']}; "
+                        f"you have version {version}."
+                    )
+                    raise ValueError(message)
+
+                # Take a copy of the user-provided inputs.
+                if epilog_inputs is not None:
+                    epilog_inputs = epilog_inputs.copy()
+                else:
+                    epilog_inputs = {}
+
+                # Get the dtype of auxiliary buffer
+                aux_dtype_name = (
+                    typemaps.DATA_TYPE_TO_NAME[self.preferences.epilog.aux_type]  # type: ignore[attr-defined]
+                    if self.preferences.epilog.aux_type is not None  # type: ignore[attr-defined]
+                    else None
                 )
 
-        transA = self.mm_traits.a_layout.is_transpose
-        transB = self.mm_traits.b_layout.is_transpose
+                # Extract aux quantization scale from the inputs.
+                aux_quantization_scale = (
+                    epilog_inputs.pop("aux_quantization_scale") if "aux_quantization_scale" in epilog_inputs else None
+                )
+                self._validate_epilog_aux_scale(aux_quantization_scale, required=True)
+                self._prepare_single_validated_scale(
+                    aux_quantization_scale, "epilog_aux", cublas_operand="epilogue_aux", stream_holder=stream_holder
+                )
+                self._epilog_aux_scale_required = aux_quantization_scale is not None
 
-        operand_names = "abc"
-        if not self.distributions[0]._bound:
-            for i, d in enumerate(self.distributions):
-                assert not d._bound, "Internal error"
-                if i < self.num_operands:
-                    if i == 0:
-                        global_shape = (m, k) if not transA else (k, m)
-                    elif i == 1:
-                        global_shape = (k, n) if not transB else (n, k)
-                    else:
-                        global_shape = (m, n) if epilog != MatmulEpilog.ALLREDUCE else allreduce_c_global_shape  # type: ignore
-                    shape = getattr(self.mm_traits, f"{operand_names[i]}_layout").shape
-                else:
-                    if epilog == MatmulEpilog.ALLREDUCE:
-                        global_shape = tuple(
-                            x * y
-                            for x, y in zip(self.distributions[2].process_grid.shape, (m, n), strict=False)  # type: ignore
+                epilog_input_handler_types = EPILOG_INPUT_HANDLERS_MAP[epilog]
+                if epilog_input_handler_types:
+                    epilog_input_handlers = [
+                        handler_type(self.logger, mm_traits, epilog, self.c_dtype_name, self.d_dtype_name, aux_dtype_name)
+                        for handler_type in epilog_input_handler_types
+                    ]
+
+                    required_epilog_input_names = {h.name for h in epilog_input_handlers}
+
+                    if log_info:
+                        self.logger.info(f"The epilog requires the following additional inputs: {required_epilog_input_names}.")
+                    if required_epilog_input_names != set(epilog_inputs.keys()):
+                        raise ValueError(
+                            f"The epilog {epilog.name} requires the following input tensors: "
+                            f"{required_epilog_input_names}. The provided tensor names are: {epilog_inputs.keys()}"
                         )
+
+                    # Wrap epilog inputs.
+                    for name in epilog_inputs:
+                        epilog_inputs[name] = nvmath.internal.tensor_wrapper.wrap_operand(epilog_inputs[name])
+
+                    # Check if epilog inputs all belong to the same package, which is
+                    # the same as the package of the MM operands.
+                    epilog_package = utils.get_operands_package(list(epilog_inputs.values()))
+                    if self.package != epilog_package:
+                        message = f"Library package mismatch for epilog: '{self.package}' => '{epilog_package}'"
+                        raise TypeError(message)
+
+                    # Check if all epilog inputs all are on the same device, which is
+                    # the device of the operands.
+                    device_id = utils.get_operands_device_id(list(epilog_inputs.values()))
+                    if device_id != "cpu" and self.device_id != device_id:
+                        raise ValueError(
+                            f"The epilog inputs must be on the same device ({device_id}) as the operands ({self.device_id})."
+                        )
+
+                    # Move epilog inputs to the GPU, if needed.
+                    if device_id == "cpu":
+                        for e in required_epilog_input_names:
+                            if self.logger.isEnabledFor(logging.DEBUG):
+                                self.logger.debug(f"The epilog input {e} will be copied to device{self.device_id}.")
+                            self.epilog_operands[e] = epilog_inputs[e].to(self.device_id, stream_holder)
                     else:
-                        global_shape = (m, n)
-                    shape = None
-                d._bind(global_shape, shape=shape)
-            self._infer_blocking_sizes(self.problem_spec, m, k, n, epilog == MatmulEpilog.ALLREDUCE)
+                        for e in required_epilog_input_names:
+                            self.epilog_operands[e] = epilog_inputs[e]
 
-        # Check block size on m dimension.
-        m_block_size_A = self.distributions[0].block_sizes[1] if transA else self.distributions[0].block_sizes[0]
-        m_block_size_D = self.distributions[2].block_sizes[0]
-        if m_block_size_A != m_block_size_D:
-            raise ValueError("Block size of m dimension must be the same for A and C/D")
+                    # First validate all epilog inputs. Use the GPU tensors in case
+                    # metadata has changed.
+                    for handler in epilog_input_handlers:
+                        handler.validate(epilog_inputs[handler.name])
 
-        # Check block size on n dimension.
-        n_block_size_B = self.distributions[1].block_sizes[0] if transB else self.distributions[1].block_sizes[1]
-        n_block_size_D = self.distributions[2].block_sizes[1]
-        if n_block_size_B != n_block_size_D:
-            raise ValueError("Block size of n dimension must be the same for B and C/D")
+                    # Finally, update the MM descriptor. Note that we pass in
+                    # self.epilog_operands (which are on the GPU).
+                    for handler in epilog_input_handlers:
+                        handler.update(self.mm_desc_ifc, self.epilog_operands[handler.name])
+                        self.epilog_input_name_to_handler[handler.name] = handler
 
-        # Check block size on k dimension.
-        k_block_size_A = self.distributions[0].block_sizes[0] if transA else self.distributions[0].block_sizes[1]
-        k_block_size_B = self.distributions[1].block_sizes[1] if transB else self.distributions[1].block_sizes[0]
-        if k_block_size_A != k_block_size_B:
-            raise ValueError("Block size of k dimension must be the same for A and B")
+                    # Capture the epilog operands traits for consistency checks
+                    # when resetting operands.
+                    self.epilog_inputs_traits = {
+                        name: EpilogInputTraits(
+                            dtype=self.epilog_operands[name].dtype,
+                            extents=self.epilog_operands[name].shape,
+                            strides=self.epilog_operands[name].strides,
+                        )
+                        for name in self.epilog_operands
+                    }
 
-        self._expected_algo = self._infer_algo(m, k, n, epilog == MatmulEpilog.ALLREDUCE)
+                epilog_output_handler_types = EPILOG_OUTPUT_HANDLERS_MAP[epilog]
+                if epilog_output_handler_types:
+                    self.epilog_output_handlers = epilog_output_handlers = [
+                        handler_type(self.logger, mm_traits, epilog, self.c_dtype_name, self.d_dtype_name, aux_dtype_name)
+                        for handler_type in epilog_output_handler_types
+                    ]
 
-        # Fill the result traits, now that we know the epilog.
-        result_shape = self.distributions[2]._data_shape
-        self.result_layout = MatrixLayout(
-            shape=result_shape,
-            strides=calculate_strides(result_shape, (0, 1)) if not self.inplace else self.operands[2].strides,
-        )
-        mm_traits.d_layout = self.result_layout
+                    # Update the MM descriptor, except for the device pointer.
+                    for ohandler in epilog_output_handlers:
+                        ohandler.update(self.mm_desc_ifc)
 
-        self.epilog = epilog
-        if epilog is not None:
-            assert epilog in EPILOG_INPUT_HANDLERS_MAP, "Not supported."
-            self.logger.info(f"The specified epilog is {epilog.name}.")
+                # Set the epilog. At this point, we're sure that the epilog inputs,
+                # if any, are valid and have been set.
+                self.mm_desc_ifc.epilogue = epilog
 
-            epilog_minimum_versions = EPILOG_MINIMUM_VERSIONS_MAP[epilog]
-            version = cublasMp.get_version()
-            if version < epilog_minimum_versions["cublasMp"]:
-                message = (
-                    f"The epilog {epilog.name} requires cublasMp >= {epilog_minimum_versions['cublasMp']}; "
-                    f"you have version {version}."
+            # Create descriptors for matrices A, B, C and D.
+            matrix_dtypes = (self.a_dtype, self.b_dtype, self.c_dtype, self.d_dtype)
+            for i in range(4):
+                distribution = self.distributions[min(i, 2)]  # distribution for C/D is the same
+                lld = (
+                    getattr(self.mm_traits, f"{operand_names[i]}_layout").strides[1]
+                    if i < self.num_operands
+                    else distribution._data_shape[0]
                 )
-                raise ValueError(message)
+                if i == 3 and self.inplace:
+                    assert self.mm_traits.c_layout is not None, "Internal error."
+                    lld = self.mm_traits.c_layout.strides[1]
+                descriptor = cublasMp.matrix_descriptor_create(
+                    distribution._data_global_shape[0],
+                    distribution._data_global_shape[1],
+                    distribution.block_sizes[0],  # type: ignore[index]
+                    distribution.block_sizes[1],  # type: ignore[index]
+                    distribution.first_process[0],
+                    distribution.first_process[1],
+                    lld,
+                    matrix_dtypes[i],
+                    self.lib_process_grids[min(i, 2)],
+                )
+                self.matrix_descriptors.append(descriptor)
 
-            # Take a copy of the user-provided inputs.
-            if epilog_inputs is not None:
-                epilog_inputs = epilog_inputs.copy()
-            else:
-                epilog_inputs = {}
+            if self.options.block_scaling and self.d_dtype_width <= 8:  # FP8 and FP4
+                self.mm_desc_ifc.d_out_scale_mode = (
+                    cublasMp.MatmulMatrixScale.VEC16_UE4M3
+                    if self.d_dtype_width == 4
+                    else cublasMp.MatmulMatrixScale.VEC32_UE8M0
+                )
 
-            # Get the dtype of auxiliary buffer
-            aux_dtype_name = (
-                typemaps.DATA_TYPE_TO_NAME[self.preferences.epilog.aux_type]  # type: ignore[attr-defined]
-                if self.preferences.epilog.aux_type is not None  # type: ignore[attr-defined]
-                else None
+            if self.input_type_width <= 8:
+                self._check_local_gemm_sizes_fp4_fp8()
+                self._prepare_operand_quantization_scales(self.quantization_scales, stream_holder)
+
+            if self.options.result_amax:
+                # Need to set the amax pointer here to get the correct workspace size.
+                # cuBLASMp only needs a non-null pointer to plan for amax (it doesn't
+                # validate or dereference it).
+                self.mm_desc_ifc.amax_d_pointer = 0x1
+
+            # Same as above, but for the epilog aux amax output: the pointer must be
+            # non-null before the workspace size query. The real pointer is set in
+            # execute(), which raises if the aux output type is not FP8.
+            if (
+                self.preferences.epilog.aux_amax  # type: ignore[attr-defined]
+                and any("float8" in h.attributes()[2] for h in self.epilog_output_handlers)
+            ):
+                self.mm_desc_ifc.epilogue_aux_amax_pointer = 0x1
+
+            alpha_ptr, beta_ptr = get_numpy_ndarray_ptr(self.alpha), get_numpy_ndarray_ptr(self.beta)
+            workspace_size_device, workspace_size_host = cublasMp.matmul_buffer_size(
+                self.handle,
+                self.mm_desc,
+                mm_traits.M,
+                mm_traits.N,
+                mm_traits.K,
+                alpha_ptr,
+                self.operands[0].data_ptr,
+                1,
+                1,
+                self.matrix_descriptors[0],
+                self.operands[1].data_ptr,
+                1,
+                1,
+                self.matrix_descriptors[1],
+                beta_ptr,
+                0 if self.num_operands == 2 else self.operands[2].data_ptr,
+                1,
+                1,
+                self.matrix_descriptors[2],
+                0,  # d pointer
+                1,
+                1,
+                self.matrix_descriptors[3],
             )
+            self._device_workspace.set_size(workspace_size_device)
+            self._host_workspace.set_size(workspace_size_host)
 
-            # Extract aux quantization scale from the inputs.
-            aux_quantization_scale = (
-                epilog_inputs.pop("aux_quantization_scale") if "aux_quantization_scale" in epilog_inputs else None
-            )
-            self._validate_epilog_aux_scale(aux_quantization_scale, required=True)
-            self._prepare_single_validated_scale(
-                aux_quantization_scale, "epilog_aux", cublas_operand="epilogue_aux", stream_holder=stream_holder
-            )
-
-            epilog_input_handler_types = EPILOG_INPUT_HANDLERS_MAP[epilog]
-            if epilog_input_handler_types:
-                epilog_input_handlers = [
-                    handler_type(self.logger, mm_traits, epilog, self.c_dtype_name, self.d_dtype_name, aux_dtype_name)
-                    for handler_type in epilog_input_handler_types
-                ]
-
-                required_epilog_input_names = {h.name for h in epilog_input_handlers}
-
-                self.logger.info(f"The epilog requires the following additional inputs: {required_epilog_input_names}.")
-                if required_epilog_input_names != set(epilog_inputs.keys()):
-                    raise ValueError(
-                        f"The epilog {epilog.name} requires the following input tensors: "
-                        f"{required_epilog_input_names}. The provided tensor names are: {epilog_inputs.keys()}"
-                    )
-
-                # Wrap epilog inputs.
-                for name in epilog_inputs:
-                    epilog_inputs[name] = nvmath.internal.tensor_wrapper.wrap_operand(epilog_inputs[name])
-
-                # Check if epilog inputs all belong to the same package, which is the same
-                # as the package of the MM operands.
-                epilog_package = utils.get_operands_package(list(epilog_inputs.values()))
-                if self.package != epilog_package:
-                    message = f"Library package mismatch for epilog: '{self.package}' => '{epilog_package}'"
-                    raise TypeError(message)
-
-                # Check if all epilog inputs all are on the same device, which is the device
-                # of the operands.
-                device_id = utils.get_operands_device_id(list(epilog_inputs.values()))
-                if device_id != "cpu" and self.device_id != device_id:
-                    raise ValueError(
-                        f"The epilog inputs must be on the same device ({device_id}) as the operands ({self.device_id})."
-                    )
-
-                # Move epilog inputs to the GPU, if needed.
-                if device_id == "cpu":
-                    for e in required_epilog_input_names:
-                        self.logger.debug(f"The epilog input {e} will be copied to device{self.device_id}.")
-                        self.epilog_operands[e] = epilog_inputs[e].to(self.device_id, stream_holder)
-                else:
-                    for e in required_epilog_input_names:
-                        self.epilog_operands[e] = epilog_inputs[e]
-
-                # First validate all epilog inputs. Use the GPU tensors in case metadata has
-                # changed.
-                for handler in epilog_input_handlers:
-                    handler.validate(epilog_inputs[handler.name])
-
-                # Finally, update the MM descriptor. Note that we pass in
-                # self.epilog_operands (which are on the GPU).
-                for handler in epilog_input_handlers:
-                    handler.update(self.mm_desc_ifc, self.epilog_operands[handler.name])
-                    self.epilog_input_name_to_handler[handler.name] = handler
-
-                # Capture the epilog operands traits for consistency checks when resetting
-                # operands.
-                self.epilog_inputs_traits = {
-                    name: EpilogInputTraits(
-                        dtype=self.epilog_operands[name].dtype,
-                        extents=self.epilog_operands[name].shape,
-                        strides=self.epilog_operands[name].strides,
-                    )
-                    for name in self.epilog_operands
-                }
-
-            epilog_output_handler_types = EPILOG_OUTPUT_HANDLERS_MAP[epilog]
-            if epilog_output_handler_types:
-                self.epilog_output_handlers = epilog_output_handlers = [
-                    handler_type(self.logger, mm_traits, epilog, self.c_dtype_name, self.d_dtype_name, aux_dtype_name)
-                    for handler_type in epilog_output_handler_types
-                ]
-
-                # Update the MM descriptor, except for the device pointer.
-                for ohandler in epilog_output_handlers:
-                    ohandler.update(self.mm_desc_ifc)
-
-            # Set the epilog. At this point, we're sure that the epilog inputs, if any, are
-            # valid and have been set.
-            self.mm_desc_ifc.epilogue = epilog
-
-        # Create descriptors for matrices A, B, C and D.
-        matrix_dtypes = (self.a_dtype, self.b_dtype, self.c_dtype, self.d_dtype)
-        for i in range(4):
-            distribution = self.distributions[min(i, 2)]  # distribution for C/D is the same
-            lld = (
-                getattr(self.mm_traits, f"{operand_names[i]}_layout").strides[1]
-                if i < self.num_operands
-                else distribution._data_shape[0]
-            )
-            if i == 3 and self.inplace:
-                assert self.mm_traits.c_layout is not None, "Internal error."
-                lld = self.mm_traits.c_layout.strides[1]
-            descriptor = cublasMp.matrix_descriptor_create(
-                distribution._data_global_shape[0],
-                distribution._data_global_shape[1],
-                distribution.block_sizes[0],
-                distribution.block_sizes[1],
-                distribution.first_process[0],
-                distribution.first_process[1],
-                lld,
-                matrix_dtypes[i],
-                self.lib_process_grids[min(i, 2)],
-            )
-            self.matrix_descriptors.append(descriptor)
-
-        if self.options.block_scaling and self.d_dtype_width <= 8:  # FP8 and FP4
-            self.mm_desc_ifc.d_out_scale_mode = (
-                cublasMp.MatmulMatrixScale.VEC16_UE4M3 if self.d_dtype_width == 4 else cublasMp.MatmulMatrixScale.VEC32_UE8M0
-            )
-
-        if self.input_type_width <= 8:
-            self._check_local_gemm_sizes_fp4_fp8()
-            self._prepare_operand_quantization_scales(self.quantization_scales, stream_holder)
-
-        alpha_ptr, beta_ptr = self.alpha.ctypes.data, self.beta.ctypes.data
-        self.workspace_size_device, self.workspace_size_host = cublasMp.matmul_buffer_size(
-            self.handle,
-            self.mm_desc,
-            mm_traits.M,
-            mm_traits.N,
-            mm_traits.K,
-            alpha_ptr,
-            self.operands[0].data_ptr,
-            1,
-            1,
-            self.matrix_descriptors[0],
-            self.operands[1].data_ptr,
-            1,
-            1,
-            self.matrix_descriptors[1],
-            beta_ptr,
-            0 if self.num_operands == 2 else self.operands[2].data_ptr,
-            1,
-            1,
-            self.matrix_descriptors[2],
-            0,  # d pointer
-            1,
-            1,
-            self.matrix_descriptors[3],
-        )
-
-        self.mm_planned = True
+            self.mm_planned = True
 
     def _set_result_sheap_flag(self):
         # This refers only to NVSHMEM symmetric memory.
@@ -2347,7 +2465,7 @@ class Matmul:
                 "Some operands are on symmetric memory and others are not. Result won't be allocated on symmetric memory"
             )
         elif on_symmetric_memory == {True}:
-            if self.memory_space == "cuda":
+            if self.memory_space == "cuda" and self.logger.isEnabledFor(logging.INFO):
                 self.logger.info("Input operands are on symmetric memory. Result will be allocated on symmetric memory.")
             self.result_on_symmetric_memory = True
 
@@ -2378,8 +2496,17 @@ class Matmul:
 
         package = utils.infer_object_package(operand.tensor)
 
-        # Conjugate flag of the provided operands must match the original qualifiers
-        if operand_index is not None and self.lazy_conjugation[operand_index] != operand.is_conjugate:
+        # Operand C does not support lazy conjugation. For A and B, the conjugate flag of
+        # operands used in place must match the original one. Operands copied across memory
+        # spaces (CPU) have their conjugation resolved by the copy, and the original flag
+        # was recorded after that copy.
+        if operand_index == 2:
+            check_no_lazy_conjugation(operand, name="operand C")
+        elif (
+            operand_index is not None
+            and self.memory_space == "cuda"
+            and self.lazy_conjugation[operand_index] != operand.is_conjugate
+        ):
             raise ValueError(f"The provided operand {operand_name} has different conjugate flag than the original operand")
 
         device_id = operand.device_id
@@ -2391,6 +2518,19 @@ class Matmul:
                 f'The operand {operand_name} is on device "{device_id}", but it should be on device '
                 f'"{expected_device_id}" to match the original operand.'
             )
+
+        # The new operand must have the same allocation type (NVSHMEM symmetric heap or
+        # regular device memory) as the original one, since planning and result
+        # allocation depend on it. This is only checked in the validated reset path,
+        # reset_operands().
+        if operand_index is not None and self.memory_space == "cuda":
+            original_on_symmetric_heap = self._operands_on_symmetric_heap[operand_index]
+            if original_on_symmetric_heap != operand.is_symmetric_memory:
+                raise TypeError(
+                    f"The original operand {operand_name} {'is' if original_on_symmetric_heap else 'is not'} on "
+                    f"NVSHMEM symmetric memory, so the new {operand_name} operand must "
+                    f"{'also be' if original_on_symmetric_heap else 'not be'} on NVSHMEM symmetric memory."
+                )
 
         if device_id == "cpu":
             if self.package != package:
@@ -2442,11 +2582,12 @@ class Matmul:
                 # Update the epilog pointer, since we're starting afresh.
                 self.epilog_input_name_to_handler[epilog_name].update(mm_desc_ifc, operand)
 
-        self.logger.info(f"Operand '{operand_name}' has been reset to the new value.")
+        if self.logger.isEnabledFor(logging.INFO):
+            self.logger.info(f"Operand '{operand_name}' has been reset to the new value.")
 
         return
 
-    def _reset_quantization_scales_unchecked(self, quantization_scales_obj, stream, stream_holder):
+    def _reset_operand_scales(self, quantization_scales_obj, stream, stream_holder):
         """
         Unchecked reset of quantization scales for operands A, B, C, and D.
 
@@ -2463,47 +2604,29 @@ class Matmul:
         mm_desc_ifc = self.mm_desc_ifc
         qsd = self.quantization_scales_device
 
-        def _update(holder, scale):
-            nonlocal stream_holder
-            if isinstance(scale, (int, float)):
-                if stream_holder is None:
-                    stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-                src = tensor_wrapper.wrap_operand(np.asarray(scale, dtype="float32"))
-                _realloc_if_needed_and_copy_to_mirror(src, holder, self.device_id, stream_holder)
-            elif self.memory_space == "cpu":
-                if stream_holder is None:
-                    stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-                _realloc_if_needed_and_copy_to_mirror(tensor_wrapper.wrap_operand(scale), holder, self.device_id, stream_holder)
-            else:
-                holder.tensor = scale
-
         if quantization_scales_obj.a is not None:
+            stream_holder = self._update_quantization_scale_buffer("a", quantization_scales_obj.a, stream, stream_holder)
             self.quantization_scales.a = quantization_scales_obj.a
-            holder = qsd["a"]
-            _update(holder, quantization_scales_obj.a)
-            mm_desc_ifc.set_a_scale_pointer_unchecked(holder.data_ptr)
+            mm_desc_ifc.set_a_scale_pointer_unchecked(qsd["a"].data_ptr)
 
         if quantization_scales_obj.b is not None:
+            stream_holder = self._update_quantization_scale_buffer("b", quantization_scales_obj.b, stream, stream_holder)
             self.quantization_scales.b = quantization_scales_obj.b
-            holder = qsd["b"]
-            _update(holder, quantization_scales_obj.b)
-            mm_desc_ifc.set_b_scale_pointer_unchecked(holder.data_ptr)
+            mm_desc_ifc.set_b_scale_pointer_unchecked(qsd["b"].data_ptr)
 
         if quantization_scales_obj.c is not None:
+            stream_holder = self._update_quantization_scale_buffer("c", quantization_scales_obj.c, stream, stream_holder)
             self.quantization_scales.c = quantization_scales_obj.c
-            holder = qsd["c"]
-            _update(holder, quantization_scales_obj.c)
-            mm_desc_ifc.set_c_scale_pointer_unchecked(holder.data_ptr)
+            mm_desc_ifc.set_c_scale_pointer_unchecked(qsd["c"].data_ptr)
 
         if quantization_scales_obj.d is not None:
+            stream_holder = self._update_quantization_scale_buffer("d", quantization_scales_obj.d, stream, stream_holder)
             self.quantization_scales.d = quantization_scales_obj.d
-            holder = qsd["d"]
-            _update(holder, quantization_scales_obj.d)
-            mm_desc_ifc.set_d_scale_pointer_unchecked(holder.data_ptr)
+            mm_desc_ifc.set_d_scale_pointer_unchecked(qsd["d"].data_ptr)
 
         return stream_holder
 
-    def _reset_aux_quantization_scale_unchecked(self, aux_quantization_scale, stream, stream_holder):
+    def _reset_epilog_aux_scale(self, aux_quantization_scale, stream, stream_holder):
         """
         Unchecked reset of aux_quantization_scale.
 
@@ -2514,23 +2637,11 @@ class Matmul:
 
         Returns the stream_holder (may be newly created).
         """
-        holder = self.quantization_scales_device["epilog_aux"]
+        if aux_quantization_scale is None:
+            return stream_holder
 
-        if isinstance(aux_quantization_scale, (int, float)):
-            if stream_holder is None:
-                stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-            src = tensor_wrapper.wrap_operand(np.asarray(aux_quantization_scale, dtype="float32"))
-            _realloc_if_needed_and_copy_to_mirror(src, holder, self.device_id, stream_holder)
-        elif self.memory_space == "cpu":
-            if stream_holder is None:
-                stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-            _realloc_if_needed_and_copy_to_mirror(
-                tensor_wrapper.wrap_operand(aux_quantization_scale), holder, self.device_id, stream_holder
-            )
-        else:
-            holder.tensor = aux_quantization_scale
-
-        self.mm_desc_ifc.epilogue_aux_scale_pointer = holder.data_ptr
+        stream_holder = self._update_quantization_scale_buffer("epilog_aux", aux_quantization_scale, stream, stream_holder)
+        self.mm_desc_ifc.epilogue_aux_scale_pointer = self.quantization_scales_device["epilog_aux"].data_ptr
         return stream_holder
 
     def reset_operands_unchecked(
@@ -2548,79 +2659,82 @@ class Matmul:
         """
         {reset_operands_unchecked}
         """
-        if alpha is not None:
-            self.alpha[0] = alpha
+        # Make the device current for the collective (de)registration and the
+        # allocation/copy of internal mirrors below.
+        with self._cuda_scopes.device_scope:
+            if alpha is not None:
+                self.alpha[0] = alpha
 
-        if beta is not None:
-            self.beta[0] = beta
+            if beta is not None and self.num_operands == 3:
+                self.beta[0] = beta
 
-        stream_holder = None
+            stream_holder = None
 
-        if epilog_inputs is not None and "aux_quantization_scale" in epilog_inputs:
-            aux_quantization_scale = epilog_inputs.get("aux_quantization_scale")
-            stream_holder = self._reset_aux_quantization_scale_unchecked(aux_quantization_scale, stream, stream_holder)
+            if epilog_inputs is not None and "aux_quantization_scale" in epilog_inputs:
+                aux_quantization_scale = epilog_inputs.get("aux_quantization_scale")
+                stream_holder = self._reset_epilog_aux_scale(aux_quantization_scale, stream, stream_holder)
 
-        quantization_scales_obj = quantization_scales
-        if quantization_scales is not None and isinstance(quantization_scales, dict):
-            quantization_scales_obj = _configuration.MatmulQuantizationScales(**quantization_scales)
+            quantization_scales_obj = quantization_scales
+            if quantization_scales is not None and isinstance(quantization_scales, dict):
+                quantization_scales_obj = _configuration.MatmulQuantizationScales(**quantization_scales)
 
-        if self.memory_space == "cuda":
-            if a is not None:
-                self.operands[0].tensor = a  # type: ignore[index, union-attr]
-            if b is not None:
-                if self.operands[1].tensor is not None:
-                    self._deregister_operand_buffer_perhaps(operand_index=1)
-                self.operands[1].tensor = b  # type: ignore[index, union-attr]
-                self._register_operand_buffer_perhaps(operand_index=1)
-            if c is not None:
-                self.operands[2].tensor = c  # type: ignore[index, union-attr]
+            if self.memory_space == "cuda":
+                if a is not None:
+                    self.operands[0].tensor = a  # type: ignore[index, union-attr]
+                if b is not None:
+                    if self.operands[1].tensor is not None:
+                        self._deregister_operand_buffer_perhaps(operand_index=1)
+                    self.operands[1].tensor = b  # type: ignore[index, union-attr]
+                    self._register_operand_buffer_perhaps(operand_index=1, enable_logging=False)
+                if c is not None:
+                    self.operands[2].tensor = c  # type: ignore[index, union-attr]
 
-            if epilog_inputs is not None:
-                for epilog_name, epilog_value in epilog_inputs.items():
-                    if epilog_name != "aux_quantization_scale":
-                        self.epilog_operands[epilog_name].tensor = epilog_value
-                        self.epilog_input_name_to_handler[epilog_name].update_pointer(
-                            self.mm_desc_ifc, self.epilog_operands[epilog_name].data_ptr
-                        )
-
-        else:
-            if stream_holder is None:
-                stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-
-            if a is not None:
-                a_wrapped = tensor_wrapper.wrap_operand(a)
-                _realloc_if_needed_and_copy_to_mirror(a_wrapped, self.operands[0], self.device_id, stream_holder)  # type: ignore[index, union-attr]
-            if b is not None:
-                b_wrapped = tensor_wrapper.wrap_operand(b)
-                register_buffer = self.operands[1].tensor is None
-                _realloc_if_needed_and_copy_to_mirror(
-                    b_wrapped, self.operands[1], self.device_id, stream_holder, symmetric_memory="nccl"
-                )  # type: ignore[index, union-attr]
-                if register_buffer:
-                    self._register_operand_buffer_perhaps(operand_index=1)
-            if c is not None:
-                c_wrapped = tensor_wrapper.wrap_operand(c)
-                _realloc_if_needed_and_copy_to_mirror(c_wrapped, self.operands[2], self.device_id, stream_holder)  # type: ignore[index, union-attr]
-                if self.inplace:
-                    self.cpu_c_ref = c_wrapped
-
-            if epilog_inputs is not None:
-                for epilog_name, epilog_value in epilog_inputs.items():
-                    if epilog_name != "aux_quantization_scale":
-                        epilog_input_wrapped = tensor_wrapper.wrap_operand(epilog_value)
-                        reallocated = _realloc_if_needed_and_copy_to_mirror(
-                            epilog_input_wrapped, self.epilog_operands[epilog_name], self.device_id, stream_holder
-                        )
-                        if reallocated:
+                if epilog_inputs is not None:
+                    for epilog_name, epilog_value in epilog_inputs.items():
+                        if epilog_name != "aux_quantization_scale":
+                            self.epilog_operands[epilog_name].tensor = epilog_value
                             self.epilog_input_name_to_handler[epilog_name].update_pointer(
                                 self.mm_desc_ifc, self.epilog_operands[epilog_name].data_ptr
                             )
 
-        if quantization_scales_obj is not None:
-            self._reset_quantization_scales_unchecked(quantization_scales_obj, stream, stream_holder)
+            else:
+                stream_holder = stream_holder or self._stream_resolver(stream)
 
-        self._operands_released = False
-        self._set_result_sheap_flag()
+                if a is not None:
+                    a_wrapped = tensor_wrapper.wrap_operand(a)
+                    _realloc_if_needed_and_copy_to_mirror(a_wrapped, self.operands[0], self.device_id, stream_holder)  # type: ignore[index, union-attr]
+                if b is not None:
+                    b_wrapped = tensor_wrapper.wrap_operand(b)
+                    register_buffer = self.operands[1].tensor is None
+                    _realloc_if_needed_and_copy_to_mirror(
+                        b_wrapped, self.operands[1], self.device_id, stream_holder, symmetric_memory="nccl"
+                    )  # type: ignore[index, union-attr]
+                    if register_buffer:
+                        self._register_operand_buffer_perhaps(operand_index=1, enable_logging=False)
+                if c is not None:
+                    c_wrapped = tensor_wrapper.wrap_operand(c)
+                    _realloc_if_needed_and_copy_to_mirror(c_wrapped, self.operands[2], self.device_id, stream_holder)  # type: ignore[index, union-attr]
+                    if self.inplace:
+                        self.cpu_c_ref = c_wrapped
+
+                if epilog_inputs is not None:
+                    for epilog_name, epilog_value in epilog_inputs.items():
+                        if epilog_name != "aux_quantization_scale":
+                            epilog_input_wrapped = tensor_wrapper.wrap_operand(epilog_value)
+                            reallocated = _realloc_if_needed_and_copy_to_mirror(
+                                epilog_input_wrapped, self.epilog_operands[epilog_name], self.device_id, stream_holder
+                            )
+                            if reallocated:
+                                self.epilog_input_name_to_handler[epilog_name].update_pointer(
+                                    self.mm_desc_ifc, self.epilog_operands[epilog_name].data_ptr
+                                )
+
+            if quantization_scales_obj is not None:
+                # We can ignore the return value since this is the last operation
+                # that may need a stream holder.
+                _ = self._reset_operand_scales(quantization_scales_obj, stream, stream_holder)
+
+            self._operands_released = False
 
     @utils.precondition(_check_valid_matmul)
     def reset_operands(
@@ -2659,15 +2773,30 @@ class Matmul:
             stream: {stream}
 
         Semantics:
-            - Only the operands explicitly passed are updated. At least one operand
-              is required (all of them after :meth:`release_operands`), otherwise
-              a :class:`ValueError` is raised.
+            - A reset can be partial: supply any of the matrix operands, ``alpha``,
+              ``beta``, individual quantization scales, or individual epilog inputs, and
+              everything else retains its current value. Calling this method without
+              supplying any of them raises a :class:`ValueError`.
+
+            - After :meth:`release_operands`, supply every matrix operand used in the
+              original problem, all required operand quantization scales, and all
+              required epilog inputs. Include ``epilog_inputs["aux_quantization_scale"]``
+              if the plan uses an auxiliary output scale.
+
+            - With GPU-resident operands, resetting a scale supplied as a Python scalar
+              through ``quantization_scales`` or ``epilog_inputs["aux_quantization_scale"]``
+              copies the value to device memory on the reset stream, so the
+              :ref:`general rule <stream-ordering-rule>` applies -- when using multiple
+              streams with non-blocking operations, order the reset after any outstanding
+              execution that uses the old scale and before any execution that needs the
+              new scale.
 
             - This method will perform various checks on the new operands to make sure:
 
-              - The distributions, shapes, strides, datatypes match those of the old ones.
+              - The local shapes, strides, data types match those of the original operands.
               - The packages that the operands belong to match those of the old ones.
               - If input tensors are on GPU, the device must match.
+              - {reset_operands_sheap_invariant}
 
         Examples:
 
@@ -2686,7 +2815,7 @@ class Matmul:
 
             >>> rank = process_group.rank
 
-            Create two 3-D float64 ndarrays on the GPU (using Slab distributions to
+            Create two 2-D float64 ndarrays on the GPU (using Slab distributions to
             distribute the matrices across processes):
 
             >>> M, N, K = 128, 128, 256
@@ -2736,159 +2865,165 @@ class Matmul:
             :meth:`release_operands`, :meth:`reset_operands_unchecked`
         """
 
-        if c is not None and self.num_operands == 2:
-            raise ValueError(
-                "The matrix multiplication problem specification does not include operand C, so it cannot be reset."
-            )
+        # Make the device current for the scale prep, collective (de)registration,
+        # and the allocation/copy of internal mirrors below.
+        with self._cuda_scopes.device_scope:
+            if c is not None and self.num_operands == 2:
+                raise ValueError(
+                    "The matrix multiplication problem specification does not include operand C, so it cannot be reset."
+                )
 
-        # If operands have been released, all required operands must be provided.
-        if self._operands_released:
-            abc_ok = a is not None and b is not None and (self.num_operands != 3 or c is not None)
+            # If operands have been released, all required operands must be provided.
+            if self._operands_released:
+                abc_ok = a is not None and b is not None and (self.num_operands != 3 or c is not None)
 
-            epilog_names = self.epilog_inputs_traits.keys()
-            epilog_ok = True
-            if epilog_names:
-                if epilog_inputs is None:
-                    epilog_ok = False
-                elif epilog_names != epilog_inputs.keys():
+                expected_epilog_names = set(self.epilog_inputs_traits)
+                if self._epilog_aux_scale_required:
+                    expected_epilog_names.add("aux_quantization_scale")
+                    if epilog_inputs is None or epilog_inputs.get("aux_quantization_scale") is None:
+                        raise ValueError("The 'aux_quantization_scale' epilog input is required after release_operands().")
+
+                epilog_ok = True
+                if expected_epilog_names:
+                    if epilog_inputs is None:
+                        epilog_ok = False
+                    elif expected_epilog_names != epilog_inputs.keys():
+                        raise ValueError(
+                            f"The epilog inputs {expected_epilog_names} are required. The provided epilog input names are "
+                            f"{epilog_inputs.keys()}."
+                        )
+
+                scales_ok = True
+                needs_scales = self.input_type_width <= 8
+                if needs_scales and quantization_scales is None:
+                    scales_ok = False
+                elif needs_scales:
+                    quantization_scales = utils.check_or_create_options(
+                        _configuration.MatmulQuantizationScales, quantization_scales, "Scale factors"
+                    )
+                    for operand in self._required_operand_scale_names():
+                        if getattr(quantization_scales, operand) is None:
+                            raise ValueError(f"Scale for {operand.upper()} is not specified after release_operands().")
+
+                if not abc_ok:
                     raise ValueError(
-                        f"The epilog inputs {epilog_names} are required. The provided epilog input names are "
-                        f"{epilog_inputs.keys()}."
+                        "After release_operands(), all required operands must be provided to reset_operands(). "
+                        f"Required: a, b{', c' if self.num_operands == 3 else ''}."
+                    )
+                if not scales_ok:
+                    raise ValueError("After release_operands(), quantization_scales must be provided to reset_operands().")
+                if not epilog_ok:
+                    raise ValueError(
+                        "After release_operands(), epilog_inputs must be provided to reset_operands(). "
+                        f"Required epilog inputs: {expected_epilog_names}."
                     )
 
-            scales_ok = True
-            needs_scales = self.input_type_width <= 8
-            if needs_scales and quantization_scales is None:
-                scales_ok = False
+                self.operands = [None] * self.num_operands  # type: ignore
+                self.epilog_operands = dict.fromkeys(self.epilog_inputs_traits)
+                if needs_scales:
+                    self.quantization_scales = _configuration.MatmulQuantizationScales()
+            elif all(arg is None for arg in (a, b, c, alpha, beta, quantization_scales, epilog_inputs)):
+                # All arguments are None: there is nothing to update, so reject the call.
+                raise ValueError("reset_operands() requires at least one operand to be provided.")
 
-            if not abc_ok:
-                raise ValueError(
-                    "After release_operands(), all required operands must be provided to reset_operands(). "
-                    f"Required: a, b{', c' if self.num_operands == 3 else ''}."
-                )
-            if not scales_ok:
-                raise ValueError("After release_operands(), quantization_scales must be provided to reset_operands().")
-            if not epilog_ok:
-                raise ValueError(
-                    "After release_operands(), epilog_inputs must be provided to reset_operands(). "
-                    f"Required epilog inputs: {epilog_names}."
-                )
-
-            self.operands = [None] * self.num_operands  # type: ignore
-            self.epilog_operands = dict.fromkeys(epilog_names)
-            if needs_scales:
-                self.quantization_scales = _configuration.MatmulQuantizationScales()
-        elif all(arg is None for arg in (a, b, c, alpha, beta, quantization_scales, epilog_inputs)):
-            # All arguments are None: there is nothing to update, so reject the call.
-            raise ValueError("reset_operands() requires at least one operand to be provided.")
-
-        # Update alpha.
-        if alpha is not None:
-            try:
-                self.alpha[0] = alpha
-            except (ValueError, TypeError) as e:
-                raise ValueError(
-                    f"The value provided for alpha {alpha} is not convertible to dtype '{self.alpha.dtype}'."
-                ) from e
-
-        # Update beta.
-        if beta is not None:
-            if self.num_operands == 2:
-                self.logger.warning(f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.")
-            else:
+            # Update alpha.
+            if alpha is not None:
                 try:
-                    self.beta[0] = beta
+                    self.alpha[0] = alpha
                 except (ValueError, TypeError) as e:
                     raise ValueError(
-                        f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'."
+                        f"The value provided for alpha {alpha} is not convertible to dtype '{self.alpha.dtype}'."
                     ) from e
 
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
+            # Update beta.
+            if beta is not None:
+                if self.num_operands == 2:
+                    self.logger.warning(f"Matmul: The provided beta value {beta} is ignored since operand C is not specified.")
+                else:
+                    try:
+                        self.beta[0] = beta
+                    except (ValueError, TypeError) as e:
+                        raise ValueError(
+                            f"The value provided for beta {beta} is not convertible to dtype '{self.beta.dtype}'."
+                        ) from e
 
-        # Update quantization_scales.
-        if quantization_scales is not None:
-            quantization_scales = self._validate_operand_scales(quantization_scales, all_required=False)
-            if quantization_scales.a is not None:
-                self.quantization_scales.a = quantization_scales.a
-            if quantization_scales.b is not None:
-                self.quantization_scales.b = quantization_scales.b
-            if quantization_scales.c is not None:
-                self.quantization_scales.c = quantization_scales.c
-            if quantization_scales.d is not None:
-                self.quantization_scales.d = quantization_scales.d
-            self._prepare_operand_quantization_scales(self.quantization_scales, stream_holder)
+            stream_holder = self._stream_resolver(stream)
 
-        if epilog_inputs is not None and "aux_quantization_scale" in epilog_inputs:
-            epilog_inputs = epilog_inputs.copy()
-            aux_quantization_scale = epilog_inputs.pop("aux_quantization_scale")
-            self._validate_epilog_aux_scale(aux_quantization_scale, required=False)
-            self._prepare_single_validated_scale(
-                aux_quantization_scale, "epilog_aux", cublas_operand="epilogue_aux", stream_holder=stream_holder
-            )
+            # Update quantization_scales.
+            if quantization_scales is not None:
+                quantization_scales = self._validate_operand_scales(quantization_scales, all_required=False)
+                # Ignore the return value since the stream was resolved above already
+                # so it would be the identity anyway.
+                _ = self._reset_operand_scales(quantization_scales, stream, stream_holder)
 
-        # Reset the provided operands.
-        if a is not None:
-            a = tensor_wrapper.wrap_operand(a)
-            index = 0
-            self._check_and_set_operand(
-                a,
-                "A",
-                self.mm_desc_ifc,
-                stream_holder,
-                operand_index=index,
-                dtype=self.a_dtype_name,
-                extents=self.operand_extents[index],
-                strides=self.operand_strides[index],
-            )
+            if epilog_inputs is not None and "aux_quantization_scale" in epilog_inputs:
+                epilog_inputs = epilog_inputs.copy()
+                aux_quantization_scale = epilog_inputs.pop("aux_quantization_scale")
+                self._validate_epilog_aux_scale(aux_quantization_scale, required=False)
+                self._reset_epilog_aux_scale(aux_quantization_scale, stream, stream_holder)
 
-        if b is not None:
-            b = tensor_wrapper.wrap_operand(b)
-            index = 1
-            if not self._operands_released:
-                self._deregister_operand_buffer_perhaps(operand_index=index)
-            self._check_and_set_operand(
-                b,
-                "B",
-                self.mm_desc_ifc,
-                stream_holder,
-                operand_index=index,
-                dtype=self.b_dtype_name,
-                extents=self.operand_extents[index],
-                strides=self.operand_strides[index],
-            )
-            self._register_operand_buffer_perhaps(operand_index=index)
-
-        if c is not None:  # If we get here, we know that C is one of the operands in the problem specification.
-            c = tensor_wrapper.wrap_operand(c)
-            index = 2
-            self._check_and_set_operand(
-                c,
-                "C",
-                self.mm_desc_ifc,
-                stream_holder,
-                operand_index=index,
-                dtype=self.c_dtype_name,
-                extents=self.operand_extents[index],
-                strides=self.operand_strides[index],
-            )
-
-        # Reset the provided epilog inputs.
-        if epilog_inputs is not None:
-            for name in epilog_inputs:
-                epilog_input = tensor_wrapper.wrap_operand(epilog_inputs[name])
+            # Reset the provided operands.
+            if a is not None:
+                a = tensor_wrapper.wrap_operand(a)
+                index = 0
                 self._check_and_set_operand(
-                    epilog_input,
-                    name,
+                    a,
+                    "A",
                     self.mm_desc_ifc,
                     stream_holder,
-                    epilog_name=name,
-                    dtype=self.epilog_inputs_traits[name].dtype,
-                    extents=self.epilog_inputs_traits[name].extents,
-                    strides=self.epilog_inputs_traits[name].strides,
+                    operand_index=index,
+                    dtype=self.a_dtype_name,
+                    extents=self.operand_extents[index],
+                    strides=self.operand_strides[index],
                 )
 
-        self._set_result_sheap_flag()
-        self._operands_released = False
+            if b is not None:
+                b = tensor_wrapper.wrap_operand(b)
+                index = 1
+                if not self._operands_released:
+                    self._deregister_operand_buffer_perhaps(operand_index=index)
+                self._check_and_set_operand(
+                    b,
+                    "B",
+                    self.mm_desc_ifc,
+                    stream_holder,
+                    operand_index=index,
+                    dtype=self.b_dtype_name,
+                    extents=self.operand_extents[index],
+                    strides=self.operand_strides[index],
+                )
+                self._register_operand_buffer_perhaps(operand_index=index)
+
+            if c is not None:  # If we get here, we know that C is one of the operands in the problem specification.
+                c = tensor_wrapper.wrap_operand(c)
+                index = 2
+                self._check_and_set_operand(
+                    c,
+                    "C",
+                    self.mm_desc_ifc,
+                    stream_holder,
+                    operand_index=index,
+                    dtype=self.c_dtype_name,
+                    extents=self.operand_extents[index],
+                    strides=self.operand_strides[index],
+                )
+
+            # Reset the provided epilog inputs.
+            if epilog_inputs is not None:
+                for name in epilog_inputs:
+                    epilog_input = tensor_wrapper.wrap_operand(epilog_inputs[name])
+                    self._check_and_set_operand(
+                        epilog_input,
+                        name,
+                        self.mm_desc_ifc,
+                        stream_holder,
+                        epilog_name=name,
+                        dtype=self.epilog_inputs_traits[name].dtype,
+                        extents=self.epilog_inputs_traits[name].extents,
+                        strides=self.epilog_inputs_traits[name].strides,
+                    )
+
+            self._operands_released = False
 
     @utils.precondition(_check_valid_matmul)
     def release_operands(self):
@@ -2896,44 +3031,53 @@ class Matmul:
         {release_operands}
         """
         if self._operands_released:
-            self.logger.info("Operands have already been released; nothing to do.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("Operands have already been released; nothing to do.")
             return
 
-        self._deregister_buffers()
+        # Deregistration is a collective cuBLASMp/NCCL call, so make the device current.
+        with self._cuda_scopes.device_scope:
+            self._deregister_buffers()
 
-        # CUDA memory space:
-        #   self.operands, self.epilog_operands, and
-        #   self.quantization_scales_device hold direct user references;
-        #   self.quantization_scales holds the user-provided scales object.
-        # CPU memory space:
-        #   self.operands, self.epilog_operands, and
-        #   self.quantization_scales_device hold internal device mirrors;
-        #   self.quantization_scales holds the user-provided scales object;
-        #   self.cpu_c_ref holds a direct reference to the user's CPU operand C.
-        # In both cases, release all of them.
-        # Note that if/when possible, we keep the TensorHolder wrappers and
-        # container structures alive and only release the internal tensor reference.
-        # This is useful when reset_operands_unchecked is called subsequently
-        # because it can reuse the existing wrappers, saving overhead.
-        for op in self.operands:
-            op.tensor = None
-        for op in self.epilog_operands.values():
-            op.tensor = None
-        for op in self.quantization_scales_device.values():
-            op.tensor = None
+            # CUDA memory space:
+            #   self.operands, self.epilog_operands, and
+            #   self.quantization_scales_device can hold direct user references;
+            #   self.quantization_scales holds the user-provided scales.
+            # CPU memory space:
+            #   self.operands, self.epilog_operands, and
+            #   self.quantization_scales_device hold internal device mirrors;
+            #   self.quantization_scales holds the user-provided scales;
+            #   self.cpu_c_ref holds a direct reference to the user's CPU operand C.
+            # Release the user references and mirrors of caller-provided CPU tensors.
+            # Keep private buffers allocated for Python scalars until free().
+            # Note that if/when possible, we keep the TensorHolder wrappers and
+            # container structures alive and only release the internal tensor reference.
+            # This is useful when reset_operands_unchecked is called subsequently
+            # because it can reuse the existing wrappers, saving overhead.
+            for op in self.operands:
+                op.tensor = None
+            for op in self.epilog_operands.values():
+                op.tensor = None
+            # _scalar_scale_values tracks the scales currently set to Python
+            # scalars. Keep those buffers and clear the tensor scale references.
+            for name, holder in self.quantization_scales_device.items():
+                if name not in self._scalar_scale_values:
+                    holder.tensor = None
 
-        # The attribute itself might not exist (non-narrow-precision paths), so check first.
-        if hasattr(self, "quantization_scales"):
-            self.quantization_scales.a = None
-            self.quantization_scales.b = None
-            self.quantization_scales.c = None
-            self.quantization_scales.d = None
+            # The attribute itself might not exist (non-narrow-precision paths),
+            # so check first.
+            if hasattr(self, "quantization_scales"):
+                self.quantization_scales.a = None
+                self.quantization_scales.b = None
+                self.quantization_scales.c = None
+                self.quantization_scales.d = None
 
-        if self.memory_space == "cpu" and self.cpu_c_ref is not None:
-            self.cpu_c_ref.tensor = None
+            if self.memory_space == "cpu" and self.cpu_c_ref is not None:
+                self.cpu_c_ref.tensor = None
 
-        self._operands_released = True
-        self.logger.info("User-provided operands have been released.")
+            self._operands_released = True
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("User-provided operands have been released.")
 
     def _create_result_tensor(self, stream_holder: utils.StreamHolder, log_debug: bool):
         """
@@ -3005,7 +3149,7 @@ class Matmul:
     @utils.precondition(_check_valid_matmul)
     @utils.precondition(_check_planned, "Execution")
     @utils.precondition(_check_valid_operands, "Execution")
-    @utils.atomic(_release_workspace_memory_perhaps_wrapper, method=True)
+    @utils.atomic(_augment_cublasmp_error, method=True)
     def execute(self, *, release_workspace=False, stream: utils.AnyStream | int | None = None):
         """
         Execute a planned distributed matrix multiplication.
@@ -3020,166 +3164,173 @@ class Matmul:
         """
         log_info = self.logger.isEnabledFor(logging.INFO)
         log_debug = self.logger.isEnabledFor(logging.DEBUG)
-
-        assert self.operands is not None, "Internal error."
-
         if log_info:
             self.logger.info("= EXECUTION PHASE =")
-        stream_holder = utils.get_or_create_stream(self.device_id, stream, self.internal_op_package)
-        if log_info:
-            self.logger.info(f"The specified stream for execute() is {stream_holder.obj}.")
 
-        # Allocate workspace if needed.
-        # Note: workspace is allocated with cuBLASMp allocator, which calls ncclMemAlloc
-        # (which is blocking).
-        self._allocate_workspace_memory_perhaps(stream_holder)
+        scopes = self._cuda_scopes
+        # Make the execution device current up front so all device work below runs under it.
+        with scopes.device_scope:
+            assert self.operands is not None, "Internal error."
 
-        # Create empty tensors for auxiliary output.
-        for handler in self.epilog_output_handlers:
-            name = handler.name
-            shape, strides, dtype_name = handler.attributes()
-            if log_debug:
-                self.logger.debug(f"Beginning auxiliary output tensor '{name}' creation...")
-                self.logger.debug(f"The '{name}' tensor shape = {shape} with strides = {strides} and data type '{dtype_name}'.")
-            self.epilog_outputs[name] = aux_tensor = utils.create_empty_tensor(
-                self.result_class,
-                shape,
-                dtype_name,
-                self.device_id,
-                stream_holder,
-                verify_strides=False,
-                strides=strides,
-            )
-            if name == "relu_aux" and self._expected_algo == 3:
-                with utils.device_ctx(self.device_id):
-                    aux_tensor.tensor[:] = 0
-            if log_debug:
-                self.logger.debug(f"The auxiliary output tensor '{name}' has been created.")
-            if self.preferences.epilog.aux_amax:  # type: ignore[attr-defined]
-                if "float8" not in dtype_name:
-                    raise ValueError("epilog.aux_amax=True is not supported when epilog output type is not FP8.")
-                self.epilog_outputs[f"{name}_amax"] = utils.create_empty_tensor(
-                    self.result_class,
-                    (1,),
-                    "float32",  # This is the only type allowed by cuBLAS for AMAX.
-                    self.device_id,
-                    stream_holder,
-                    verify_strides=False,
-                )
-                self.mm_desc_ifc.epilogue_aux_amax_pointer = self.epilog_outputs[f"{name}_amax"].data_ptr
+            stream_holder = self._stream_resolver(stream)
+            if log_info:
+                self.logger.info(f"The specified stream for execute() is {stream_holder}.")
 
-            # Update the data pointer in the MM descriptor.
-            handler.update_pointer(self.mm_desc_ifc, aux_tensor.data_ptr)
+            # Allocate workspace if needed.
+            # Note: the device workspace is allocated with the cuBLASMp allocator,
+            # which calls ncclMemAlloc (which is blocking).
+            with (
+                self._device_workspace.allocate_perhaps(stream_holder, get_last_event=lambda: self.last_compute_event) as dws,
+                self._host_workspace.allocate_perhaps(stream_holder, get_last_event=lambda: self.last_compute_event) as hws,
+            ):
+                # Create empty tensors for auxiliary output.
+                for handler in self.epilog_output_handlers:
+                    name = handler.name
+                    shape, strides, dtype_name = handler.attributes()
+                    if log_debug:
+                        self.logger.debug(f"Beginning auxiliary output tensor '{name}' creation...")
+                        self.logger.debug(
+                            f"The '{name}' tensor shape = {shape} with strides = {strides} and data type '{dtype_name}'."
+                        )
+                    self.epilog_outputs[name] = aux_tensor = utils.create_empty_tensor(
+                        self.result_class,
+                        shape,
+                        dtype_name,
+                        self.device_id,
+                        stream_holder,
+                        verify_strides=False,
+                        strides=strides,
+                    )
+                    if name == "relu_aux" and self._expected_algo == 3:
+                        aux_tensor.tensor[:] = 0
+                    if log_debug:
+                        self.logger.debug(f"The auxiliary output tensor '{name}' has been created.")
+                    if self.preferences.epilog.aux_amax:  # type: ignore[attr-defined]
+                        if "float8" not in dtype_name:
+                            raise ValueError("epilog.aux_amax=True is not supported when epilog output type is not FP8.")
+                        self.epilog_outputs[f"{name}_amax"] = utils.create_empty_tensor(
+                            self.result_class,
+                            (1,),
+                            "float32",  # This is the only type allowed by cuBLAS for AMAX.
+                            self.device_id,
+                            stream_holder,
+                            verify_strides=False,
+                        )
+                        self.mm_desc_ifc.epilogue_aux_amax_pointer = self.epilog_outputs[f"{name}_amax"].data_ptr
 
-        # Create empty tensor for the result, if the operation is not in-place.
-        if self.inplace:
-            if log_debug:
-                self.logger.debug("The operation is in-place (operand C will be overwritten).")
-            result = self.operands[2]
-        else:
-            if log_debug:
-                self.logger.debug("Beginning output (empty) tensor creation...")
-            result = self._create_result_tensor(stream_holder, log_debug)
-            if log_debug:
-                self.logger.debug("The output (empty) tensor has been created.")
+                    # Update the data pointer in the MM descriptor.
+                    handler.update_pointer(self.mm_desc_ifc, aux_tensor.data_ptr)
 
-        self.aux_outputs = {}
+                # Create empty tensor for the result, if the operation is not in-place.
+                if self.inplace:
+                    if log_debug:
+                        self.logger.debug("The operation is in-place (operand C will be overwritten).")
+                    result = self.operands[2]
+                else:
+                    if log_debug:
+                        self.logger.debug("Beginning output (empty) tensor creation...")
+                    result = self._create_result_tensor(stream_holder, log_debug)
+                    if log_debug:
+                        self.logger.debug("The output (empty) tensor has been created.")
 
-        if self.options.result_amax:
-            self.aux_outputs["result_amax"] = utils.create_empty_tensor(
-                self.result_class,
-                (1,),
-                "float32",  # This is the only type allowed by cuBLAS for AMAX.
-                self.device_id,
-                stream_holder,
-                verify_strides=False,
-            )
-            self.mm_desc_ifc.amax_d_pointer = self.aux_outputs["result_amax"].data_ptr
+                self.aux_outputs = {}
 
-        if self.options.block_scaling and self.d_dtype_width <= 8:  # FP8 and FP4
-            num_output_elements = (
-                self.mm_traits.d_layout.shape[0] * self.mm_traits.d_layout.shape[1]  # type: ignore
-            )
-            d_out_scale = _create_d_out_scale(
-                self.result_class, num_output_elements, self.d_dtype_width, self.device_id, stream_holder
-            )
-            self.aux_outputs["d_out_scale"] = d_out_scale
-            self.mm_desc_ifc.d_out_scale_pointer = d_out_scale.data_ptr
+                if self.options.result_amax:
+                    self.aux_outputs["result_amax"] = utils.create_empty_tensor(
+                        self.result_class,
+                        (1,),
+                        "float32",  # This is the only type allowed by cuBLAS for AMAX.
+                        self.device_id,
+                        stream_holder,
+                        verify_strides=False,
+                    )
+                    self.mm_desc_ifc.amax_d_pointer = self.aux_outputs["result_amax"].data_ptr
 
-        a, b = self.operands[0], self.operands[1]
-        raw_workspace_ptr_device = utils.get_ptr_from_memory_pointer(self.workspace_device)
-        if log_info:
-            self.logger.info("Starting distributed matrix multiplication...")
-            self.logger.info(f"{self.call_prologue}")
-        with utils.cuda_call_ctx(stream_holder, self.blocking, timing=log_info) as (
-            self.last_compute_event,
-            elapsed,
-        ):
-            cublasMp.set_stream(self.handle, stream_holder.ptr)
+                if self.options.block_scaling and self.d_dtype_width <= 8:  # FP8 and FP4
+                    num_output_elements = (
+                        self.mm_traits.d_layout.shape[0] * self.mm_traits.d_layout.shape[1]  # type: ignore
+                    )
+                    d_out_scale = _create_d_out_scale(
+                        self.result_class, num_output_elements, self.d_dtype_width, self.device_id, stream_holder
+                    )
+                    self.aux_outputs["d_out_scale"] = d_out_scale
+                    self.mm_desc_ifc.d_out_scale_pointer = d_out_scale.data_ptr
 
-            nullptr = 0
-            cublasMp.matmul(
-                self.handle,
-                self.mm_desc,
-                self.mm_traits.M,
-                self.mm_traits.N,
-                self.mm_traits.K,
-                self.alpha.ctypes.data,
-                a.data_ptr,
-                1,
-                1,
-                self.matrix_descriptors[0],
-                b.data_ptr,
-                1,
-                1,
-                self.matrix_descriptors[1],
-                self.beta.ctypes.data,
-                nullptr if self.num_operands == 2 else self.operands[2].data_ptr,
-                1,
-                1,
-                self.matrix_descriptors[2],
-                result.data_ptr,
-                1,
-                1,
-                self.matrix_descriptors[3],
-                raw_workspace_ptr_device,
-                self.workspace_size_device,
-                self.workspace_host.ctypes.data if self.workspace_size_host > 0 else nullptr,  # type: ignore
-                self.workspace_size_host,
-            )
+                a, b = self.operands[0], self.operands[1]
+                if log_info:
+                    self.logger.info("Starting distributed matrix multiplication...")
+                    self.logger.info(f"{self.call_prologue}")
+                with scopes.launch_scope(stream_holder, timing=log_info) as (
+                    self.last_compute_event,
+                    elapsed,
+                ):
+                    cublasMp.set_stream(self.handle, stream_holder.ptr)
 
-        if log_info and elapsed.data is not None:
-            self.logger.info(f"The distributed matrix multiplication calculation took {elapsed.data:.3f} ms to complete.")
+                    nullptr = 0
+                    cublasMp.matmul(
+                        self.handle,
+                        self.mm_desc,
+                        self.mm_traits.M,
+                        self.mm_traits.N,
+                        self.mm_traits.K,
+                        get_numpy_ndarray_ptr(self.alpha),
+                        a.data_ptr,
+                        1,
+                        1,
+                        self.matrix_descriptors[0],
+                        b.data_ptr,
+                        1,
+                        1,
+                        self.matrix_descriptors[1],
+                        get_numpy_ndarray_ptr(self.beta),
+                        nullptr if self.num_operands == 2 else self.operands[2].data_ptr,
+                        1,
+                        1,
+                        self.matrix_descriptors[2],
+                        result.data_ptr,
+                        1,
+                        1,
+                        self.matrix_descriptors[3],
+                        dws.raw_ptr,
+                        dws.size,
+                        hws.raw_ptr,
+                        hws.size,
+                    )
 
-        # Establish ordering wrt the computation and free workspace if requested.
-        if release_workspace:
-            self._release_workspace_memory_perhaps(True)
+                if log_info and elapsed.data is not None:
+                    self.logger.info(
+                        f"The distributed matrix multiplication calculation took {elapsed.data:.3f} ms to complete."
+                    )
 
-        # Return the result and auxiliary outputs, if present.
-        all_outputs = self.epilog_outputs | self.aux_outputs
-        if self.memory_space == "cpu":
-            if self.inplace:
-                # Overwrite operand C.
-                assert self.cpu_c_ref is not None, "Internal error."
-                self.cpu_c_ref.copy_(result, stream_holder=stream_holder)
-                out = self.cpu_c_ref.tensor
+                # Establish ordering wrt the computation and free workspace if requested.
+                if release_workspace:
+                    dws.release(self.last_compute_event)
+                    hws.release(self.last_compute_event)
+
+            # Return the result and auxiliary outputs, if present.
+            all_outputs = self.epilog_outputs | self.aux_outputs
+            if self.memory_space == "cpu":
+                if self.inplace:
+                    # Overwrite operand C.
+                    assert self.cpu_c_ref is not None, "Internal error."
+                    self.cpu_c_ref.copy_(result, stream_holder=stream_holder)
+                    out = self.cpu_c_ref.tensor
+                else:
+                    out = result.to("cpu", stream_holder=stream_holder).tensor
+                # Copy auxiliary output to CPU.
+                aux = {name: all_outputs[name].to("cpu", stream_holder=stream_holder).tensor for name in all_outputs}
             else:
-                out = result.to("cpu", stream_holder=stream_holder).tensor
-            # Copy auxiliary output to CPU.
-            aux = {name: all_outputs[name].to("cpu", stream_holder=stream_holder).tensor for name in all_outputs}
-        else:
-            out = result.tensor
-            # Return the unwrapped epilog output tensor(s).
-            aux = {name: all_outputs[name].tensor for name in all_outputs}
+                out = result.tensor
+                # Return the unwrapped epilog output tensor(s).
+                aux = {name: all_outputs[name].tensor for name in all_outputs}
 
-        self.aux_outputs = {}
-        self.epilog_outputs = {}
-        self._reset_workspace_allocation_tracking()
+            self.aux_outputs = {}
+            self.epilog_outputs = {}
 
-        if aux:
-            return out, aux
+            if aux:
+                return out, aux
 
-        return out
+            return out
 
     def free(self):
         """Free Matmul resources.
@@ -3193,20 +3344,24 @@ class Matmul:
         if not self.valid_state:
             return
 
-        try:
-            # Future operations on the workspace stream should be ordered after the
-            # computation.
-            if self.last_compute_event is not None:
-                self.workspace_stream.wait(self.last_compute_event)
+        # Make the device current up front so the workspace/buffer frees and library
+        # teardown below all run under the correct device.
+        with self._cuda_scopes.device_scope:
+            try:
+                event = self.last_compute_event
+                if not self.blocking and event is not None and self._scalar_scale_buffers:
+                    # The allocator frees each scalar buffer on its allocation stream.
+                    streams = {stream.ptr: stream for _, stream in self._scalar_scale_buffers.values()}
+                    for stream in streams.values():
+                        stream.obj.wait(event)
+                self._device_workspace.release(event)
+                self._host_workspace.release(event)
                 self.last_compute_event = None
 
-            self._free_workspace_memory()
+                self._free_plan_resources()
 
-            self._free_plan_resources()
+                self._deregister_buffers()
 
-            self._deregister_buffers()
-
-            with utils.device_ctx(self.device_id):
                 # Destroy matmul descriptor.
                 if self.mm_desc is not None:
                     cublasMp.matmul_descriptor_destroy(self.mm_desc)
@@ -3222,19 +3377,20 @@ class Matmul:
                     cublasMp.destroy(self.handle)
                     self.handle = None
 
-            _keep = {"logger", "valid_state"}
-            for attr in list(vars(self)):
-                if attr not in _keep:
-                    setattr(self, attr, None)
+                _keep = {"logger", "valid_state"}
+                for attr in list(vars(self)):
+                    if attr not in _keep:
+                        setattr(self, attr, None)
 
-        except Exception as e:
-            self.logger.critical("Internal error: only part of the Matmul object's resources have been released.")
-            self.logger.critical(str(e))
-            raise e
-        finally:
-            self.valid_state = False
+            except Exception as e:
+                self.logger.critical("Internal error: only part of the Matmul object's resources have been released.")
+                self.logger.critical(str(e))
+                raise e
+            finally:
+                self.valid_state = False
 
-        self.logger.info("The Matmul object's resources have been released.")
+            if self.logger.isEnabledFor(logging.INFO):
+                self.logger.info("The Matmul object's resources have been released.")
 
 
 @utils.docstring_decorator(SHARED_MM_DOCUMENTATION, skip_missing=False)
@@ -3317,6 +3473,8 @@ def matmul(
         :class:`Matmul`, :class:`MatmulOptions`, :class:`MatmulEpilog`,
         :class:`MatmulPlanPreferences`
 
+        :ref:`NCCL communicator splits <distributed-nccl-communicator-splits>`
+
     Examples:
 
         >>> import cupy as cp
@@ -3379,8 +3537,8 @@ def matmul(
         >>> with cp.cuda.Device(device_id):
         ...     s = cp.cuda.Stream()
         ...     with s:
-        ...         a = cp.asfortranarray(cp.random.rand(*a_shape))
-        ...         b = cp.asfortranarray(cp.random.rand(*b_shape))
+        ...         a = cp.asfortranarray(cp.random.rand(*a_shape, dtype=cp.float32))
+        ...         b = cp.asfortranarray(cp.random.rand(*b_shape, dtype=cp.float32))
         >>> r = nvmath.distributed.linalg.advanced.matmul(
         ...     a, b, distributions=distributions, stream=s
         ... )
@@ -3391,8 +3549,8 @@ def matmul(
         Create NumPy ndarrays on the CPU.
 
         >>> import numpy as np
-        >>> a = np.asfortranarray(np.random.rand(*a_shape))
-        >>> b = np.asfortranarray(np.random.rand(*b_shape))
+        >>> a = np.random.rand(*a_shape).astype(np.float32, order="F")
+        >>> b = np.random.rand(*b_shape).astype(np.float32, order="F")
 
         Provide the NumPy ndarrays to :func:`matmul`, with the result also being a NumPy
         ndarray:
@@ -3430,7 +3588,7 @@ def matmul(
     return r
 
 
-class CublasMpMemoryManager(memory.BaseCUDAMemoryManager):
+class CublasMpMemoryManager(memory._BaseCUDAMemoryManagerUnordered):
     """
     cuBLASMp memory allocator. Calls cublasMp.malloc()/cublasMp.free()
     which itself uses ncclMemAlloc/ncclMemFree, and (de)registers the
@@ -3466,7 +3624,7 @@ class CublasMpMemoryManager(memory.BaseCUDAMemoryManager):
         self.grids = grids
         self.logger = logger
 
-    def memalloc(self, size):
+    def memalloc_unordered(self, size):
         """**This is a collective call**"""
         assert self.grids, "Internal error"
         # Note: this is a blocking call (it calls ncclMemAlloc which doesn't take a stream).
@@ -3474,9 +3632,10 @@ class CublasMpMemoryManager(memory.BaseCUDAMemoryManager):
         for grid in self.grids[1:]:
             cublasMp.buffer_register(grid, ptr, size)
 
-        self.logger.debug(
-            f"CublasMpMemoryManager (allocate memory): size = {size}, pointer = {ptr}, device_id = {self.device_id}"
-        )
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                f"CublasMpMemoryManager (allocate memory): size = {size}, pointer = {ptr}, device_id = {self.device_id}"
+            )
 
         return CublasMpMemoryManager.SymmetricMemoryPointer(self.grids, ptr, size)
 
@@ -3556,7 +3715,8 @@ class cuBLASMpProcessGridCache:
             )
             if not ignore_errors:
                 raise RuntimeError(msg) from e
-            logger.info(msg)
+            if logger is not None and logger.isEnabledFor(logging.INFO):
+                logger.info(msg)
 
     def deregister_buffer_with_nccl(self, operand, grids):
         """This is a collective call"""

@@ -46,6 +46,7 @@ libraries.
 
 .. doctest::
 
+    >>> # CuPy is not included in the nvmath-python extras and must be installed separately.
     >>> import cupy as cp
     >>> import nvmath
     >>>
@@ -79,6 +80,7 @@ prolog to the IFFT operation.
 
 .. doctest::
 
+    >>> # CuPy is not included in the nvmath-python extras and must be installed separately.
     >>> import cupy as cp
     >>> import nvmath
     >>>
@@ -114,8 +116,10 @@ For further details, see the :ref:`FFT callbacks documentation <fft-callback>`.
 Device APIs
 -----------
 
-The device APIs of nvmath-python allow you to access the functionalities
-of cuFFTDx, cuBLASDx, cuSOLVERDx, and cuRAND libraries in your kernels.
+The device APIs of nvmath-python allow you to call NVIDIA device libraries, mostly
+the MathDx libraries such as cuBLASDx or cuFFTDx (see
+:ref:`device-api-supported-libraries`), directly in kernels written with one of the
+:ref:`supported compilers <device-api-supported-compilers>`.
 
 This example shows how to solve a linear system ``A @ x = b`` directly inside
 a kernel with the cuSOLVERDx-based :py:class:`nvmath.device.LUPivotSolver`,
@@ -125,32 +129,35 @@ performance).
 
 .. doctest::
 
+    >>> # CuPy is not included in the nvmath-python extras and must be installed separately.
     >>> import cupy as cp
     >>> import numpy as np
-    >>> from numba import cuda
+    >>> # from numba import cuda  # use numba-cuda instead of numba-cuda-mlir
+    >>> from numba_cuda_mlir import cuda
     >>> from nvmath.device import LUPivotSolver
     >>>
     >>> n = 8
+    >>> # Solve an n x n system with a single right-hand side: size is (M, N, NRHS).
     >>> solver = LUPivotSolver(
     ...     size=(n, n, 1),
     ...     precision=np.float64,
     ...     execution="Block",
     ...     arrangement=("row_major", "row_major"),
     ... )
-    >>> n_ipiv = solver.ipiv_size
+    >>> ipiv_size, ipiv_type = solver.ipiv_size, solver.ipiv_type
     >>>
     >>> # Define a kernel that factorizes A and solves the system in place.
     >>> @cuda.jit
     ... def kernel(a, b, info):
-    ...     ipiv = cuda.shared.array(n_ipiv, dtype=np.int32)
+    ...     ipiv = cuda.shared.array(ipiv_size, dtype=ipiv_type)
     ...     solver.factorize(a, ipiv, info)
     ...     cuda.syncthreads()
     ...     solver.solve(a, ipiv, b)
     >>>
     >>> # Prepare a random system directly on the GPU.
     >>> rng = cp.random.default_rng(2026)
-    >>> a = rng.standard_normal((n, n))
-    >>> b = rng.standard_normal(n)
+    >>> a = rng.standard_normal((n, n), dtype=solver.value_type)
+    >>> b = rng.standard_normal(n, dtype=solver.value_type)
     >>> info = cp.empty(solver.info_shape, dtype=solver.info_type)
     >>>
     >>> # Compute the reference solution before the kernel overwrites a and b.

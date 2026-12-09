@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    :meth:`nvmath.linalg.advanced.Matmul.plan` no longer waits for work previously queued
+    on the stream to finish when the operands are on the GPU. The exception is
+    narrow-precision (FP8/FP4) matrix multiplication with quantization scales provided as
+    Python scalars, which are still copied to the GPU synchronously.

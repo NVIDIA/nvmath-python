@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    When padded PyTorch CPU operands are used for GPU execution, single-device
+    and distributed API calls such as :meth:`~nvmath.linalg.Matmul.reset_operands`
+    now correctly finish copying the operands to the GPU before returning.

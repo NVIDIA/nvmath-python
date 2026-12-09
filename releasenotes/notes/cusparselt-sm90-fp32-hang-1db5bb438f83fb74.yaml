@@ -1,0 +1,25 @@
+---
+# Uncomment a section header and replace with your own note.
+#release_summary: Summarize release here; only one summary is allowed.
+#api:
+#  - Backward incompatible changes
+#features:
+#  - Non-breaking additions or performance improvements
+#dependencies:
+#  - Dependency change announcements
+#deprecations:
+#  - Announcements of deprecations (breaks in a future version)
+#fixes:
+#  - Bug fixes only
+issues:
+  - |
+    Planning a matrix multiplication with a binary structured 2:4 ``float32`` operand hangs on
+    devices with compute capability 9.0 (for example, H100) with cuSPARSELt versions before
+    0.10.0, because ``cusparseLtMatmulPlanInit`` does not return. To prevent the hang, creating
+    a ``Matmul`` object for this configuration raises ``NotImplementedError``. The issue can be
+    circumvented by using cuSPARSELt 0.10.0 or newer, which is only available for CUDA 13. Other data types and
+    compute capabilities are not affected.
+#security:
+#  - Non-breaking fixes of security issues
+#doc:
+#  - Notable documentation changes

@@ -18,26 +18,13 @@ from nvmath.bindings import cublasLt as cublaslt
 # then the enum member ``CLUSTER_SHAPE_ID`` becomes the property
 # ``config_ifc.cluster_shape_id``.
 #
-# The C bindings expect a raw pointer to the algo sub-buffer, not the
-# handle dict. _get_attribute and _set_attribute bridge that gap by
-# extracting `handle["algo"].ctypes.data` before forwarding the call.
-_raw_get = cublaslt.matmul_algo_config_get_attribute
-_raw_set = cublaslt.matmul_algo_config_set_attribute
-
-
-def _get_attribute(handle, enum_value, buf_addr, buf_size, size_written_addr):
-    _raw_get(handle["algo"].ctypes.data, enum_value, buf_addr, buf_size, size_written_addr)
-
-
-def _set_attribute(handle, enum_value, buf_addr, buf_size):
-    _raw_set(handle["algo"].ctypes.data, enum_value, buf_addr, buf_size)
-
-
+# The handle is a single ``MatmulHeuristicResult``. The bindings convert it with int() to
+# the address of its ``algo``, and holding it keeps that memory alive.
 AlgoConfigInterface = make_cublas_attribute_interface(
     class_module=__name__,
     class_name="AlgoConfigInterface",
     attribute_enum=cublaslt.MatmulAlgoConfigAttribute,
     get_attribute_dtype_fn=cublaslt.get_matmul_algo_config_attribute_dtype,
-    get_attribute_fn=_get_attribute,
-    set_attribute_fn=_set_attribute,
+    get_attribute_fn=cublaslt.matmul_algo_config_get_attribute,
+    set_attribute_fn=cublaslt.matmul_algo_config_set_attribute,
 )

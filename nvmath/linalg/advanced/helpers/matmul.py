@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -14,6 +14,7 @@ import math
 
 import numpy as np
 
+from nvmath._internal._strides_helpers import compute_strides
 from nvmath.internal.tensor_ifc import TensorHolder
 from nvmath.internal.tensor_wrapper import wrap_operand
 from nvmath.internal.utils import create_empty_tensor, get_or_create_stream, infer_object_package
@@ -35,16 +36,6 @@ __all__ = [
 # ====================================================
 
 
-def _c_strides(operand_shape: tuple[int, ...]) -> tuple[int, ...]:
-    ndim = len(operand_shape)
-    strides = [0] * ndim
-    stride = 1
-    for i in range(ndim - 1, -1, -1):
-        strides[i] = stride
-        stride *= operand_shape[i]
-    return tuple(strides)
-
-
 def _validate_operand_ndim_for_block_scaling(operand_shape: tuple[int, ...]):
     ndim = len(operand_shape)
     if ndim < 2:
@@ -59,7 +50,7 @@ def _infer_blocked_axis(operand: TensorHolder):
     return -1 if operand.strides[-2] > operand.strides[-1] else -2
 
 
-class BlockScalingFormat(str, Enum):
+class BlockScalingFormat(StrEnum):
     """
     Block scaling format for microscaling data types.
 
@@ -430,7 +421,7 @@ def _idx_batch_offset(
         return 0
 
     assert ndim > 2
-    batch_strides = _c_strides(operand_shape)[:-2]
+    batch_strides = compute_strides(operand_shape)[:-2]
     batch_index = index[:-2]
     batch_offset = sum(i * stride for i, stride in zip(batch_index, batch_strides, strict=True))  # type: ignore
     batch_offset //= num_scalars_in_block

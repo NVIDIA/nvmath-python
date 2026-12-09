@@ -16,7 +16,7 @@ import cupy as cp
 from mpi4py import MPI
 
 import nvmath.distributed
-from nvmath.distributed.distribution import BlockNonCyclic, ProcessGrid
+from nvmath.distributed.distribution import Slab
 
 # Turn on logging. Here we use the global logger, set the level to "debug", and use a custom
 # format for the log.
@@ -44,8 +44,8 @@ a = a.T
 b = b.T
 alpha = 0.45
 
-row_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)))  # partitioning on rows
-col_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(1, nranks)))  # partitioning on columns
+row_wise_distribution = Slab.X  # partitioning on rows
+col_wise_distribution = Slab.Y  # partitioning on columns
 
 distributions = [col_wise_distribution, row_wise_distribution, col_wise_distribution]
 
@@ -54,4 +54,5 @@ result = nvmath.distributed.linalg.advanced.matmul(a, b, alpha=alpha, distributi
 
 # Synchronize the default stream, since by default the execution is non-blocking for GPU
 # operands.
-cp.cuda.get_current_stream().synchronize()
+with cp.cuda.Device(device_id):
+    cp.cuda.get_current_stream().synchronize()

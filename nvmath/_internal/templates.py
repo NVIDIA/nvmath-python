@@ -7,7 +7,7 @@ import logging
 from logging import Logger
 from typing import ClassVar, Literal
 
-from nvmath import memory
+from nvmath._internal.workspace import WorkspaceAllocator
 from nvmath.internal import utils
 
 
@@ -94,15 +94,13 @@ def copy_operand_perhaps(
             return internal_operand, operand
 
 
+@utils.docstring_decorator(utils.COMMON_SHARED_DOC_MAP, skip_missing=True)
 @dataclasses.dataclass(frozen=True, slots=True, kw_only=True)
 class StatefulAPIOptions:
     """A dataclass for providing options to a stateful API object.
 
     Attributes:
-        allocator: An object that supports the :class:`BaseCUDAMemoryManager` protocol, used
-            to draw device memory. If an allocator is not provided, a memory allocator from
-            the library package will be used (:func:`torch.cuda.caching_allocator_alloc` for
-            PyTorch operands, :func:`cupy.cuda.alloc` otherwise).
+        allocator: {allocator}
 
         blocking: A flag specifying the behavior of the stream-ordered functions and
             methods. When ``blocking`` is `True`, the stream-ordered methods do not return
@@ -116,7 +114,7 @@ class StatefulAPIOptions:
             logger object is not provided.
     """
 
-    allocator: memory.BaseCUDAMemoryManager | memory.BaseCUDAMemoryManagerAsync | None = None
+    allocator: WorkspaceAllocator | None = None
     blocking: Literal[True, "auto"] = "auto"
     logger: Logger = dataclasses.field(default_factory=logging.getLogger)
 
@@ -124,7 +122,8 @@ class StatefulAPIOptions:
         if self.blocking not in (True, "auto"):
             raise ValueError("The value specified for blocking must be either True or 'auto'.")
 
-        if self.allocator is not None and not isinstance(
-            self.allocator, memory.BaseCUDAMemoryManager | memory.BaseCUDAMemoryManagerAsync
-        ):
-            raise TypeError("The allocator must be an object of type that fulfills the BaseCUDAMemoryManager protocol.")
+        if self.allocator is not None and not isinstance(self.allocator, WorkspaceAllocator):
+            raise TypeError(
+                "The allocator must be an object of type that fulfills the BaseCUDAMemoryManager protocol, "
+                "or a cuda.core.MemoryResource."
+            )

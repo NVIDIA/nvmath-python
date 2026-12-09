@@ -13,15 +13,18 @@ try:
     import cupy
 except ImportError:
     cupy = None
-from numba import cuda
 
-from .helpers_numba import run_and_time, shared_load_3d, shared_store_3d
+from .cusolverdx_common import load_strided_2d, store_strided_2d
+from .helpers_numba import run_and_time
+from .utils.common_axes import Compiler
 
 
 class NumbaGemmBatched:
-    def __init__(self, size, precision, data_type, block_size, repeat):
+    def __init__(self, compiler: Compiler, size, precision, data_type, block_size, repeat):
         assert precision == np.float32
         assert data_type == "real"
+
+        cuda = compiler.runtime
 
         MM = Matmul(
             size=size,
@@ -38,7 +41,6 @@ class NumbaGemmBatched:
         b_value_type = MM.b_value_type
         c_value_type = MM.c_value_type
         block_dim = MM.block_dim
-        block_size = MM.block_size
         shared_memory_size = MM.get_shared_storage_size()
         a_size = MM.a_size
         b_size = MM.b_size
@@ -57,8 +59,8 @@ class NumbaGemmBatched:
             c_smem = cuda.shared.array(shape=(c_size,), dtype=c_value_type)
 
             # Load global --> shared
-            shared_load_3d(a_global, a_smem, bid, m, k, block_size)
-            shared_load_3d(b_global, b_smem, bid, k, n, block_size)
+            load_strided_2d(a_global[bid], a_smem, (m, k), (1, m))
+            load_strided_2d(b_global[bid], b_smem, (k, n), (1, k))
             cuda.syncthreads()
 
             # Execute FFT
@@ -67,8 +69,9 @@ class NumbaGemmBatched:
 
             cuda.syncthreads()
             # Store shared --> global
-            shared_store_3d(c_smem, c_global, bid, m, n, block_size)
+            store_strided_2d(c_smem, c_global[bid], (m, n), (1, m))
 
+        self._compiler = compiler
         self._precision = precision
         self._kernel = f
         self._size = size
@@ -85,6 +88,7 @@ class NumbaGemmBatched:
 
         if cupy is None:
             pytest.skip("cupy is not available")
+        cuda = self._compiler.runtime
         c = cuda.to_device(cupy.zeros_like(reference))
         a_d = cuda.to_device(a)
         b_d = cuda.to_device(b)
@@ -92,7 +96,7 @@ class NumbaGemmBatched:
 
         grid_dim = (batch, 1, 1)
 
-        time_ms = run_and_time(self._kernel, grid_dim, self._block_dim, 0, ncycles, a_d, b_d, c_d)
+        time_ms = run_and_time(self._compiler, self._kernel, grid_dim, self._block_dim, 0, ncycles, a_d, b_d, c_d)
 
         output = cupy.array(c_d)
         error = l2error(test=output, ref=reference)

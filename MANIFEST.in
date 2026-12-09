@@ -1,9 +1,11 @@
 include builder/__init__.py builder/utils.py # builder package used during build
-global-include *.pxd # cython header (aka .h/.hpp in c++)
-global-include *.pyx # cython implementation (aka .c/.cpp in c++)
+
+# Include required handwritten C/C++ headers and Cython declaration/source files.
+recursive-include nvmath *.pxd *.pyx *.h *.hpp
+
 # setuptools includes .cpp automatically, not knowing they are generated from
-# cython. Should be changed if .cpp files included manually
-global-exclude *.cpp
+# cython. Should be changed if .cpp files included manually.
+recursive-exclude nvmath *.cpp
 
 # nvmath/tile/README.md only exists so git keeps the (otherwise empty) namespace
 # directory; it is developer documentation, not package content.

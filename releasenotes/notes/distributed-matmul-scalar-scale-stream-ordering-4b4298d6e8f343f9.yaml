@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Fixed a potential stream-ordering race involving scalar quantization scales
+    in :class:`nvmath.distributed.linalg.advanced.Matmul`.

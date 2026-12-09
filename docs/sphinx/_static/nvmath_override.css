@@ -45,3 +45,21 @@
 .bd-page-width {
     max-width: 100rem;  /* default is 88rem */
 }
+
+/*
+ * Pin table headers on tall tables (e.g. the Support Matrix) so column labels stay
+ * visible while scrolling. The theme's .pst-scrollable-table-container already scrolls
+ * (overflow-x: auto), so we just cap its height to make it a vertical scroll box and
+ * stick the header to its top. Short tables are unaffected until they exceed max-height.
+ */
+.pst-scrollable-table-container {
+    max-height: 80vh;
+    overflow: auto;
+}
+.pst-scrollable-table-container thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    /* Opaque background so body rows don't show through the pinned header. */
+    background: var(--pst-color-table-heading-bg, var(--pst-color-surface, #fff));
+}

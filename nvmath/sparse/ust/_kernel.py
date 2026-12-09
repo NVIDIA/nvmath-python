@@ -13,69 +13,35 @@ import time
 from cuda import pathfinder
 
 from ._cpp import prolog_a_impl, prolog_b_impl, prolog_decl
+from ._cpp_delta import cpp_delta_kernel
+from ._cpp_dia import cpp_diai_kernel, cpp_diaic_kernel, cpp_diaj_kernel, cpp_diajc_kernel
 from ._emitter import Index, emit_matmul_kernel
 from ._jit import compile_cpp_and_link
 from ._utils import Cache, type_str
 
-# Maps matmul(a,b,c) to pre-defined kernel source code.
+# Maps matmul(a,b,c) to tuple (kernel_source, grid_iter).
 _tensor_matmul_kernels = {
     # (format_a, format_b, format_c, transpose_a, transpose_b)
-    ("DIAI", "DenseVector", "DenseVector", False, False): """
-extern "C" __global__ void matmul_kernel(
-    const POS* __restrict__ pos0,
-    const CRD* __restrict__ diags,
-    const VAL* __restrict__ A,
-    const VAL *__restrict__ B,
-    VAL *__restrict__ C,
-    unsigned long m,
-    unsigned long n,
-    unsigned long l0,
-    unsigned long l1) {
-  const unsigned long tidx = threadIdx.x;
-  const unsigned long bidx = blockIdx.x;
-  const unsigned long i = bidx * blockDim.x + tidx;
-  if (i < m) {
-    CTP acc = 0;
-    const POS numDiags = pos0[1];
-    for (unsigned long d = 0, di = i; d < numDiags; d++, di += m) {
-      const long j = i + diags[d];
-      if (0 <= j && j < n) {
-        acc += prolog_a(static_cast<CTP>(A[di])) *
-               prolog_b(static_cast<CTP>(B[j]));
-      }
-    }
-    C[i] += static_cast<VAL>(acc);
-  }
-}
-""",
-    ("DIAJ", "DenseVector", "DenseVector", False, False): """
-extern "C" __global__ void matmul_kernel(
-    const POS* __restrict__ pos0,
-    const CRD* __restrict__ diags,
-    const VAL* __restrict__ A,
-    const VAL *__restrict__ B,
-    VAL *__restrict__ C,
-    unsigned long m,
-    unsigned long n,
-    unsigned long l0,
-    unsigned long l1) {
-  const unsigned long tidx = threadIdx.x;
-  const unsigned long bidx = blockIdx.x;
-  const unsigned long i = bidx * blockDim.x + tidx;
-  if (i < m) {
-    CTP acc = 0;
-    const POS numDiags = pos0[1];
-    for (unsigned long d = 0, di = 0; d < numDiags; d++, di += n) {
-      const long j = i + diags[d];
-      if (0 <= j && j < n) {
-        acc += static_cast<CTP>(prolog_a(A[di + j])) *
-               static_cast<CTP>(prolog_b(B[j]));
-      }
-    }
-    C[i] += static_cast<VAL>(acc);
-  }
-}
-""",
+    ("DIAI", "DenseVector", "DenseVector", False, False): (
+        cpp_diai_kernel,
+        ([(Index.FREE, 0)], True),
+    ),
+    ("DIAICompact", "DenseVector", "DenseVector", False, False): (
+        cpp_diaic_kernel,
+        ([(Index.FREE, 0)], True),
+    ),
+    ("DIAJ", "DenseVector", "DenseVector", False, False): (
+        cpp_diaj_kernel,
+        ([(Index.FREE, 0)], True),
+    ),
+    ("DIAJCompact", "DenseVector", "DenseVector", False, False): (
+        cpp_diajc_kernel,
+        ([(Index.FREE, 0)], True),
+    ),
+    ("Delta4", "DenseVector", "DenseVector", False, False): (
+        cpp_delta_kernel,
+        ([(Index.FREE, 0), (0, 0), (0, 0), (1, 0)], True),
+    ),
 }
 
 
@@ -179,9 +145,10 @@ class KernelGen:
             if user_prolog_c is not None:
                 raise NotImplementedError("The code generation currently does not support prolog for C.")
 
-        # Try cache lookup.
+        # Try cache lookup (binary data has its own kernels).
         key = (
             format_a,
+            a._binary_metadata is not None,
             format_b,
             format_c,
             vtp,
@@ -201,26 +168,30 @@ class KernelGen:
         # Nothing in cache, try kernel lookup. Note that kernel==0 overrides codegen
         # with this lookup mechanism, all subsequent choices go to actual codegen.
         typeless_key = (format_a, format_b, format_c, transpose_a, transpose_b)
-        code = _tensor_matmul_kernels.get(typeless_key) if kernel == 0 else None
+        kernel_lookup = _tensor_matmul_kernels.get(typeless_key) if kernel == 0 else None
+
+        # Post-validation of kernel lookup: delta4 only works for half and binary data.
+        if kernel_lookup is not None and format_a == "Delta4" and (vtp != "__half" or a._binary_metadata is None):
+            kernel_lookup = None  # fall back to emitter
 
         # Prepare prolog.
         ctp = type_str(compute_type)
-        if a.dtype in ["float8_e4m3fn", "float8_e5m2"]:
+        if a.dtype in ("float8_e4m3fn", "float8_e5m2"):
             prolog = f"#include <cuda_fp8.h>\n\nusing CTP = {ctp};\n"
         elif a.dtype == "float16":
             prolog = f"#include <cuda_fp16.h>\n\nusing CTP = {ctp};\n"
         elif a.dtype == "bfloat16":
             prolog = f"#include <cuda_bf16.h>\n\nusing CTP = {ctp};\n"
-        elif a.dtype in ["complex64", "complex128"]:
+        elif a.dtype in ("complex64", "complex128"):
             prolog = f"#include <cuda/std/complex>\n\nusing CTP = {ctp};\n"
         else:
             prolog = f"using CTP = {ctp};\n"
 
         # Use kernel lookup or emitter.
-        if code is not None:
+        if kernel_lookup is not None:
             # (1) Kernel lookup successful. Inject types into the typeless kernel.
-            source = f"{prolog}using VAL = {vtp};\nusing POS = {itp};\nusing CRD = {itp};\n{prolog_decl}{code}"
-            grid_iter = [(Index.FREE, 0)], True
+            kernel_source, grid_iter = kernel_lookup
+            source = f"{prolog}using VAL = {vtp};\nusing POS = {itp};\nusing CRD = {itp};\n{prolog_decl}{kernel_source}"
         else:
             # (2) Sparse emitter. Emits proper types.
             source, grid_iter = emit_matmul_kernel(
@@ -262,6 +233,7 @@ class KernelGen:
             "link_time_optimization": True,
             "arch": arch,
             "include_path": [complex_path, narrow_prec_path],
+            "define_macro": "NDEBUG",
         }
         linker_options = {"link_time_optimization": True}
         kernel_obj = compile_cpp_and_link(

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import nvmath.bindings.cublas as cublas
+from nvmath._internal.qualifiers import MatrixProperty
 from nvmath.linalg.generic import (
     DiagonalMatrixQualifier,
     GeneralMatrixQualifier,
@@ -34,6 +35,24 @@ def test_matrix_qualifier_constructor(constructor):
     assert not q.shape
     assert q.dtype == matrix_qualifiers_dtype
     print(q)
+    with pytest.raises(RuntimeError):
+        constructor()
+
+
+def test_diagonal_matrix_qualifier_rejects_invalid_incx():
+    with pytest.raises(ValueError):
+        DiagonalMatrixQualifier.create(incx=2)
+
+
+def test_square_matrix_qualifier_rejects_invalid_uplo():
+    with pytest.raises(ValueError):
+        SymmetricMatrixQualifier.create(uplo="invalid")
+
+
+@pytest.mark.parametrize("diag", [-1, 2], ids=["negative", "above-range"])
+def test_triangular_matrix_qualifier_rejects_invalid_diag(diag):
+    with pytest.raises(ValueError):
+        TriangularMatrixQualifier.create(diag=diag)
 
 
 def test_matrix_qualifier_set_ranges():
@@ -77,3 +96,15 @@ def test_matrix_qualifier_attributes():
     assert not t["conjugate"]
     assert t["uplo"] == cublas.FillMode.UPPER
     assert t["diag"] == cublas.DiagType.UNIT
+
+
+def test_matrix_qualifier_properties():
+    assert HermitianMatrixQualifier.create()["properties"] == MatrixProperty.NONE
+    assert SymmetricMatrixQualifier.create()["properties"] == MatrixProperty.NONE
+    assert HermitianMatrixQualifier.create(positive_definite=True)["properties"] == MatrixProperty.POSITIVE_DEFINITE
+    assert SymmetricMatrixQualifier.create(positive_definite=True)["properties"] == MatrixProperty.POSITIVE_DEFINITE
+
+
+def test_matrix_property_name():
+    assert MatrixProperty.NONE.name == "NONE"
+    assert MatrixProperty.POSITIVE_DEFINITE.name == "POSITIVE_DEFINITE"

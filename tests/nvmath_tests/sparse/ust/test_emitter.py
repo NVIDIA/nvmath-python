@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+from contextlib import nullcontext
+from io import StringIO
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,7 +13,14 @@ import scipy.sparse as sps
 
 from nvmath.sparse.generic import Matmul
 from nvmath.sparse.ust import NamedFormats, Tensor
-from nvmath.sparse.ust._emitter import Backend, count_matmul_kernels, emit_apply_kernel
+from nvmath.sparse.ust._emitter import (
+    Backend,
+    _emit_types,
+    count_matmul_kernels,
+    emit_apply_kernel,
+    emit_matmul_kernel,
+    populate_matmul_parameters,
+)
 
 from ..utils.common_axes import JIT_AVAILABLE
 
@@ -60,13 +70,19 @@ def _format_params():
             NamedFormats.CCOL,
             NamedFormats.DIAI,
             NamedFormats.DIAJ,
+            NamedFormats.DIAICompact,
+            NamedFormats.DIAJCompact,
             NamedFormats.SkewDIAI,
             NamedFormats.SkewDIAJ,
+            NamedFormats.SkewDIAICompact,
+            NamedFormats.SkewDIAJCompact,
             NamedFormats.BSRRight((2, 2)),
             NamedFormats.BSCRight((2, 2)),
             NamedFormats.BSRLeft((2, 2)),
             NamedFormats.BSCLeft((2, 2)),
+            NamedFormats.DELTA(1),
             NamedFormats.DELTA(2),
+            NamedFormats.DELTA(4),
             NamedFormats.Structured(4, 4),  # stress-test as "dense"
         ]
     ]
@@ -187,7 +203,7 @@ def test_apply_cupy_dia_jit():
     u = _compile_and_apply_kernel_value_only(dia)
     assert str(u) == (
         "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: (<LevelFormat.RANGE>, True))\n"
         "device   : cuda\n"
         "dim      : [3, 16]\n"
         "lvl      : [18, 16]\n"
@@ -205,7 +221,7 @@ def test_apply_cupy_dia_jit():
     u = _compile_and_apply_kernel_with_indices(dia)
     assert str(u) == (
         "---- Sparse Tensor<VAL=float32,POS=int32,CRD=int32,DIM=2,LVL=2>\n"
-        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: <LevelFormat.RANGE>)\n"
+        "format   : [i, j] -> ((j - i): <LevelFormat.COMPRESSED>, j: (<LevelFormat.RANGE>, True))\n"
         "device   : cuda\n"
         "dim      : [3, 16]\n"
         "lvl      : [18, 16]\n"
@@ -600,3 +616,50 @@ def test_matmul_torch_exhaustive_mm_jit(format_a, backend):
         mm.execute()
         assert torch.equal(C, Z)
     os.environ.pop("UST_CODEGEN_KERNEL", None)
+
+
+def test_matmul_omp_emitter_and_parameters():
+    a_package = sps.csr_matrix(
+        np.array(
+            [[1, 0, 2, 0], [0, 3, 0, 4], [5, 0, 6, 0]],
+            dtype=np.float32,
+        )
+    )
+    b_package = np.arange(8, dtype=np.float32).reshape(4, 2)
+    c_package = np.zeros((3, 2), dtype=np.float32)
+    a = Tensor.from_package(a_package)
+    b = Tensor.from_package(b_package)
+    c = Tensor.from_package(c_package)
+
+    kernel_count = count_matmul_kernels(a, b, c, "float", backend=Backend.OMP)
+    assert kernel_count > 1
+
+    first_grid_iter = None
+    for kernel in range(kernel_count):
+        source, grid_iter = emit_matmul_kernel(a, b, c, "float", kernel=kernel, backend=Backend.OMP)
+        if kernel == 0:
+            first_grid_iter = grid_iter
+
+        assert 'extern "C" void matmul_kernel(' in source
+        assert "#pragma omp parallel for" in source
+        assert "__global__" not in source
+
+    stream_holder = SimpleNamespace(ctx=nullcontext())
+    grid, params = populate_matmul_parameters(a, b, c, first_grid_iter, stream_holder, backend=Backend.OMP)
+    assert grid == ((1,), (32,))
+    assert params[-6:] == [3, 4, 2, 3, 4, 3]
+
+
+@pytest.mark.parametrize(
+    ("value_type", "header"),
+    [
+        ("__nv_fp8_e4m3", "#include <cuda_fp8.h>"),
+        ("__nv_fp8_e5m2", "#include <cuda_fp8.h>"),
+        ("__half", "#include <cuda_fp16.h>"),
+        ("__nv_bfloat16", "#include <cuda_bf16.h>"),
+    ],
+)
+def test_cuda_type_emitter_includes_type_header(value_type, header):
+    stream = StringIO()
+    _emit_types("float", value_type, "int", "int", stream=stream, backend=Backend.CUDA)
+    assert header in stream.getvalue()

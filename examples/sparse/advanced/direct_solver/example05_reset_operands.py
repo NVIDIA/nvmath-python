@@ -84,5 +84,5 @@ with nvmath.sparse.advanced.DirectSolver(a, b) as solver:
     # operands.
     cp.cuda.get_current_stream().synchronize()
 
-# Check if the result is torch tensor as well.
+# Check if the result is CuPy ndarray as well.
 print(f"Inputs were of types {type(a)} and {type(b)} and the result is of type {type(x)}.")

@@ -13,7 +13,7 @@ import math
 import numpy as np
 
 from ._converters import TensorDecomposer
-from ._utils import resolve_stream
+from ._utils import level_uses_crd, level_uses_pos, resolve_stream
 
 
 class RequiredPackageError(Exception):
@@ -28,28 +28,6 @@ GREEN = (0x80, 0xFF, 0x80)
 BLUE = (0x80, 0x80, 0xFF)
 YELLOW = (0xFF, 0xFF, 0x80)
 PURPLE = (0xFF, 0x08, 0xFF)
-
-
-def _pos_length(tensor, i):
-    pos = tensor._pos.get(i)
-    if pos is not None:
-        return pos.size
-    return 0
-
-
-def _crd_length(tensor, i):
-    crd = tensor._crd.get(i)
-    if crd is not None:
-        return crd.size
-    return 0
-
-
-def _max_length(tensor):
-    length = tensor.nse
-    for i in range(tensor.num_levels):
-        length = max(length, _pos_length(tensor, i))
-        length = max(length, _crd_length(tensor, i))
-    return length
 
 
 def _scale_font(txt, w):
@@ -180,7 +158,7 @@ def draw_tensor(tensor, name=None, stream=None):
     for k in range(K):
         drawGrid(k)
 
-    TensorDecomposer(tensor, visit123d).run(stream=stream)
+    TensorDecomposer(tensor, visit123d, resolve_stream(stream, tensor)).run()
 
     if name is not None:
         img.save(name)
@@ -206,14 +184,22 @@ def draw_tensor_storage(tensor, name=None, stream=None):
     except ImportError as e:
         raise RequiredPackageError("The PIL package is required for visualizing UST.") from e
 
-    # This method indexes single elements of the pos/crd/val arrays, so for
-    # GPU-resident data we copy to the host first (ordered on the provided stream).
+    # Since we're indexing elements, copy GPU data to the host first.
     if tensor.device_id != "cpu":
         stream_holder = resolve_stream(stream, tensor)
         tensor = tensor._to("cpu", stream_holder)
 
-    M = tensor.num_levels * 2 + 1
-    N = _max_length(tensor)
+    # One row per pos/crd array that is in use, plus the values; the height is
+    # the number of rows and the width is the length of the longest row.
+    rows = []
+    for lvl, fmt in enumerate(tensor.tensor_format.levels.values()):
+        if level_uses_pos(fmt):
+            rows.append((f"pos[{lvl}]", tensor._pos[lvl]))
+        if level_uses_crd(fmt):
+            rows.append((f"crd[{lvl}]", tensor._crd[lvl]))
+    rows.append(("values", tensor._val))
+    M = len(rows)
+    N = max(arr.size for _, arr in rows)
     B = 8  # border
     W = 32  # width unit
     S = W // 4  # shadow unit
@@ -250,18 +236,10 @@ def draw_tensor_storage(tensor, name=None, stream=None):
             draw.rectangle([xs, ys, xs + W, ys + W], fill=RED, outline=BLACK, width=1)
         draw.text([xs + off, ys + S], txt, fill=color, font=vfont)
 
-    for level in range(tensor.num_levels):
-        p = _pos_length(tensor, level)
-        drawRow(2 * level, f"pos[{level}]", p)
-        for j in range(p):
-            drawRowCell(2 * level, j, str(tensor._pos[level].tensor[j].item()))
-        c = _crd_length(tensor, level)
-        drawRow(2 * level + 1, f"crd[{level}]", c)
-        for j in range(c):
-            drawRowCell(2 * level + 1, j, str(tensor._crd[level].tensor[j].item()))
-    drawRow(M - 1, "values", tensor.nse)
-    for j in range(tensor.nse):
-        drawRowCell(M - 1, j, str(tensor._val.tensor[j].item()))
+    for row, (label, arr) in enumerate(rows):
+        drawRow(row, label, arr.size)
+        for j in range(arr.size):
+            drawRowCell(row, j, str(arr.tensor[j].item()))
 
     if name is not None:
         img.save(name)
@@ -329,7 +307,7 @@ def draw_tensor_raw(tensor, name=None, stream=None):
         draw.line([X - 1, 0, X - 1, Y - 1], fill=RED, width=1)
         draw.line([0, Y - 1, X - 1, Y - 1], fill=RED, width=1)
 
-        TensorDecomposer(tensor, visit2d).run(stream=stream)
+        TensorDecomposer(tensor, visit2d, resolve_stream(stream, tensor)).run()
 
         draw.text([0, Y / 2], "I", fill=BLUE, font=font, stroke_width=1.2)
         draw.text([X / 2, 0], "J", fill=BLUE, font=font, stroke_width=1.2)
@@ -396,7 +374,7 @@ def draw_tensor_raw(tensor, name=None, stream=None):
         line(0, 0, Z, 0, Y, Z)
         line(X, 0, Z, X, Y, Z)
 
-        TensorDecomposer(tensor, visit3d).run(stream=stream)
+        TensorDecomposer(tensor, visit3d, resolve_stream(stream, tensor)).run()
 
         (x, y, z) = project(X / 2, 0, 0)
         draw.text([x, Y - y - 1], "I", fill=BLUE, font=font, stroke_width=1.2)
@@ -452,7 +430,7 @@ def animate_tensor(tensor, name=None, stream=None):
         points[index, 2] = z / U
         index += 1
 
-    TensorDecomposer(tensor, visit3d).run(stream=stream)
+    TensorDecomposer(tensor, visit3d, resolve_stream(stream, tensor)).run()
 
     # Set up frame.
     cube_vertices = np.array([[0, 0, 0], [X, 0, 0], [X, Y, 0], [0, Y, 0], [0, 0, Z], [X, 0, Z], [X, Y, Z], [0, Y, Z]])
@@ -501,7 +479,7 @@ def draw_network(tensors, name=None):
     Draws network consisting of linear layer weight matrices.
 
     Args:
-        tensor: list of tensors to draw
+        tensors: list of tensors to draw
         name: filename to save to if not None
     Returns:
         Image, can be displayed with show()

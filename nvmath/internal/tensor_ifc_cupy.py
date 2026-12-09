@@ -14,10 +14,13 @@ import cupy
 import numpy as np
 from cuda.core import Buffer
 
+from nvmath._internal._strides_helpers import to_byte_strides, to_element_strides
+
 from . import utils
+from ._layout import StridedLayout
 from .ndbuffer import NDBuffer
 from .package_ifc import StreamHolder
-from .tensor_ifc import TensorHolder
+from .tensor_ifc import TensorHolder, _check_dense, _numpy_dtype_name
 from .tensor_ifc_ndbuffer import NDBufferTensor
 
 
@@ -27,12 +30,11 @@ class HostTensor(NDBufferTensor):
     It serves as a host counterpart for CupyTensor.
     """
 
+    __slots__ = ()
+
     name = "cupy_host"
     host_tensor_class: type["HostTensor"]  # set at the end of the file
     device_tensor_class: type["CupyTensor"]  # set at the end of the file
-
-    def __init__(self, tensor):
-        super().__init__(tensor)
 
     @classmethod
     def create_host_from(cls, tensor: TensorHolder, stream_holder: StreamHolder):
@@ -65,10 +67,29 @@ class _CupyAllocatorAdapter:
 _cupy_allocator = _CupyAllocatorAdapter()
 
 
+def _get_empty_layout(shape: tuple[int, ...], itemsize: int, strides: tuple[int, ...] | None = None):
+    # Valid element strides; skip StridedLayout construction for common C/F layouts.
+    ndim = len(shape)
+    if strides is None or ndim == 0:
+        return None, 0, "C"
+    if ndim == 1 and strides[0] == 1:
+        return None, 0, "C"
+    if ndim == 2:
+        if strides[0] == 1 and strides[1] == shape[0]:
+            return None, 0, "F"
+        if strides[0] == shape[1] and strides[1] == 1:
+            return None, 0, "C"
+    layout = StridedLayout(shape, strides, itemsize)
+    # None is a sentinel for no specific order; explicit strides define the layout.
+    return layout.strides_in_bytes, layout.memory_range_size_in_bytes, None
+
+
 class CupyTensor(TensorHolder[cupy.ndarray]):
     """
     TensorHolder for cupy ndarrays.
     """
+
+    __slots__ = ()
 
     name = "cupy"
     module = cupy
@@ -77,9 +98,6 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
     )
     host_tensor_class: type["HostTensor"]  # set at the end of the file
     device_tensor_class: type["CupyTensor"]  # set at the end of the file
-
-    def __init__(self, tensor):
-        super().__init__(tensor)
 
     @property
     def data_ptr(self):
@@ -96,7 +114,7 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
     @property
     def dtype(self):
         """Name of the data type"""
-        return self.tensor.dtype.name
+        return _numpy_dtype_name(self.tensor.dtype)
 
     @property
     def itemsize(self):
@@ -112,7 +130,7 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
 
     @property
     def strides(self):
-        return tuple(stride_in_bytes // self.tensor.itemsize for stride_in_bytes in self.tensor.strides)
+        return to_element_strides(self.tensor.strides, self.tensor.itemsize)
 
     @classmethod
     def empty(
@@ -125,35 +143,22 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
         tensor, otherwise the created tensor may be corrupted.
         """
         assert isinstance(device_id, int), "Internal Error: Cupy tensors must be allocated with an integer device_id."
-        dtype = CupyTensor.name_to_dtype[dtype]
-
-        # When using the strides, we need an explicit allocation (see below).
-        # If the strides are simple enough, we can still avoid this overhead.
-        order = "C"
-        if strides is not None:
-            if len(strides) == 1 and strides[0] == 1:
-                strides = None
-            elif len(strides) == 2:
-                if strides[0] == 1 and strides[1] == shape[0]:
-                    strides = None
-                    order = "F"
-                elif strides[0] == shape[1] and strides[1] == 1:
-                    strides = None
-
         assert isinstance(stream_holder, StreamHolder), "Internal Error: CupyTensors must be allocated on a stream."
         with utils.device_ctx(device_id), stream_holder.ctx:
-            if strides:
-                # need an explicit allocation due to cupy/cupy#7818
-                size = dtype.itemsize
-                for s in shape:
-                    size = size * s
-                ptr = cupy.cuda.alloc(size)
-                # when strides is not None, it should be of unit counts not bytes
-                strides = tuple(s * dtype.itemsize for s in strides)
-                tensor = cupy.ndarray(shape, dtype=dtype, strides=strides, memptr=ptr)
-            else:
-                tensor = cupy.ndarray(shape, dtype=dtype, order=order)
+            return cls._empty_assuming_contexts_set(shape, dtype, strides)
 
+    @classmethod
+    def _empty_assuming_contexts_set(cls, shape, dtype: str, strides, /):
+        """Allocate storage without entering or restoring device or stream contexts."""
+        native_dtype = cls.name_to_dtype[dtype]
+        byte_strides, nbytes, order = _get_empty_layout(shape, native_dtype.itemsize, strides)
+        if byte_strides is not None:
+            # Explicit allocation supports CuPy versions affected by cupy/cupy#7818.
+            tensor = cupy.ndarray(shape, native_dtype, cupy.cuda.alloc(nbytes), byte_strides)
+        elif order == "C":
+            tensor = cupy.ndarray(shape, native_dtype)
+        else:
+            tensor = cupy.ndarray(shape, native_dtype, None, None, order)
         return cls(tensor)
 
     @classmethod
@@ -185,6 +190,17 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
         with utils.device_ctx(self.device_id):
             self.asndbuffer().copy_(src.asndbuffer(), stream=stream_holder)
 
+    def _dense_copy_assuming_contexts_set(self):
+        src = self.tensor
+        flags = src.flags
+        if not (flags.c_contiguous or flags.f_contiguous):
+            _check_dense(src.shape, self.strides)
+        # A dense layout spans exactly nbytes starting at src.data, so a single memcpy
+        # copies it into an allocation with the same strides.
+        dst = cupy.ndarray(src.shape, dtype=src.dtype, strides=src.strides, memptr=cupy.cuda.alloc(src.nbytes))
+        dst.data.copy_from_device_async(src.data, src.nbytes)
+        return self.__class__(dst)
+
     def istensor(self):
         """
         Check if the object is ndarray-like.
@@ -213,7 +229,7 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
         # TODO: ensure tensor is dense for now, and later support linear
         # memory with constant stride.
         t = cupy.ndarray(shape=(self.size,), dtype=self.dtype, memptr=p)
-        return CupyTensor(t)
+        return self.__class__(t)
 
     def memory_buffer_to_tensor(self, shape, strides):
         """
@@ -223,9 +239,9 @@ class CupyTensor(TensorHolder[cupy.ndarray]):
         assert len(self.shape) == 1, "Internal error."
         m = cupy.cuda.UnownedMemory(self.data_ptr, self.size * self.itemsize, owner=self.tensor)
         p = cupy.cuda.MemoryPointer(m, 0)
-        strides = [s * self.itemsize for s in strides]
+        strides = to_byte_strides(tuple(strides), self.itemsize)
         t = cupy.ndarray(shape=shape, dtype=self.dtype, memptr=p, strides=strides)
-        return CupyTensor(t)
+        return self.__class__(t)
 
 
 CupyTensor.host_tensor_class = HostTensor

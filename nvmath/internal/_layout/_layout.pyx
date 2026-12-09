@@ -15,6 +15,31 @@ cdef extern from "Python.h":
     Py_ssize_t _PySlice_AdjustIndices "PySlice_AdjustIndices" (Py_ssize_t length, Py_ssize_t *start, Py_ssize_t *stop, Py_ssize_t step) noexcept nogil
 
 
+cpdef tuple validate_axes(object t, int ndim):
+    if ndim < 0 or ndim > STRIDED_LAYOUT_MAX_NDIM:
+        raise ValueError(f"Unsupported number of dimensions: {ndim}. Max supported ndim is {STRIDED_LAYOUT_MAX_NDIM}")
+    cdef axes_mask_t mask = 0
+    cdef axis_t axis
+    cdef axes_mask_t axis_mask = 0
+    if isinstance(t, int):
+        axis = t
+        if not _normalize_axis(axis, ndim):
+            raise ValueError(f"Invalid axis: {axis} out of range for {ndim}D tensor")
+        return (axis,)
+    cdef axis_vec_t axes
+    axes.reserve(ndim)
+    for e in t:
+        axis = e
+        if not _normalize_axis(axis, ndim):
+            raise ValueError(f"Invalid axis: {axis} out of range for {ndim}D tensor")
+        axis_mask = _axis2mask(axis)
+        if mask & axis_mask:
+            raise ValueError(f"Axis {axis} appears multiple times.")
+        mask |= axis_mask
+        axes.push_back(axis)
+    return _carray_integer_t_to_tuple(axes.data(), axes.size())
+
+
 @cython.final
 cdef class StridedLayout:
     """
@@ -249,7 +274,7 @@ cdef class StridedLayout:
         """
         return self.get_stride_order_tuple()
 
-    def has_stride_order(self : StridedLayout, stride_order: Literal["C", "F"] | tuple[int]) -> bool:
+    def has_stride_order(self : StridedLayout, stride_order: Literal["C", "F"] | tuple[int] | list[int]) -> bool:
         """
         Checks if the layout has the specified stride order, i.e.
         the absolute values of the strides are (non-strictly) monotonic in the specified order.
@@ -573,11 +598,38 @@ cdef class StridedLayout:
     @property
     def has_no_negative_stride(self : StridedLayout) -> bool:
         """
-        True iff all relevant (for non-unit extents) strides are positive or zero.
+        Short for:
+
+        .. highlight:: python
+        .. code-block:: python
+
+            def has_no_negative_stride(layout : StridedLayout):
+                return (
+                    layout.volume == 0 or
+                    all(layout.shape[i] == 1 or layout.strides[i] >= 0 for i in range(layout.ndim))
+                )
 
         :type: bool
         """
         return self.get_has_no_negative_stride()
+
+    @property
+    def has_only_positive_stride(self : StridedLayout) -> bool:
+        """
+        Short for:
+
+        .. highlight:: python
+        .. code-block:: python
+
+            def has_only_positive_stride(layout : StridedLayout):
+                return (
+                    layout.volume == 0 or
+                    all(layout.shape[i] == 1 or layout.strides[i] > 0 for i in range(layout.ndim))
+                )
+
+        :type: bool
+        """
+        return self.get_has_only_positive_stride()
 
     @property
     def offset_bounds(self : StridedLayout) -> tuple[int, int]:
@@ -913,7 +965,7 @@ cdef class StridedLayout:
         """
         return self.get_concat(other, axis)
 
-    def sub(self : StridedLayout, start_axis : int = 0, end_axis : int = -1, axes : tuple[int] | None = None) -> StridedLayout:
+    def sub(self : StridedLayout, start_axis : int = 0, end_axis : int = -1, axes : tuple[int] | list[int] | None = None) -> StridedLayout:
         """
         Returns a sub-layout consisting of the specified axes.
 
@@ -929,10 +981,10 @@ cdef class StridedLayout:
             return self.get_sub(start_axis, end_axis)
 
         cdef axis_vec_t axis_vec
-        _tuple2axis_vec(axis_vec, axes)
+        _tuple2axis_vec(axis_vec, as_tuple(axes))
         return self.get_sub(0, -1, &axis_vec)
 
-    def squeezed(self : StridedLayout, axis : int | tuple[int] | None = None, mask : int | None = None) -> StridedLayout:
+    def squeezed(self : StridedLayout, axis : int | tuple[int] | list[int] | None = None, mask : int | None = None) -> StridedLayout:
         """
         Returns a layout where all the unit dimensions (extents equal to 1)
         are removed.
@@ -961,7 +1013,7 @@ cdef class StridedLayout:
         """
         return self.get_squeezed(axes_mask_from_range(self.ndim, start_axis, end_axis))
 
-    def unsqueezed(self : StridedLayout, axis : int | tuple[int] | None = None, mask : int = 0) -> StridedLayout:
+    def unsqueezed(self : StridedLayout, axis : int | tuple[int] | list[int] | None = None, mask : int = 0) -> StridedLayout:
         """
         Returns a layout where the specified axis or axes are added as unit extents.
         The ``axis`` can be either a single integer in range ``[0, ndim]``
@@ -1171,6 +1223,9 @@ cdef class StridedLayout:
         with the :meth:`packed` method for the current layout.
         """
         return self.get_max_compatible_itemsize(max_itemsize, data_ptr, axis)
+
+    def embedding(self : StridedLayout) -> StridedLayout:
+        return self.get_embedding()
 
     def __getitem__(self : StridedLayout, slices : int | slice | tuple[int | slice]) -> SlicedLayout:
         # It slightly repeats the logic of SlicedLayout.sliced,
@@ -1450,6 +1505,21 @@ cdef class StridedLayout:
         out_layout.reset_base(unpacked)
         return vec_size
 
+    cdef StridedLayout get_embedding(StridedLayout self):
+        cdef BaseLayout embedding
+        if base_layout_embedding(embedding, self.base, self.get_unit_extents_mask()):
+            return self
+        cdef StridedLayout new_layout = StridedLayout.__new__(StridedLayout)
+        new_layout.reset_base(embedding)
+        return new_layout
+
+    cdef int embedding_into(StridedLayout self, StridedLayout out_layout) except -1 nogil:
+        cdef BaseLayout embedding
+        if base_layout_embedding(embedding, self.base, self.get_unit_extents_mask()) and out_layout is self:
+            return 0
+        out_layout.reset_base(embedding)
+        return 0
+
 
 cdef class SlicedLayout:
     """
@@ -1524,71 +1594,6 @@ cdef class SlicedLayout:
         return sliced_layout
 
 
-ctypedef fused FlattenOutputType:
-    BaseLayout
-    axes_mask_t
-
-
-cdef inline int base_layout_flatten_in_c_order(FlattenOutputType& out_layout, BaseLayout& in_layout, int64_t volume, axes_mask_t axis_mask) except -1 nogil:
-    cdef int ndim = in_layout.ndim
-    cdef int itemsize = in_layout.itemsize
-    if FlattenOutputType is axes_mask_t:
-        out_layout = 0
-    else:
-        assert FlattenOutputType is BaseLayout
-        if ndim == 0:
-            init_base_layout(out_layout, 1, itemsize)
-            out_layout.shape[0] = 1
-            out_layout.strides[0] = 1
-            return 1
-        init_base_layout(out_layout, ndim, itemsize)
-    cdef int group_start = 0
-    cdef int group_end = 0
-    cdef int64_t group_vol
-    cdef int64_t group_stride
-    cdef int out_i = 0
-    cdef extent_t* in_shape = in_layout.shape
-    cdef stride_t* in_strides = in_layout.strides
-    cdef extent_t extent
-    cdef stride_t stride
-    # each iteration merges [group_start, group_end) extents
-    # inv: group_start extent cannot be merged with its left neighbor
-    while group_start < ndim:
-        # initialize group consisting of a single extent
-        group_vol = in_shape[group_start]
-        if volume == 0:
-            # set all strides to 0 if volume is 0, just compute volumes
-            # of the groups according to the axis_mask
-            group_stride = 0
-        elif group_vol == 1:
-            # as long as group_vol is 1 (meaning there are only unit extents
-            # in the group) we don't use the strides from the group
-            group_stride = 1
-        else:
-            group_stride = in_strides[group_start]
-        group_end = group_start + 1
-        while group_end < ndim and (axis_mask & _axis2mask(group_end)):
-            extent = in_shape[group_end]
-            stride = in_strides[group_end]
-            if volume != 0 and extent != 1:
-                # only compare group_stride with stride if both correspond
-                # to non-unit extents (we checked extent != 1 above, and group_vol != 1 here)
-                if group_vol != 1 and group_stride != _overflow_checked_mul(stride, extent):
-                    break
-                group_stride = stride
-            group_vol = _overflow_checked_mul(group_vol, extent)
-            if FlattenOutputType is axes_mask_t:
-                out_layout |= _axis2mask(group_end)
-            group_end += 1
-        if FlattenOutputType is BaseLayout:
-            out_layout.shape[out_i] = group_vol
-            out_layout.strides[out_i] = group_stride
-        out_i += 1
-        group_start = group_end
-    if FlattenOutputType is BaseLayout and out_i != ndim:
-        trim_base_layout(out_layout, out_i)
-    return out_i
-
 
 cdef inline bint split_strides_in_c_index_order(BaseLayout& out_layout, BaseLayout& in_layout) except -1 nogil:
     cdef int i = in_layout.ndim - 1
@@ -1620,20 +1625,20 @@ cdef inline bint split_strides_in_c_index_order(BaseLayout& out_layout, BaseLayo
     return True
 
 
-cdef inline int base_layout_concat_validate(const BaseLayout& left_layout, const BaseLayout& right_layout, axis_t axis) except -1 nogil:
+cdef inline axis_t base_layout_concat_validate(const BaseLayout& left_layout, const BaseLayout& right_layout, axis_t axis) except? -1 nogil:
     cdef int left_ndim = left_layout.ndim
     if not _normalize_axis(axis, left_ndim + 1):
         raise ValueError(f"Invalid axis: {axis}. Valid axes are in (inclusive) range [0, {left_ndim}]")
     cdef int itemsize = left_layout.itemsize
     if itemsize != right_layout.itemsize:
         raise ValueError(f"Itemsize mismatch: {itemsize} != {right_layout.itemsize}")
-    return 0
+    return axis
 
 
 cdef inline int base_layout_concat(BaseLayout& out_layout, const BaseLayout& left_layout, const BaseLayout& right_layout, axis_t axis) except -1 nogil:
     cdef int left_ndim = left_layout.ndim
     cdef int itemsize = left_layout.itemsize
-    base_layout_concat_validate(left_layout, right_layout, axis)
+    axis = base_layout_concat_validate(left_layout, right_layout, axis)
 
     cdef int right_ndim = right_layout.ndim
     cdef int out_ndim = left_ndim + right_ndim
@@ -1732,17 +1737,18 @@ cdef inline int base_layout_validate_reshaped_shape(BaseLayout& out_layout, int6
                 raise ValueError("There can be at most one -1 extent in a shape")
         else:
             out_layout.shape[i] = extent
-    cdef int64_t new_volume = c_abs(base_volume(like))
+    cdef uint64_t new_volume = _uabs(base_volume(like))
+    cdef uint64_t implicit_extent
     if axis == -1:
-        if new_volume != old_volume:
+        if new_volume != <uint64_t>old_volume:
             raise ValueError(f"The original volume {old_volume} and the new volume {new_volume} must be equal.")
     else:
         if new_volume == 0:
             raise ValueError("The -1 extent is ambiguous when the specified sub-volume is 0")
-        extent = old_volume // new_volume
-        if extent * new_volume != old_volume:
+        implicit_extent = <uint64_t>old_volume // new_volume
+        if implicit_extent * new_volume != <uint64_t>old_volume:
             raise ValueError(f"The original volume {old_volume} must be divisible by the specified sub-volume {new_volume}.")
-        out_layout.shape[axis] = extent
+        out_layout.shape[axis] = <extent_t>implicit_extent
     return 0
 
 
@@ -1900,7 +1906,7 @@ cdef inline bint base_layout_unbroadcast(BaseLayout& out_layout, BaseLayout& in_
     return is_id
 
 
-cdef inline int64_t gcd(int64_t a, int64_t b) except? -1 nogil:
+cdef inline uint64_t gcd(uint64_t a, uint64_t b) except? -1 nogil:
     while b != 0:
         a, b = b, a % b
     return a
@@ -2007,7 +2013,7 @@ cdef inline int max_compatible_itemsize(BaseLayout& layout, int max_itemsize, in
         raise ValueError(f"Invalid axis: {axis} out of range for {ndim}D tensor")
     if max_itemsize < itemsize:
         raise ValueError(f"The max_itemsize ({max_itemsize}) cannot be less than the original itemsize ({itemsize}).")
-    max_itemsize = gcd(max_itemsize, c_abs(data_ptr))
+    max_itemsize = gcd(max_itemsize, _uabs(data_ptr))
     cdef extent_t* shape = layout.shape
     cdef stride_t* strides = layout.strides
     if ndim < 1 or strides[axis] != 1 or shape[axis] == 0:
@@ -2016,7 +2022,7 @@ cdef inline int max_compatible_itemsize(BaseLayout& layout, int max_itemsize, in
     for i in range(ndim):
         if i == axis:
             continue
-        max_itemsize = gcd(max_itemsize, _overflow_checked_mul(c_abs(strides[i]), itemsize))
+        max_itemsize = gcd(max_itemsize, _uoverflow_checked_mul(_uabs(strides[i]), itemsize))
     return max_itemsize
 
 
@@ -2104,3 +2110,61 @@ cdef inline bint base_layout_slice(BaseLayout& out_layout, stride_t& out_slice_o
     if zero_slice:
         zero_out_base_strides(out_layout)
     return is_id
+
+
+cdef inline bint _base_layout_embedding(BaseLayout& out_layout, BaseLayout& in_layout) except? -1 nogil:
+    cdef int ndim = in_layout.ndim
+    init_base_layout(out_layout, ndim, in_layout.itemsize)
+    cdef bint is_id = True
+    if ndim == 0:
+        return is_id
+    cdef extent_t* in_shape = in_layout.shape
+    cdef stride_t* in_strides = in_layout.strides
+    cdef int i = ndim - 1
+    while i >= 0:
+        if in_strides[i] <= 0:
+            raise ValueError(
+                f"To create an embedding, all strides must be positive, "
+                f"got strides[{i}] = {in_strides[i]}."
+            )
+        i -= 1
+    cdef extent_t new_extent
+    i = ndim - 1
+    while i >= 1:
+        new_extent = in_strides[i - 1] // in_strides[i]
+        if new_extent * in_strides[i] != in_strides[i - 1]:
+            raise ValueError(
+                f"To create embedding, consecutive strides must be divisible, "
+                f"got strides[{i - 1}] = {in_strides[i - 1]} that is not divisible by "
+                f"strides[{i}] = {in_strides[i]}."
+            )
+        is_id = is_id and new_extent == in_shape[i]
+        out_layout.shape[i] = in_strides[i - 1] // in_strides[i]
+        out_layout.strides[i] = in_strides[i]
+        i -= 1
+    out_layout.shape[0] = in_shape[0]
+    out_layout.strides[0] = in_strides[0]
+    return is_id
+
+
+cdef bint base_layout_embedding(BaseLayout& out_layout, BaseLayout& in_layout, axes_mask_t unit_extents_mask) except? -1 nogil:
+    # Turns strides (s4, s3, s2, s1) into (_, s4 / s3, s3 / s2, s2 / s1) embedding.
+    # Then offset of element at index (i4, i3, i2, i1)
+    # i4 * s4 + i3 * s3 + i2 * s2 + i1 * s1 can be rewritten in
+    # terms of embedding as
+    # (((i4 * (s4 / s3) + i3) * (s3 / s2) + i2) * (s2 / s1) + i1) * s1.
+    if not unit_extents_mask:
+        return _base_layout_embedding(out_layout, in_layout)
+    # Unit extents can have arbitrary strides that don't contribute to offset of
+    # any element, so we ignore them. For instance, if in the above
+    # example s3 corresponds to unit extent, we'd instead get
+    # (_, s4 / s2, 1, s2 / s1) and the following mapping
+    # (note i3 must be 0 because it corresponds to unit extent)
+    # (((i4 * (s4 / s2) + i3) * 1 + i2) * (s2 / s1) + i1) * s1 =
+    # i4 * s4 + i3 * s2 + i2 * s2 + i1 * s1 = (note i3 must be 0)
+    # i4 * s4 + i2 * s2 + i1 * s1.
+    cdef BaseLayout tmp
+    base_layout_squeeze(out_layout, in_layout, unit_extents_mask)
+    _base_layout_embedding(tmp, out_layout)
+    base_layout_unsqueeze(out_layout, tmp, unit_extents_mask)
+    return False

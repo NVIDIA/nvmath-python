@@ -5,13 +5,13 @@
 import os
 import threading
 cimport cython
-from libc.stdint cimport int64_t, intptr_t
+from libc.stdint cimport int64_t, intptr_t, uint64_t
 from libcpp.memory cimport unique_ptr
 from libcpp.functional cimport function
 
 from .._layout._layout cimport (
     axis_t, axis_vec_t, axes_mask_t, STRIDED_LAYOUT_MAX_NDIM,
-    _axis2mask, c_abs,
+    _axis2mask, _uabs,
     flattening_axes_mask_from_range,
 )
 from ._jit cimport get_kernel
@@ -293,7 +293,7 @@ cdef axes_mask_t get_contiguous_axes_up_to_vol(int64_t &suffix_vol, axes_mask_t 
         axis_flag = _axis2mask(axis)
         if forbidden_axes & axis_flag:
             break
-        if c_abs(layout.base.strides[axis]) > suffix_vol:
+        if _uabs(layout.base.strides[axis]) > <uint64_t>suffix_vol:
             break
         axes_mask |= axis_flag
         suffix_vol *= layout.base.shape[axis]

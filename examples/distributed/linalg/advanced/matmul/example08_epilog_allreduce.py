@@ -21,7 +21,7 @@ import numpy as np
 from mpi4py import MPI
 
 import nvmath.distributed
-from nvmath.distributed.distribution import BlockNonCyclic, ProcessGrid
+from nvmath.distributed.distribution import BlockCyclic, ProcessGrid
 from nvmath.distributed.linalg.advanced import matrix_qualifiers_dtype
 
 # Initialize nvmath.distributed.
@@ -41,8 +41,8 @@ m, n, k = 256, 512, 128
 # As of cuBLASMp 0.6, GEMM+AllReduce requires TN format with 'a' and 'b' distributed
 # row-wise and 'c' and 'd' matrices distributed column-wise.
 
-row_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)))  # partitioning on rows
-col_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(1, nranks)))  # partitioning on columns
+row_wise_distribution = BlockCyclic(ProcessGrid(shape=(nranks, 1)), block_sizes=None)  # partitioning on rows
+col_wise_distribution = BlockCyclic(ProcessGrid(shape=(1, nranks)), block_sizes=None)  # partitioning on columns
 
 with cp.cuda.Device(device_id):
     a = cp.random.rand(*col_wise_distribution.shape(rank, (m, k)))
@@ -67,4 +67,5 @@ assert result.shape == (m, n)
 
 # Synchronize the default stream, since by default the execution is non-blocking for GPU
 # operands.
-cp.cuda.get_current_stream().synchronize()
+with cp.cuda.Device(device_id):
+    cp.cuda.get_current_stream().synchronize()

@@ -21,7 +21,12 @@ from nvmath.device import (
 )
 from nvmath.device.common import _HAS_NUMBA, _HAS_NUMBA_CUDA_MLIR
 from nvmath.device.cusolverdx import _OrthogonalFactorizerProperties, _SolverProperties
-from nvmath.device.cusolverdx_backend import ALLOWED_CUSOLVERDX_FUNCTIONS
+from nvmath.device.cusolverdx_backend import (
+    ALLOWED_CUSOLVERDX_FUNCTIONS,
+    ALLOWED_EIG_TYPE,
+    ALLOWED_JOB,
+    JOB_SUPPORT_MAP,
+)
 
 from .helpers import random_complex, random_real
 
@@ -58,7 +63,29 @@ ADDITIONAL_REQUIRED_KWARGS = {
     },
     "htev": {"job": "no_vectors"},
     "heev": {"job": "no_vectors", "fill_mode": "upper"},
+    "hegst": {"fill_mode": "upper"},
+    "hegv": {"job": "no_vectors", "fill_mode": "upper"},
+    # SVD functions take one job per output matrix: (jobu, jobvt)
+    "bdsvd": {"job": ("no_vectors", "no_vectors")},
+    "gesvd": {"job": ("no_vectors", "no_vectors")},
 }
+
+THREAD_MINIMAL_KWARGS = {
+    "size": (5, 5, 2),
+    "precision": np.float64,
+    "execution": "Thread",
+}
+
+THREAD_UNSUPPORTED_KWARGS = {
+    "batches_per_block": [1, 4, "suggested"],
+    "block_dim": [(32,), (8, 8), (8, 8, 2), "suggested"],
+}
+
+PAIRED_SOLVER_CLASSES = [
+    (CholeskySolver, {"fill_mode": "upper"}),
+    (LUSolver, {}),
+    (LUPivotSolver, {}),
+]
 
 CHOLESKY_BASIC_EXAMPLE_KWARGS = {
     "function": "potrf",
@@ -77,7 +104,7 @@ DIAG_SUPPORTED_FUNCS = ["trsm"]
 DIAG_UNSUPPORTED_FUNCS = [f for f in ALLOWED_CUSOLVERDX_FUNCTIONS if f not in DIAG_SUPPORTED_FUNCS]
 DIAG_SUPPORTED_VALUES = ["non_unit", "unit"]
 
-FILL_MODE_SUPPORTED_FUNCS = ["potrf", "potrs", "posv", "trsm", "heev"]
+FILL_MODE_SUPPORTED_FUNCS = ["potrf", "potrs", "posv", "trsm", "heev", "hegst", "hegv"]
 
 FILL_MODE_UNSUPPORTED_FUNCS = [f for f in ALLOWED_CUSOLVERDX_FUNCTIONS if f not in FILL_MODE_SUPPORTED_FUNCS]
 FILL_MODE_SUPPORTED_VALUES = ["upper", "lower"]
@@ -101,6 +128,27 @@ TRANSPOSE_MODE_UNSUPPORTED_FUNCS = [
     for f in ALLOWED_CUSOLVERDX_FUNCTIONS
     if f not in (TRANSPOSE_MODE_FULL_SUPPORT_FUNCS + TRANSPOSE_MODE_PARTIAL_SUPPORT_FUNCS)
 ]
+
+JOB_SUPPORTED_FUNCS = ["htev", "heev", "hegv", "bdsvd", "gesvd"]
+JOB_UNSUPPORTED_FUNCS = [f for f in ALLOWED_CUSOLVERDX_FUNCTIONS if f not in JOB_SUPPORTED_FUNCS]
+JOB_SUPPORTED_VALUES = ["no_vectors"]
+
+JOB_SUPPORTED_CASES = [
+    (func, job)
+    for func, jobs in JOB_SUPPORT_MAP.items()
+    for job in jobs
+    if not (func == "gesvd" and job == "overwrite_vectors")
+]
+JOB_UNSUPPORTED_VALUE_CASES = (
+    [(func, job) for func, jobs in JOB_SUPPORT_MAP.items() for job in ALLOWED_JOB if job not in jobs]
+    + [(func, tuple(JOB_SUPPORT_MAP[func][:2])) for func in ("htev", "heev", "hegv")]
+    + [("gesvd", ("overwrite_vectors", "overwrite_vectors"))]
+    + [("htev", ()), ("htev", ("no_vectors",) * 3)]
+)
+
+EIG_TYPE_SUPPORTED_FUNCS = ["hegst", "hegv"]
+EIG_TYPE_UNSUPPORTED_FUNCS = [f for f in ALLOWED_CUSOLVERDX_FUNCTIONS if f not in EIG_TYPE_SUPPORTED_FUNCS]
+EIG_TYPE_SUPPORTED_VALUES = list(ALLOWED_EIG_TYPE)
 
 SOLVER_FUNCTION_TO_CLASS = {
     "potrf": CholeskySolver,
@@ -235,6 +283,14 @@ def store_strided_3d(smem: np.ndarray, matrix: np.ndarray, shape: tuple, strides
     raise RuntimeError("store_strided_3d must be called inside a cuda.jit kernel.")
 
 
+def load_strided_3d_thread(matrix: np.ndarray, smem: np.ndarray, idx: int, shape: tuple, strides: tuple) -> None:
+    raise RuntimeError("load_strided_3d_thread must be called inside a cuda.jit kernel.")
+
+
+def store_strided_3d_thread(smem: np.ndarray, matrix: np.ndarray, idx: int, shape: tuple, strides: tuple) -> None:
+    raise RuntimeError("store_strided_3d_thread must be called inside a cuda.jit kernel.")
+
+
 # ======================================
 # Shared implementations
 # ======================================
@@ -311,6 +367,24 @@ def _store_strided_3d_impl(cuda: ModuleType) -> Callable:
     return impl
 
 
+def _load_strided_3d_thread_impl() -> Callable:
+    def impl(matrix, smem, idx, shape, strides):
+        for row in range(shape[1]):
+            for col in range(shape[2]):
+                smem[idx * strides[0] + row * strides[1] + col * strides[2]] = matrix[idx, row, col]
+
+    return impl
+
+
+def _store_strided_3d_thread_impl() -> Callable:
+    def impl(smem, matrix, idx, shape, strides):
+        for row in range(shape[1]):
+            for col in range(shape[2]):
+                matrix[idx, row, col] = smem[idx * strides[0] + row * strides[1] + col * strides[2]]
+
+    return impl
+
+
 # ======================================
 # numba-cuda overloads
 # ======================================
@@ -334,6 +408,14 @@ if _HAS_NUMBA:
     @_numba_overload(store_strided_3d, jit_options={"forceinline": True}, strict=False)
     def _ol_store_strided_3d(smem, matrix, shape, strides):
         return _store_strided_3d_impl(_numba_cuda)
+
+    @_numba_overload(load_strided_3d_thread, jit_options={"forceinline": True}, strict=False)
+    def _ol_load_strided_3d_thread(matrix, smem, idx, shape, strides):
+        return _load_strided_3d_thread_impl()
+
+    @_numba_overload(store_strided_3d_thread, jit_options={"forceinline": True}, strict=False)
+    def _ol_store_strided_3d_thread(smem, matrix, idx, shape, strides):
+        return _store_strided_3d_thread_impl()
 
 
 # ======================================
@@ -360,3 +442,11 @@ if _HAS_NUMBA_CUDA_MLIR:
     @_mlir_overload(store_strided_3d, strict=False, inline="always", typing_registry=_mlir_typing_registry)
     def _ol_store_strided_3d_mlir(smem, matrix, shape, strides):
         return _store_strided_3d_impl(_mlir_cuda)
+
+    @_mlir_overload(load_strided_3d_thread, strict=False, inline="always", typing_registry=_mlir_typing_registry)
+    def _ol_load_strided_3d_thread_mlir(matrix, smem, idx, shape, strides):
+        return _load_strided_3d_thread_impl()
+
+    @_mlir_overload(store_strided_3d_thread, strict=False, inline="always", typing_registry=_mlir_typing_registry)
+    def _ol_store_strided_3d_thread_mlir(smem, matrix, idx, shape, strides):
+        return _store_strided_3d_thread_impl()

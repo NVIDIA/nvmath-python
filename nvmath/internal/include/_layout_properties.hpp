@@ -39,6 +39,7 @@ enum BooleanProperty : int {
     IS_UNIQUE,
     IS_EXHAUSTIVE,
     HAS_NO_NEGATIVE_STRIDE,
+    HAS_ONLY_POSITIVE_STRIDE,
 
     _BOOLEAN_PROPERTY_COUNT,
 };
@@ -172,8 +173,9 @@ constexpr property_mask_t _implied_props(int prop) {
         {IS_ABS_LEADING_DENSE_C, HAS_STRIDE_ORDER_C},
         {IS_ABS_LEADING_DENSE_F, HAS_STRIDE_ORDER_F},
 
-        // leading dense in any order -> has_no_negative_stride
-        {IS_LEADING_DENSE_ANY, HAS_NO_NEGATIVE_STRIDE},
+        // leading dense in any order -> has_only_positive_stride
+        {IS_LEADING_DENSE_ANY, HAS_ONLY_POSITIVE_STRIDE},
+        {HAS_ONLY_POSITIVE_STRIDE, HAS_NO_NEGATIVE_STRIDE},
 
         // being dense in any sense in any order -> is_unique
         // abs_leading_dense is the weakest dense, all other

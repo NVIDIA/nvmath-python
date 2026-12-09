@@ -9,18 +9,26 @@ Interface to seamlessly use Torch tensor objects.
 __all__ = ["TorchTensor"]
 
 import contextlib
+import functools
 from collections.abc import Sequence
 
 import torch
 
 from .package_ifc import StreamHolder
-from .tensor_ifc import TensorHolder
+from .tensor_ifc import TensorHolder, _check_dense
+
+
+@functools.cache  # torch.dtype objects form a small fixed set.
+def _torch_dtype_name(dtype: torch.dtype) -> str:
+    return str(dtype).split(".")[-1]
 
 
 class TorchTensor(TensorHolder[torch.Tensor]):
     """
     TensorHolder for Torch Tensors.
     """
+
+    __slots__ = ()
 
     name = "torch"
     module = torch
@@ -29,9 +37,6 @@ class TorchTensor(TensorHolder[torch.Tensor]):
     )
     host_tensor_class: type["TorchTensor"]  # set once NumpyTensor is defined
     device_tensor_class: type["TorchTensor"]  # set once CudaTensor is defined
-
-    def __init__(self, tensor):
-        super().__init__(tensor)
 
     @property
     def data_ptr(self):
@@ -49,7 +54,7 @@ class TorchTensor(TensorHolder[torch.Tensor]):
     @property
     def dtype(self):
         """Name of the data type"""
-        return str(self.tensor.dtype).split(".")[-1]
+        return _torch_dtype_name(self.tensor.dtype)
 
     @property
     def itemsize(self):
@@ -66,6 +71,10 @@ class TorchTensor(TensorHolder[torch.Tensor]):
     @property
     def strides(self):
         return self.tensor.stride()
+
+    @property
+    def is_conjugate(self) -> bool:
+        return self.tensor.is_conj()
 
     @classmethod
     def empty(
@@ -98,26 +107,25 @@ class TorchTensor(TensorHolder[torch.Tensor]):
             raise ValueError(f"The device must be specified as an integer or 'cpu', not '{device_id}'.")
 
         # For h2d the data on the CPU is available and we block on `to()`, so a stream
-        # is not needed. It is currently ignored if provided.
+        # is optional. If one is provided, we run the copy on that stream.
 
         # For d2h and d2d, we require a stream to ensure that the source data is ready
         # before the copy operation is launched.
         if self.device_id != "cpu" and stream_holder is None:
             raise AssertionError("Internal error: a stream holder should be provided for d2h or d2d copies.")
 
-        # Always block for h2d and d2h copies to ensure that the copied data is ready
-        # for consumption when `to()` return.
-
-        # For d2d, the `torch.to()` operation is launched on the source device on the
-        # specified stream, so this stream must be on the source device. Their
-        # implementation ensures correct ordering between the current streams on the
-        # source and target devices.
-
-        blocking = self.device_id == "cpu" or device_id == "cpu"
-
+        # - H2D uses non_blocking=True followed by a stream wait below to
+        #   cover the upload and any GPU layout copy that Torch does internally
+        # - D2H uses non_blocking=False and lets PyTorch handle the wait.
+        # - D2D uses non_blocking=True and runs asynchronously. PyTorch queues
+        #   the copy on the source stream and orders it with the destination stream.
+        h2d = self.device_id == "cpu" and device_id != "cpu"
+        d2h = self.device_id != "cpu" and device_id == "cpu"
         stream_ctx = contextlib.nullcontext() if stream_holder is None else stream_holder.ctx
         with stream_ctx:
-            tensor_device = self.tensor.to(device=device_id, non_blocking=not blocking)
+            tensor_device = self.tensor.to(device=device_id, non_blocking=not d2h)
+            if h2d:
+                torch.cuda.current_stream(device_id).synchronize()
 
         return TorchTensor(tensor_device)
 
@@ -131,9 +139,27 @@ class TorchTensor(TensorHolder[torch.Tensor]):
         if src.device_id != "cpu" and stream_holder is None:
             raise AssertionError("Internal error: a stream holder should be provided for d2h or d2d copies.")
 
+        # - H2D uses non_blocking=True followed by a stream wait in finally to cover
+        #   the upload and any GPU layout copy, even if PyTorch raises after queuing work.
+        # - D2H uses non_blocking=False and lets PyTorch handle the wait.
+        # - D2D uses non_blocking=True and relies on CUDA stream ordering.
+        h2d = src.device_id == "cpu" and self.device_id != "cpu"
+        d2h = src.device_id != "cpu" and self.device_id == "cpu"
         stream_ctx = contextlib.nullcontext() if stream_holder is None else stream_holder.ctx
         with stream_ctx:
-            self.tensor.copy_(src.tensor)
+            try:
+                self.tensor.copy_(src.tensor, non_blocking=not d2h)
+            finally:
+                if h2d:
+                    torch.cuda.current_stream(self.device_id).synchronize()
+
+    def _dense_copy_assuming_contexts_set(self):
+        src = self.tensor
+        if not src.is_contiguous():
+            _check_dense(src.shape, src.stride())
+        # For a dense tensor, clone() and resolve_conj() keep the strides, and
+        # resolve_conj() already returns a materialized copy.
+        return self.__class__(src.resolve_conj() if src.is_conj() else src.clone())
 
     def istensor(self):
         """
@@ -156,7 +182,7 @@ class TorchTensor(TensorHolder[torch.Tensor]):
         # TODO: ensure tensor is dense for now, and later support linear
         # memory with constant stride.
         v.set_(storage, self.tensor.storage_offset(), (size,), (1,))
-        return TorchTensor(v)
+        return self.__class__(v)
 
     def memory_buffer_to_tensor(self, shape, strides):
         """
@@ -167,11 +193,7 @@ class TorchTensor(TensorHolder[torch.Tensor]):
         storage = self.tensor.untyped_storage()
         t = self.tensor.view(self.shape)
         t.set_(storage, self.tensor.storage_offset(), shape, strides)
-        return TorchTensor(t)
-
-    @property
-    def is_conjugate(self) -> bool:
-        return self.tensor.is_conj()
+        return self.__class__(t)
 
 
 TorchTensor.host_tensor_class = TorchTensor

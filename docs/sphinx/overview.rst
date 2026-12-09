@@ -300,7 +300,8 @@ However, the user also has the ability to provide their own memory allocator if 
 to do so. In our Pythonic APIs, we support an `EMM`_-like interface as proposed and
 supported by Numba for users to set their Python mempool. Taking FFT as an example, users
 can set the option :attr:`nvmath.fft.FFTOptions.allocator` to a Python object complying with
-the :class:`nvmath.BaseCUDAMemoryManager` protocol, and pass the options to the high-level
+the :class:`nvmath.BaseCUDAMemoryManager`/:class:`nvmath.BaseCUDAMemoryManagerAsync`
+protocol, or to a :class:`cuda.core.MemoryResource`, and pass the options to the high-level
 APIs like :func:`nvmath.fft.fft` or :class:`nvmath.fft.FFT`. Temporary memory allocations
 will then be done through this interface. Internally, we use the same interface to use CuPy
 or PyTorch's mempool depending on the operands.
@@ -374,18 +375,12 @@ launches, and in memory-bound operations to avoid the extra roundtrip to global 
 :mod:`nvmath.device` provides SIMT device APIs; tile-based device APIs are provided in the
 ``nvmath.tile`` namespace (see `MathDx Tile`_).
 
-We currently offer support for calling FFT, matrix multiplication, linear solver, and
-random number generation APIs in kernels written using `Numba`_, with plans to offer more
-core operations and extend the compiler support in the future. The supported compilers
-are ``numba-cuda`` and, partially, the MLIR-based ``numba-cuda-mlir`` (see
-:ref:`device-api-supported-compilers`). The design of the device APIs
-closely mimics that of the C++ APIs from the corresponding NVIDIA Math Libraries (MathDx
-libraries :cufftdx_doc:`cuFFTDx <index.html>`,
-:cublasdx_doc:`cuBLASDx <index.html>`, and
-:cusolverdx_doc:`cuSOLVERDx <index.html>` for
-FFT, matrix multiplication, and linear solvers, and
-`cuRAND device APIs <https://docs.nvidia.com/cuda/curand/group__DEVICE.html#group__DEVICE>`_
-for random number generation).
+We currently provide support for the `Numba`_-based compilers (``numba-cuda`` and
+``numba-cuda-mlir``) and partial support for CuTe DSL, with plans to offer more core
+operations and extend the compiler support in the future (see
+:ref:`device-api-supported-compilers`). The design of the device APIs closely mimics that
+of the C++ APIs from the corresponding NVIDIA device libraries, mostly the MathDx
+libraries (see :ref:`device-api-supported-libraries`).
 
 .. _commitment:
 

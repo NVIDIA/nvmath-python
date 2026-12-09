@@ -10,6 +10,7 @@ import pytest
 
 from nvmath import bindings
 from nvmath.fft._exec_utils import _check_init_cufft, _check_init_fftw
+from nvmath.internal.python_jit import get_python_jit
 
 from ..test_utils import run_sample, sample_ids
 
@@ -35,18 +36,17 @@ except RuntimeError as e:
         raise
 
 
-def _has_numba():
+def _has_python_jit():
     try:
-        import numba  # noqa: F401
-
-        return True
-    except ModuleNotFoundError:
+        get_python_jit()
+    except RuntimeError:
         return False
+    return True
 
 
 # The HAS_CUDA filtering may be extended for runs with no CUFFT at all
 skip_cufft_jit_callback = (
-    not HAS_CUFFT or not _has_numba() or bindings._internal.cufft._inspect_function_pointer("__cufftXtSetJITCallback") == 0
+    not HAS_CUFFT or not _has_python_jit() or bindings._internal.cufft._inspect_function_pointer("__cufftXtSetJITCallback") == 0
 )
 
 samples_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "examples", "fft")

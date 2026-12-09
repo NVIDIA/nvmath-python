@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    After :meth:`nvmath.distributed.linalg.advanced.Matmul.release_operands`,
+    :meth:`~nvmath.distributed.linalg.advanced.Matmul.reset_operands` now correctly
+    raises ``ValueError`` if the plan requires an auxiliary output scale and
+    ``epilog_inputs["aux_quantization_scale"]`` is missing. If the epilog also
+    requires a bias, the reset accepts both the bias and the scale in ``epilog_inputs``.

@@ -53,6 +53,8 @@ class LevelFormat(IntEnum):
     RANGE = 4
     DELTA = 5
     STRUCTURED = 6
+    CONST_OFFSET = 7
+    VAR_OFFSET = 8
 
     def __repr__(self):
         """Returns representation without index."""
@@ -80,8 +82,10 @@ LevelPropertyInverse = {
 
 
 def _find_range(levels, expr1, expr2):
-    for rl, (k, v) in enumerate(levels.items()):
-        if v == LevelFormat.RANGE and k in (expr1, expr2):
+    for rl, (k, fmt) in enumerate(levels.items()):
+        if isinstance(fmt, tuple):
+            fmt, _ = fmt
+        if fmt == LevelFormat.RANGE and k in (expr1, expr2):
             return rl, k
     raise ValueError(f"Cannot find {expr1} or {expr2} in levels")
 
@@ -296,7 +300,6 @@ class TensorFormat:
 
     def __init__(self, dimensions, levels, *, name=None):
         self._dimensions = dimensions
-        self._levels = levels
 
         # TODO: create a better default name.
         if name is None:
@@ -305,18 +308,30 @@ class TensorFormat:
             raise TypeError(f"The name {name} must be a string.")
         self._name = name
 
+        # Reject incorrect level specification types before accessing the mapping.
+        if not isinstance(levels, dict):
+            raise TypeError(f"Level specifications {levels} must be an ordered dictionary.")
+
+        # A RANGE level without a property is padded to match the behavior before padding
+        # was introduced.
+        levels = {
+            k: (LevelFormat.RANGE, True) if isinstance(fmt, LevelFormat) and fmt == LevelFormat.RANGE else fmt
+            for k, fmt in levels.items()
+        }
+        self._levels = levels
+
         # Perform semantic checks on syntactic structure.
         # Throws a TypeError on failure.
         self._semantically_validate()
 
         # Cached properties.
         self._is_identity = (
-            all(isinstance(lvl, Dimension) and self.dimensions.index(lvl) == idx for idx, lvl in enumerate(levels))
+            all(isinstance(k, Dimension) and self.dimensions.index(k) == idx for idx, k in enumerate(levels))
             if self.num_dimensions == self.num_levels
             else False
         )
-        self._is_ordered = all(is_ordered(lvl[1]) if isinstance(lvl, tuple) else True for lvl in levels.values())
-        self._is_unique = any(is_unique(lvl[1]) if isinstance(lvl, tuple) else True for lvl in levels.values())
+        self._is_ordered = all(is_ordered(fmt[1]) if isinstance(fmt, tuple) else True for fmt in levels.values())
+        self._is_unique = any(is_unique(fmt[1]) if isinstance(fmt, tuple) else True for fmt in levels.values())
 
     @property
     def name(self):
@@ -400,16 +415,12 @@ class TensorFormat:
         if len(all_dims) != len(self.dimensions):
             raise TypeError(f"Dimension specifications {self.dimensions} has repeated identifiers.")
 
-        # Reject incorrect level specification types.
-        if not (isinstance(self.levels, dict)):
-            raise TypeError(f"Level specifications {self.levels} must be an ordered dictionary.")
-
         # Reject incorrect level specification structure.
         used_dims = set()
         range_dims = {}
         block_dims = {}
         batch = 0
-        for idx, (k, v) in enumerate(self.levels.items()):
+        for idx, (k, fmt) in enumerate(self.levels.items()):
             # Check the level expression.
             if isinstance(k, Dimension):
                 if k not in self.dimensions:
@@ -455,10 +466,10 @@ class TensorFormat:
                 raise TypeError(f"Level expression {k} must be a Dimension or LevelExpr object.")
 
             # Inspect the level format for explicit or implicit properties.
-            if isinstance(v, tuple):
-                fmt, prop = v
+            if isinstance(fmt, tuple):
+                fmt, prop = fmt
             else:
-                fmt, prop = v, LevelProperty.ORDERED
+                prop = LevelProperty.ORDERED
 
             # Check level format.
             if not isinstance(fmt, LevelFormat):
@@ -472,6 +483,12 @@ class TensorFormat:
                 # Consume range tuple.
                 range_dims[k] = 0
                 range_dims[other] = 0
+            elif fmt in (LevelFormat.DELTA, LevelFormat.STRUCTURED, LevelFormat.CONST_OFFSET):
+                if not isinstance(prop, int):
+                    raise TypeError(f"Format requires integral argument: {prop}.")
+                lo = 0 if fmt == LevelFormat.CONST_OFFSET else 1
+                if prop < lo:
+                    raise TypeError(f"Unexpected argument: {prop}.")
 
             # Verify batching.
             if fmt == LevelFormat.BATCH:
@@ -607,26 +624,46 @@ class NamedFormats:
     CROW = TensorFormat([i, j], {i: LevelFormat.COMPRESSED, j: LevelFormat.DENSE}, name="CROW")
     CCOL = TensorFormat([i, j], {j: LevelFormat.COMPRESSED, i: LevelFormat.DENSE}, name="CCOL")
 
-    # Diagonal matrix formats.
+    # Diagonal matrix formats (with full dimension padding).
     DIAI = TensorFormat(
         [i, j],
-        {j - i: LevelFormat.COMPRESSED, i: LevelFormat.RANGE},
+        {j - i: LevelFormat.COMPRESSED, i: (LevelFormat.RANGE, True)},
         name="DIAI",
+    )
+    DIAICompact = TensorFormat(
+        [i, j],
+        {j - i: LevelFormat.COMPRESSED, i: (LevelFormat.RANGE, False)},
+        name="DIAICompact",
     )
     DIAJ = TensorFormat(
         [i, j],
-        {j - i: LevelFormat.COMPRESSED, j: LevelFormat.RANGE},
+        {j - i: LevelFormat.COMPRESSED, j: (LevelFormat.RANGE, True)},
         name="DIAJ",
+    )
+    DIAJCompact = TensorFormat(
+        [i, j],
+        {j - i: LevelFormat.COMPRESSED, j: (LevelFormat.RANGE, False)},
+        name="DIAJCompact",
     )
     SkewDIAI = TensorFormat(
         [i, j],
-        {i + j: LevelFormat.COMPRESSED, i: LevelFormat.RANGE},
+        {i + j: LevelFormat.COMPRESSED, i: (LevelFormat.RANGE, True)},
         name="SkewDIAI",
+    )
+    SkewDIAICompact = TensorFormat(
+        [i, j],
+        {i + j: LevelFormat.COMPRESSED, i: (LevelFormat.RANGE, False)},
+        name="SkewDIAICompact",
     )
     SkewDIAJ = TensorFormat(
         [i, j],
-        {i + j: LevelFormat.COMPRESSED, j: LevelFormat.RANGE},
+        {i + j: LevelFormat.COMPRESSED, j: (LevelFormat.RANGE, True)},
         name="SkewDIAJ",
+    )
+    SkewDIAJCompact = TensorFormat(
+        [i, j],
+        {i + j: LevelFormat.COMPRESSED, j: (LevelFormat.RANGE, False)},
+        name="SkewDIAJCompact",
     )
 
     # Batched sparse matrices.
@@ -637,12 +674,12 @@ class NamedFormats:
     )
     BatchedDIAINonUniform = TensorFormat(
         [b, i, j],
-        {b: LevelFormat.DENSE, j - i: LevelFormat.COMPRESSED, i: LevelFormat.RANGE},
+        {b: LevelFormat.DENSE, j - i: LevelFormat.COMPRESSED, i: (LevelFormat.RANGE, True)},
         name="BatchedDIAINonUniform",
     )
     BatchedDIAIUniform = TensorFormat(
         [b, i, j],
-        {j - i: LevelFormat.COMPRESSED, b: LevelFormat.DENSE, i: LevelFormat.RANGE},
+        {j - i: LevelFormat.COMPRESSED, b: LevelFormat.DENSE, i: (LevelFormat.RANGE, True)},
         name="BatchedDIAIUniform",
     )
 
@@ -659,11 +696,10 @@ class NamedFormats:
             blocksize: an integer specifying the blocksize in the i'th dimension.
         """
         i = NamedFormats.i
-        name = f"BlockVector{blocksize}"
         return TensorFormat(
             [i],
             {i // blocksize: LevelFormat.COMPRESSED, i % blocksize: LevelFormat.DENSE},
-            name=name,
+            name=f"BlockVector{blocksize}",
         )
 
     @staticmethod
@@ -676,7 +712,6 @@ class NamedFormats:
         """
         i, j = NamedFormats.i, NamedFormats.j
         m, n = blocksize
-        name = f"BSRRight{m}x{n}"
         return TensorFormat(
             [i, j],
             {
@@ -685,7 +720,7 @@ class NamedFormats:
                 i % m: LevelFormat.DENSE,
                 j % n: LevelFormat.DENSE,
             },
-            name=name,
+            name=f"BSRRight{m}x{n}",
         )
 
     @staticmethod
@@ -698,7 +733,6 @@ class NamedFormats:
         """
         i, j = NamedFormats.i, NamedFormats.j
         m, n = blocksize
-        name = f"BSRLeft{m}x{n}"
         return TensorFormat(
             [i, j],
             {
@@ -707,7 +741,7 @@ class NamedFormats:
                 j % n: LevelFormat.DENSE,
                 i % m: LevelFormat.DENSE,
             },
-            name=name,
+            name=f"BSRLeft{m}x{n}",
         )
 
     @staticmethod
@@ -720,7 +754,6 @@ class NamedFormats:
         """
         i, j = NamedFormats.i, NamedFormats.j
         m, n = blocksize
-        name = f"BSCRow{m}x{n}"
         return TensorFormat(
             [i, j],
             {
@@ -729,7 +762,7 @@ class NamedFormats:
                 i % m: LevelFormat.DENSE,
                 j % n: LevelFormat.DENSE,
             },
-            name=name,
+            name=f"BSCRow{m}x{n}",
         )
 
     @staticmethod
@@ -742,7 +775,6 @@ class NamedFormats:
         """
         i, j = NamedFormats.i, NamedFormats.j
         m, n = blocksize
-        name = f"BSCCol{m}x{n}"
         return TensorFormat(
             [i, j],
             {
@@ -751,7 +783,7 @@ class NamedFormats:
                 j % n: LevelFormat.DENSE,
                 i % m: LevelFormat.DENSE,
             },
-            name=name,
+            name=f"BSCCol{m}x{n}",
         )
 
     @staticmethod
@@ -765,11 +797,10 @@ class NamedFormats:
         if delta <= 0:
             raise ValueError(f"Invalid DELTA parameter: delta={delta}. Require 0 < delta.")
         i, j = NamedFormats.i, NamedFormats.j
-        name = f"Delta{delta}"
         return TensorFormat(
             [i, j],
             {i: LevelFormat.DENSE, j: (LevelFormat.DELTA, delta)},
-            name=name,
+            name=f"Delta{delta}",
         )
 
     @staticmethod
@@ -784,11 +815,10 @@ class NamedFormats:
         if not (0 < N <= M):
             raise ValueError(f"Invalid N:M parameters: N={N}, M={M}. Require 0 < N <= M.")
         i, j = NamedFormats.i, NamedFormats.j
-        name = f"Structured{N}:{M}"
         return TensorFormat(
             [i, j],
             {i: LevelFormat.DENSE, j // M: LevelFormat.DENSE, j % M: (LevelFormat.STRUCTURED, N)},
-            name=name,
+            name=f"Structured{N}:{M}",
         )
 
     @staticmethod
@@ -802,7 +832,6 @@ class NamedFormats:
         """
         i, j, k = NamedFormats.i, NamedFormats.j, NamedFormats.k
         m, n, o = blocksize
-        name = f"BSR3{m}x{n}x{o}"
         return TensorFormat(
             [i, j, k],
             {
@@ -813,7 +842,7 @@ class NamedFormats:
                 j % n: LevelFormat.DENSE,
                 k % o: LevelFormat.DENSE,
             },
-            name=name,
+            name=f"BSR3{m}x{n}x{o}",
         )
 
     @staticmethod
@@ -954,4 +983,36 @@ class NamedFormats:
             dims,
             {dims[d]: LevelFormat.COMPRESSED for d in range(dim)},
             name=f"CSF{dim}",
+        )
+
+    @staticmethod
+    def ConstJagged(dim, offset=0):
+        """
+        Constant-jagged Tensors
+
+        Args:
+            dim: dimensionality of tensor
+            offset: fixed offset at which each jagged "row" starts
+        """
+        dims = [Dimension(dimension_name=f"{chr(ord('i') + d)}") for d in range(dim)]
+        return TensorFormat(
+            dims,
+            {dims[d]: LevelFormat.DENSE if d == 0 else (LevelFormat.CONST_OFFSET, offset) for d in range(dim)},
+            name=f"Const{dim}Jagged{offset}",
+        )
+
+    @staticmethod
+    def VarJagged(dim):
+        """
+        Variable-jagged Tensors. Unlike const-jagged tensor, each "row"
+        stores a runtime offset at which it starts
+
+        Args:
+            dim: dimensionality of tensor
+        """
+        dims = [Dimension(dimension_name=f"{chr(ord('i') + d)}") for d in range(dim)]
+        return TensorFormat(
+            dims,
+            {dims[d]: LevelFormat.DENSE if d == 0 else LevelFormat.VAR_OFFSET for d in range(dim)},
+            name=f"Var{dim}Jagged",
         )

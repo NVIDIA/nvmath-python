@@ -1,0 +1,7 @@
+---
+fixes:
+  - >
+    Fixed ``reset_operands()`` of :class:`nvmath.tensor.BinaryContraction` and
+    :class:`nvmath.tensor.TernaryContraction` rejecting non-contiguous CPU operands
+    with the same layout as the original ones. CPU operands are now only required to
+    match the shape and data type of the original ones, and may have different strides.

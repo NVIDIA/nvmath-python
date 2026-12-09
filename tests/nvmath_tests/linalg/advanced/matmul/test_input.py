@@ -352,7 +352,8 @@ def test_sliced(slices, framework, use_cuda):
 )
 @pytest.mark.parametrize("framework", ("torch", "numpy/cupy"))
 @pytest.mark.parametrize("use_cuda", (True, False))
-def test_sliced_batched(slices, framework, use_cuda):
+@pytest.mark.parametrize("singleton_axis", (None, 0, 1))
+def test_sliced_batched(slices, framework, use_cuda, singleton_axis):
     """
     Tests if strided tensors work correctly
     """
@@ -363,7 +364,40 @@ def test_sliced_batched(slices, framework, use_cuda):
     b = sample_matrix(framework, "float32", (batch, b_step_x * 4, b_step_y * 5), use_cuda)[1::2, ::b_step_x, ::b_step_y]
     c = sample_matrix(framework, "float32", (batch, c_step_x * 3, c_step_y * 5), use_cuda)[1::2, ::c_step_x, ::c_step_y]
 
+    if singleton_axis is not None:
+        # A singleton batch axis may have stride 0 without broadcasting the real batch.
+        def add_singleton(tensor):
+            shape = list(tensor.shape)
+            strides = list(tensor.stride() if framework == "torch" else tensor.strides)
+            shape.insert(singleton_axis, 1)
+            strides.insert(singleton_axis, 0)
+            if framework == "torch":
+                return tensor.as_strided(shape, strides)
+            return get_framework(tensor).lib.stride_tricks.as_strided(tensor, shape=shape, strides=strides)
+
+        a, b, c = (add_singleton(tensor) for tensor in (a, b, c))
+
     assert_tensors_equal(matmul(a, b, c, beta=0.2), a @ b + 0.2 * c)
+
+
+@pytest.mark.xfail(
+    reason="Batch axis order check considers the arbitrary strides of singleton batch axes.", raises=ValueError, strict=True
+)
+def test_singleton_batch_axis_mismatched_strides():
+    """
+    Operands with the same batch layout but different strides on a singleton batch axis
+    should be accepted.
+    """
+    batch, m, n, k = 4, 3, 5, 2
+    a = sample_matrix("torch", "float32", (batch, m, k), True)
+    b = sample_matrix("torch", "float32", (batch, k, n), True)
+
+    # Singleton batch axis with stride 0 for A and the default stride (batch * k * n) for B.
+    a_singleton = a.as_strided((1, batch, m, k), (0, *a.stride()))
+    b_singleton = b.unsqueeze(0)
+    assert a_singleton.stride()[0] != b_singleton.stride()[0]
+
+    assert_tensors_equal(matmul(a_singleton, b_singleton), a_singleton @ b_singleton)
 
 
 def test_sliced_m1_n1():
@@ -379,27 +413,33 @@ def test_sliced_m1_n1():
 
 @pytest.mark.parametrize("a_conj", (True, False))
 @pytest.mark.parametrize("b_conj", (True, False))
-@pytest.mark.parametrize("framework", ("torch", "numpy/cupy"))
 @pytest.mark.parametrize("use_cuda", (True, False))
-def test_conjugate_qualifiers(a_conj, b_conj, framework, use_cuda):
+@pytest.mark.parametrize("lazy_conjugation", (False, True))
+@pytest.mark.parametrize("read_only", (False, True))
+def test_conjugate_qualifiers(a_conj, b_conj, use_cuda, lazy_conjugation, read_only):
     """
     Test if is_conjugate qualifiers work correctly
     """
-    a = random_torch_complex((8, 7), use_cuda, a_conj)
-    b = random_torch_complex((7, 11), use_cuda, b_conj)
+    # CPU-to-device copies resolve lazy conjugation; device inputs retain the flag.
+    # Keep effective conjugation paired with a transpose, as required by cuBLASLt.
+    a = random_torch_complex((8, 7), use_cuda, a_conj != (lazy_conjugation and use_cuda))
+    b = random_torch_complex((7, 11), use_cuda, b_conj != (lazy_conjugation and use_cuda))
     c = random_torch_complex((8, 11), use_cuda)
+
+    if lazy_conjugation:
+        a, b = a.conj(), b.conj()
 
     qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
     qualifiers[0]["is_conjugate"] = a_conj
     qualifiers[1]["is_conjugate"] = b_conj
+    original_qualifiers = qualifiers.copy()
+    qualifiers.flags.writeable = not read_only
 
-    r = matmul(a, b, c=c, beta=1.0, qualifiers=qualifiers)
-
-    if a_conj:
-        a = a.conj()
-    if b_conj:
-        b = b.conj()
-    assert_tensors_equal(r, a @ b + c)
+    reference = (a.conj() if a_conj else a) @ (b.conj() if b_conj else b) + c
+    for _ in range(2):
+        r = matmul(a, b, c=c, beta=1.0, qualifiers=qualifiers)
+        assert_tensors_equal(r, reference)
+        np.testing.assert_array_equal(qualifiers, original_qualifiers)
 
 
 @pytest.mark.parametrize("a_conj", (True, False))
@@ -610,3 +650,43 @@ def test_batch_matrix_negative(test_case, expected_error):
             matmul(a, b)
         else:
             matmul(a, b, c, beta=1.0)
+
+
+@pytest.mark.parametrize(
+    "case,expected_error",
+    (
+        ("inplace_without_c", "cannot be inplace if operand C is not provided"),
+        ("invalid_qualifier_dtype", "qualifiers must be specified as a NumPy array"),
+        ("invalid_qualifier_type", "qualifiers must be specified as a NumPy array"),
+        ("short_qualifiers", "qualifiers must be specified as a NumPy array"),
+        ("long_qualifiers", "qualifiers must be specified as a NumPy array"),
+        ("multidimensional_qualifiers", "qualifiers must be specified as a NumPy array"),
+        ("conjugated_c", "conjugate flag is currently not supported for operand C"),
+    ),
+)
+def test_constructor_validation_errors(case, expected_error):
+    """Reject invalid Matmul specification inputs with their documented errors."""
+    a = np.ones((2, 3), dtype=np.float32)
+    b = np.ones((3, 4), dtype=np.float32)
+    c = np.ones((2, 4), dtype=np.float32)
+
+    kwargs = {}
+    if case == "inplace_without_c":
+        kwargs["options"] = {"inplace": True}
+    elif case == "invalid_qualifier_dtype":
+        kwargs["qualifiers"] = np.zeros((3,), dtype=np.int32)
+    elif case == "invalid_qualifier_type":
+        kwargs["qualifiers"] = [False, False, False]
+    elif case in ("short_qualifiers", "long_qualifiers", "multidimensional_qualifiers"):
+        shape = {"short_qualifiers": (2,), "long_qualifiers": (4,), "multidimensional_qualifiers": (3, 1)}[case]
+        kwargs["qualifiers"] = np.zeros(shape, dtype=matrix_qualifiers_dtype)
+    elif case == "conjugated_c":
+        qualifiers = np.zeros((3,), dtype=matrix_qualifiers_dtype)
+        qualifiers[2]["is_conjugate"] = True
+        kwargs["qualifiers"] = qualifiers
+
+    with pytest.raises(ValueError, match=expected_error):
+        if case == "conjugated_c":
+            matmul(a, b, c, beta=1.0, **kwargs)
+        else:
+            matmul(a, b, **kwargs)

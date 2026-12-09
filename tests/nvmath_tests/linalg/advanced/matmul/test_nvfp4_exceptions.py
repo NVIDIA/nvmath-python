@@ -132,6 +132,22 @@ def test_fp4_scale_dtype_validation(scale_dtype):
         matmul(a, b, quantization_scales=scales, options=options)
 
 
+@pytest.mark.parametrize("operand", ("a", "b"), ids=("a-scale", "b-scale"))
+def test_fp4_scale_shape_validation(operand):
+    """Reject block scales whose count does not match the packed FP4 operand."""
+    m, n, k = 128, 128, 64
+    a = _create_zero_fp4_matrix_a(m, k)
+    b = _create_zero_fp4_matrix_b(k, n)
+    scales = {
+        "a": create_uniform_fp4_scales(a, scale_value=1.0),
+        "b": create_uniform_fp4_scales(b, scale_value=1.0),
+    }
+    scales[operand] = torch.ones(1, dtype=torch.float8_e4m3fn, device="cuda")
+
+    with pytest.raises(ValueError, match=r"Scales for [AB] should have shape \(512,\)"):
+        matmul(a, b, quantization_scales=scales, options={"block_scaling": True})
+
+
 @pytest.mark.parametrize(
     "m,n,k,expected_error",
     [
@@ -150,6 +166,31 @@ def test_fp4_dimension_requirements(m, n, k, expected_error):
         matmul(a, b)
 
 
+@pytest.mark.parametrize(
+    "invalid_operand,expected_error",
+    (
+        ("a_rank", "FP4 operand A must be at least 2-D"),
+        ("b_rank", "FP4 operand B must be at least 2-D"),
+        ("k_mismatch", r"Dimension mismatch: K from A \(64\) != K from B \(48\)"),
+    ),
+)
+def test_fp4_operand_rank_and_contraction_dimension(invalid_operand, expected_error):
+    """Reject malformed packed operands before block-scale validation."""
+    a = _create_zero_fp4_matrix_a(128, 64)
+    b = _create_zero_fp4_matrix_b(64, 128)
+
+    if invalid_operand == "a_rank":
+        a = a.flatten()
+    elif invalid_operand == "b_rank":
+        # Transpose the column-major operand so flatten only creates a view.
+        b = b.T.flatten()
+    elif invalid_operand == "k_mismatch":
+        b = _create_zero_fp4_matrix_b(48, 128)
+
+    with pytest.raises(ValueError, match=expected_error):
+        matmul(a, b)
+
+
 def test_fp4_invalid_compute_type():
     m, n, k = 128, 128, 64
     a = _create_zero_fp4_matrix_a(m, k)
@@ -164,3 +205,18 @@ def test_fp4_invalid_compute_type():
 
     with pytest.raises(ValueError, match="are not supported"):
         matmul(a, b, quantization_scales=scales, options=options)
+
+
+def test_fp4_invalid_c_dtype():
+    """Reject a C/D dtype pair that is not supported for FP4 operands."""
+    m, n, k = 128, 128, 64
+    a = _create_zero_fp4_matrix_a(m, k)
+    b = _create_zero_fp4_matrix_b(k, n)
+    c = torch.zeros((m, n), dtype=torch.float64, device="cuda")
+    scales = {
+        "a": create_uniform_fp4_scales(a, scale_value=1.0),
+        "b": create_uniform_fp4_scales(b, scale_value=1.0),
+    }
+
+    with pytest.raises(ValueError, match="Invalid C/D type combination for FP4"):
+        matmul(a, b, c, beta=1.0, quantization_scales=scales, options={"block_scaling": True})

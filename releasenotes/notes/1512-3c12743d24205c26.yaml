@@ -1,0 +1,13 @@
+---
+features:
+ - |
+   :class:`nvmath.distributed.linalg.DirectSolver` and
+   :func:`nvmath.distributed.linalg.direct_solver` now support a Cholesky-based
+   solver in addition to the existing LU-based one.
+fixes:
+ - |
+   Fixed an issue where a failed
+   :meth:`nvmath.distributed.linalg.DirectSolver.factorize` left the object marked as
+   factorized, so a subsequent :meth:`~nvmath.distributed.linalg.DirectSolver.solve`
+   returned a result computed from the incomplete factors. The object is now left
+   un-factorized and ``solve()`` raises to report that no factorization is available.

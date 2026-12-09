@@ -13,7 +13,9 @@ import pytest
 from cuda.core import Device, StreamOptions, system
 
 import nvmath.bindings.cusparse as cusparse
-from nvmath._utils import get_nvrtc_version
+from nvmath._utils import LibraryPropertyType, get_nvrtc_version
+from nvmath.bindings import cusparseLt
+from nvmath.internal.tensor_ifc import TensorHolder
 
 from .common_axes import (
     DType,
@@ -152,15 +154,33 @@ _LOW_PRECISION_COMPUTE = {
 }
 
 
-def cusparse_may_reject(sparse_array_type, data_type, compute_type=None) -> bool:
+def cusparselt_fp32_hangs(binary, dtype):
+    """cusparseLtMatmulPlanInit hangs for float32 on sm_90 before cuSPARSELt 0.10.0."""
+    if not binary or dtype != DType.float32 or tuple(Device().compute_capability) != (9, 0):
+        return False
+
+    version = (
+        cusparseLt.get_property(LibraryPropertyType.MAJOR_VERSION),
+        cusparseLt.get_property(LibraryPropertyType.MINOR_VERSION),
+    )
+
+    return version < (0, 10)
+
+
+def cusparse_may_reject(sparse_array_type, data_type, compute_type=None, batch_dims=None) -> bool:
     if compute_type is None:
         compute_type = _LOW_PRECISION_COMPUTE.get(data_type, data_type)
+
+    mixed_precision = data_type != compute_type
 
     return (
         (sparse_array_type == SparseArrayType.BSR)
         or
         # Mixed compute type and data type is not supported for CSC
-        (sparse_array_type == SparseArrayType.CSC and data_type != compute_type)
+        (sparse_array_type == SparseArrayType.CSC and mixed_precision)
+        or
+        # cuSPARSE rejects batched (numBatches != 1), mixed precision CSR SpMM
+        (sparse_array_type == SparseArrayType.CSR and mixed_precision and batch_dims not in (None, ()))
     )
 
 
@@ -224,7 +244,13 @@ def shallow_state_snapshot(obj):
     together with assert_snapshot_equal can be used to
     test if some operation overrides any attribute of the object.
     """
-    return {k: id(v) for k, v in obj.__dict__.items()}
+    if isinstance(obj, TensorHolder):
+        state = dict(getattr(obj, "__dict__", {}))
+        # The tensor reference lives in Cython storage, outside the instance dictionary.
+        state["tensor"] = obj.tensor
+    else:
+        state = vars(obj)
+    return {k: id(v) for k, v in state.items()}
 
 
 def ust_snapshot(ust):

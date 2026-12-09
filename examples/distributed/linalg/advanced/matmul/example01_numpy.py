@@ -23,7 +23,7 @@ from cuda.core import system
 from mpi4py import MPI
 
 import nvmath.distributed
-from nvmath.distributed.distribution import BlockNonCyclic, ProcessGrid
+from nvmath.distributed.distribution import BlockCyclic, ProcessGrid
 from nvmath.distributed.linalg.advanced import matrix_qualifiers_dtype
 
 # Initialize nvmath.distributed.
@@ -40,12 +40,12 @@ m, n, k = 128, 512, 1024
 # Prepare sample input data (NumPy matrices, on the CPU).
 
 # nvmath-python uses cuBLASMp for distributed matrix multiplication.
-# cuBLASMp supports PBLAS 2D block-cyclic distribution of matrices. For simplicity, in this
-# example we partition matrices on a single axis (distribution on a single dimension without
-# cyclic property is a special case of 2D block-cyclic).
-
-row_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(nranks, 1)))  # partitioning on rows
-col_wise_distribution = BlockNonCyclic(ProcessGrid(shape=(1, nranks)))  # partitioning on columns
+# cuBLASMp supports PBLAS 2D block-cyclic distribution of matrices. For simplicity,
+# in this example we partition matrices on a single axis, and assign a single contiguous
+# slab of the global matrix to each process (block_sizes=None lets the distribution
+# infer block sizes for the single block case).
+row_wise_distribution = BlockCyclic(ProcessGrid(shape=(nranks, 1)), block_sizes=None)  # partitioning on rows
+col_wise_distribution = BlockCyclic(ProcessGrid(shape=(1, nranks)), block_sizes=None)  # partitioning on columns
 
 a = np.random.rand(m // nranks, k)  # 'a' is partitioned on m
 b = np.random.rand(k, n // nranks)  # 'b' is partitioned on n

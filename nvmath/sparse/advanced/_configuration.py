@@ -116,10 +116,14 @@ class DirectSolverOptions:
 
         multithreading_lib: The location (full path) to the library implementing the
             threading layer interface, which depends on how nvmath-python is
-            :ref:`installed <nvmath installation>`. For example, if you install using
+            :ref:`installed <nvmath installation>`. If not specified, this library is
+            searched for in the same location as the cuDSS library found by
+            ``cuda-pathfinder``. For example, if you install using
             ``pip install nvmath-python[cu13]`` on Linux, the multithreading library can
-            be found in ``<install_path>/nvidia/cu13/lib/libcudss_mtlayer_gomp.so.0``,
+            be found in ``<install_path>/nvidia/cu13/lib/libcudss_mtlayer_gomp.so.1``,
             where  ``<install_path>`` is the path shown by ``pip show nvidia-cudss-cu13``.
+            If no valid library is found, CPU operations like planning will run without
+            multithreading and be significantly slower.
 
         logger (logging.Logger): Python Logger object. The root logger will be used if a
             logger object is not provided.
@@ -169,6 +173,8 @@ class DirectSolverPlanPreferences:
         matching_algorithm: The matching algorithm to use.
         nd_min_levels: The number of levels in the nested dissection.
         use_superpanels: Whether to use superpanels.
+        force_nonsymmetric_matching: Whether to force non-symmetric matching for symmetric,
+            Hermitian, SPD and HPD matrices.
 
     .. seealso::
         :func:`direct_solver`
@@ -184,6 +190,7 @@ class DirectSolverPlanPreferences:
     matching_algorithm: cudss.MatchingAlg | None = None
     nd_min_levels: int | None = None
     use_superpanels: bool | None = None
+    force_nonsymmetric_matching: bool | None = None
 
 
 @dataclass(slots=True, kw_only=True)
@@ -196,6 +203,12 @@ class DirectSolverFactorizationPreferences:
         factorization_algorithm: The factorization algorithm to use.
         pivot_eps_algorithm: The pivot epsilon algorithm to use.
         pivot_eps: The pivot epsilon to use.
+        emulation_mantissa_bit_count: The minimum number of mantissa bits preserved by
+            emulated factorization kernels (0 disables emulation).
+        downcast_factors: The mode for storing double-precision factors in single
+            precision after factorization.
+        memory_optimization: The memory optimizations that cuDSS may apply during
+            factorization.
 
     .. seealso::
        :func:`direct_solver`
@@ -206,6 +219,9 @@ class DirectSolverFactorizationPreferences:
     factorization_algorithm: cudss.FactorizationAlg | None = None
     pivot_eps_algorithm: cudss.PivotEpsilonAlg | None = None
     pivot_eps: float | None = None
+    emulation_mantissa_bit_count: int | None = None
+    downcast_factors: cudss.DowncastFactorsMode | None = None
+    memory_optimization: cudss.MemoryOptimizationFlags | None = None
 
 
 @dataclass(slots=True, kw_only=True)

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from nvmath.bindings import cublasLt as cublaslt
+from nvmath.internal.typemaps import NAME_TO_DATA_TYPE
 from nvmath.linalg.advanced import Matmul, matmul
 from nvmath.linalg.advanced import MatmulEpilog as Epilog
 
@@ -667,3 +668,17 @@ def test_aux_handler_validation(epilog, test_case):
 
     with pytest.raises(ValueError, match=test_case["error_pattern"]):
         matmul(a, b, epilog=epilog, epilog_inputs={aux_key: aux_input})
+
+
+def test_bgrad_rejects_custom_aux_dtype():
+    """BGRAD outputs use the result dtype and reject a custom auxiliary type."""
+    a = sample_float_tensor((4, 5))
+    b = sample_float_tensor((5, 8))
+
+    with pytest.raises(ValueError, match="Custom type for auxiliary outputs is not supported for BGRAD epilogs"):
+        matmul(
+            a,
+            b,
+            epilog=Epilog.BGRADB,
+            preferences={"epilog": {"aux_type": NAME_TO_DATA_TYPE["float16"]}},
+        )

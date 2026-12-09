@@ -61,7 +61,8 @@ assert auxiliary["bgrada"].shape == (m // nranks,)
 
 # Synchronize the default stream, since by default the execution is non-blocking for GPU
 # operands.
-cp.cuda.get_current_stream().synchronize()
+with cp.cuda.Device(device_id):
+    cp.cuda.get_current_stream().synchronize()
 if rank == 0:
     print(
         f"Inputs were of types {type(a)} and {type(b)}, and the result type is {type(result)}, "

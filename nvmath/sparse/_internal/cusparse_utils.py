@@ -4,7 +4,11 @@
 
 from abc import ABC, abstractmethod
 
+import numpy as np
+
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
 from nvmath.bindings import cusparse
+from nvmath.bindings import cusparseLt as cusparselt
 from nvmath.bindings._internal.utils import FunctionNotFoundError
 from nvmath.internal.typemaps import NAME_TO_DATA_TYPE
 
@@ -20,8 +24,13 @@ INDEX_TYPE_MAP = {
 
 ORDER_TYPE_MAP = {"left": cusparse.Order.COL, "right": cusparse.Order.ROW}
 
-# The index base is always 0.
+# The index base is always 0 for us.
 BASE = 0
+
+# Alignment required by cuSPARSELt.
+CUSPARSELT_ALIGNMENT = 16
+
+CUSPARSELT_COMPUTE_TYPE_MAP = {"float32": cusparselt.ComputeType.COMPUTE_32F}
 
 
 class SparseIfc(ABC):
@@ -380,3 +389,159 @@ class DenseMatrixIfc:
         """
         self.data_ptr = data_ptr = new_operand.data_ptr
         cusparse.dn_mat_set_values(self.descriptor, data_ptr)
+
+
+class CusparseLtSpMMIfc:
+    """
+    Create, update, execute, and destroy the cuSPARSELt SpMM for a binary structured 2:4
+    operand `a` and dense operands `b` and `c` (in-place).
+
+    The plan ties the descriptors together, so a single object owns all of them. The handle
+    is provided by the caller.
+    """
+
+    def __init__(self, a, b, c, spmm_traits, op_a, op_b, compute_type_name):
+        """
+        The operands must be wrapped tensors, where `a` holds the binary data.
+        """
+        if spmm_traits.batch_count != 1:
+            raise NotImplementedError("Batching is not supported for the cuSPARSELt structured SpMM.")
+        if compute_type_name not in CUSPARSELT_COMPUTE_TYPE_MAP:
+            raise TypeError(
+                f"The compute type {compute_type_name} is not in the supported types: {sorted(CUSPARSELT_COMPUTE_TYPE_MAP)}."
+            )
+
+        self.spmm_traits = spmm_traits
+        self.a_dtype, self.b_dtype, self.c_dtype = a.dtype, b.dtype, c.dtype
+        self.op_a, self.op_b = op_a, op_b
+        self.compute_type = CUSPARSELT_COMPUTE_TYPE_MAP[compute_type_name]
+
+        # Set in create().
+        self.handle = None
+        self.a_descriptor = None
+        self.b_descriptor = None
+        self.c_descriptor = None
+        self.matmul_descriptor = None
+        self.alg_selection = None
+        self.plan = None
+        self.workspace_size = 0
+
+        # Updatable attributes
+        self.a_data_ptr = self._binary_data_ptr(a)
+        self.b_data_ptr = b.data_ptr
+        self.c_data_ptr = c.data_ptr
+
+        # The library takes an array of streams (set in execute()).
+        self.streams = np.zeros(1, dtype=np.intp)
+        self.streams_ptr = get_numpy_ndarray_ptr(self.streams)
+
+    @staticmethod
+    def _binary_data_ptr(a):
+        metadata = a.tensor._binary_metadata
+        if metadata is None:
+            raise ValueError("The structured operand has no binary data.")
+        return metadata.data_ptr
+
+    def create(self, handle):
+        """
+        Create the descriptors and the plan, and compute the workspace size.
+        """
+        self.handle = handle
+        t = self.spmm_traits
+
+        # `a` is row-major (cf: UST converter).
+        m, k = t.a_layout_traits.mm_shape
+        self.a_descriptor = cusparselt.structured_descriptor_init(
+            handle,
+            m,
+            k,
+            k,
+            CUSPARSELT_ALIGNMENT,
+            NAME_TO_DATA_TYPE[self.a_dtype],
+            cusparse.Order.ROW,
+            cusparselt.Sparsity.SPARSITY_50_PERCENT,
+        )
+        self.b_descriptor = cusparselt.dense_descriptor_init(
+            handle,
+            *t.b_layout_traits.mm_shape,
+            t.b_layout_traits.ld,
+            CUSPARSELT_ALIGNMENT,
+            NAME_TO_DATA_TYPE[self.b_dtype],
+            t.b_layout_traits.order,
+        )
+        self.c_descriptor = cusparselt.dense_descriptor_init(
+            handle,
+            *t.c_layout_traits.mm_shape,
+            t.c_layout_traits.ld,
+            CUSPARSELT_ALIGNMENT,
+            NAME_TO_DATA_TYPE[self.c_dtype],
+            t.c_layout_traits.order,
+        )
+
+        # The result is `c` (in-place).
+        self.matmul_descriptor = cusparselt.matmul_descriptor_init(
+            handle,
+            self.op_a,
+            self.op_b,
+            self.a_descriptor,
+            self.b_descriptor,
+            self.c_descriptor,
+            self.c_descriptor,
+            self.compute_type,
+        )
+        self.alg_selection = cusparselt.matmul_alg_selection_init(handle, self.matmul_descriptor, cusparselt.MatmulAlg.DEFAULT)
+        self.plan = cusparselt.matmul_plan_init(handle, self.matmul_descriptor, self.alg_selection)
+        self.workspace_size = cusparselt.matmul_get_workspace(handle, self.plan)
+
+        return self.plan
+
+    def update(self, a=None, b=None, c=None):
+        """
+        Update the data pointers (the descriptors don't hold them).
+        """
+        if a is not None:
+            self.a_data_ptr = self._binary_data_ptr(a)
+        if b is not None:
+            self.b_data_ptr = b.data_ptr
+        if c is not None:
+            self.c_data_ptr = c.data_ptr
+
+    def execute(self, alpha_ptr, beta_ptr, workspace_ptr, stream_ptr):
+        """
+        Execute the matrix multiplication (alpha and beta on host, workspace on device).
+        """
+        self.streams[0] = stream_ptr
+        cusparselt.matmul(
+            self.handle,
+            self.plan,
+            alpha_ptr,
+            self.a_data_ptr,
+            self.b_data_ptr,
+            beta_ptr,
+            self.c_data_ptr,
+            self.c_data_ptr,
+            workspace_ptr,
+            self.streams_ptr,
+            1,
+        )
+
+    def destroy(self):
+        """
+        Destroy what was created (the handle is not destroyed, we don't own it).
+        """
+        if self.plan is not None:
+            cusparselt.matmul_plan_destroy(self.plan)
+            self.plan = None
+        if self.alg_selection is not None:
+            # `matmul_alg_selection_destroy` was introduced in cuSPARSELt 0.8.0.
+            if cusparselt.get_version(self.handle) >= 800:
+                cusparselt.matmul_alg_selection_destroy(self.alg_selection)
+            self.alg_selection = None
+        if self.matmul_descriptor is not None:
+            cusparselt.matmul_descriptor_destroy(self.matmul_descriptor)
+            self.matmul_descriptor = None
+        for name in ("a_descriptor", "b_descriptor", "c_descriptor"):
+            if getattr(self, name) is not None:
+                cusparselt.mat_descriptor_destroy(getattr(self, name))
+                setattr(self, name, None)
+        self.workspace_size = 0

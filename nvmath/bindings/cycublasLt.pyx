@@ -2,7 +2,18 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 11.0.3 to 13.2.0, generator version 0.3.1.dev1301+g7215ac36e. Do not modify it directly.
+# This code was automatically generated across versions from 12.0.1 to 13.5.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int64_t,
+    uint64_t,
+)
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 from ._internal cimport cublasLt as _cublasLt
 
@@ -19,6 +30,14 @@ cdef cublasStatus_t cublasLtDestroy(cublasLtHandle_t lightHandle) except?_CUBLAS
     return _cublasLt._cublasLtDestroy(lightHandle)
 
 
+cdef const char* cublasLtGetStatusName(cublasStatus_t status) except?NULL nogil:
+    return _cublasLt._cublasLtGetStatusName(status)
+
+
+cdef const char* cublasLtGetStatusString(cublasStatus_t status) except?NULL nogil:
+    return _cublasLt._cublasLtGetStatusString(status)
+
+
 cdef size_t cublasLtGetVersion() except?0 nogil:
     return _cublasLt._cublasLtGetVersion()
 
@@ -29,6 +48,14 @@ cdef size_t cublasLtGetCudartVersion() except?0 nogil:
 
 cdef cublasStatus_t cublasLtGetProperty(libraryPropertyType type, int* value) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     return _cublasLt._cublasLtGetProperty(type, value)
+
+
+cdef cublasStatus_t cublasLtHeuristicsCacheGetCapacity(size_t* capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    return _cublasLt._cublasLtHeuristicsCacheGetCapacity(capacity)
+
+
+cdef cublasStatus_t cublasLtHeuristicsCacheSetCapacity(size_t capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    return _cublasLt._cublasLtHeuristicsCacheSetCapacity(capacity)
 
 
 cdef cublasStatus_t cublasLtMatmul(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t computeDesc, const void* alpha, const void* A, cublasLtMatrixLayout_t Adesc, const void* B, cublasLtMatrixLayout_t Bdesc, const void* beta, const void* C, cublasLtMatrixLayout_t Cdesc, void* D, cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, void* workspace, size_t workspaceSizeInBytes, cudaStream_t stream) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -155,22 +182,6 @@ cdef cublasStatus_t cublasLtLoggerForceDisable() except?_CUBLASSTATUS_T_INTERNAL
     return _cublasLt._cublasLtLoggerForceDisable()
 
 
-cdef const char* cublasLtGetStatusName(cublasStatus_t status) except?NULL nogil:
-    return _cublasLt._cublasLtGetStatusName(status)
-
-
-cdef const char* cublasLtGetStatusString(cublasStatus_t status) except?NULL nogil:
-    return _cublasLt._cublasLtGetStatusString(status)
-
-
-cdef cublasStatus_t cublasLtHeuristicsCacheGetCapacity(size_t* capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
-    return _cublasLt._cublasLtHeuristicsCacheGetCapacity(capacity)
-
-
-cdef cublasStatus_t cublasLtHeuristicsCacheSetCapacity(size_t capacity) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
-    return _cublasLt._cublasLtHeuristicsCacheSetCapacity(capacity)
-
-
 cdef unsigned cublasLtDisableCpuInstructionsSetMask(unsigned mask) except?0 nogil:
     return _cublasLt._cublasLtDisableCpuInstructionsSetMask(mask)
 
@@ -193,3 +204,11 @@ cdef cublasStatus_t cublasLtEmulationDescSetAttribute(cublasLtEmulationDesc_t em
 
 cdef cublasStatus_t cublasLtEmulationDescGetAttribute(cublasLtEmulationDesc_t emulationDesc, cublasLtEmulationDescAttributes_t attr, void* buf, size_t sizeInBytes, size_t* sizeWritten) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     return _cublasLt._cublasLtEmulationDescGetAttribute(emulationDesc, attr, buf, sizeInBytes, sizeWritten)
+
+
+cdef cublasStatus_t cublasLtMatmulAlgoGetHeuristicForStream(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t operationDesc, cublasLtMatrixLayout_t Adesc, cublasLtMatrixLayout_t Bdesc, cublasLtMatrixLayout_t Cdesc, cublasLtMatrixLayout_t Ddesc, cublasLtMatmulPreference_t preference, int requestedAlgoCount, cublasLtMatmulHeuristicResult_t heuristicResultsArray[], int* returnAlgoCount, cudaStream_t stream) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    return _cublasLt._cublasLtMatmulAlgoGetHeuristicForStream(lightHandle, operationDesc, Adesc, Bdesc, Cdesc, Ddesc, preference, requestedAlgoCount, heuristicResultsArray, returnAlgoCount, stream)
+
+
+cdef cublasStatus_t cublasLtMatmulAlgoCheckForStream(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t operationDesc, cublasLtMatrixLayout_t Adesc, cublasLtMatrixLayout_t Bdesc, cublasLtMatrixLayout_t Cdesc, cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, cublasLtMatmulHeuristicResult_t* result, cudaStream_t stream) except?_CUBLASSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    return _cublasLt._cublasLtMatmulAlgoCheckForStream(lightHandle, operationDesc, Adesc, Bdesc, Cdesc, Ddesc, algo, result, stream)

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    :meth:`nvmath.linalg.Matmul.reset_operands` now correctly raises
+    :class:`ValueError` when a replacement operand has different strides from
+    the original and the operands' memory space differs from the execution space.

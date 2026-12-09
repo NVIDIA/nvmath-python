@@ -10,7 +10,8 @@ from logging import Logger
 from typing import Literal
 
 from nvmath._internal import templates
-from nvmath.memory import BaseCUDAMemoryManager
+from nvmath._internal.workspace import WorkspaceAllocator
+from nvmath.internal import utils
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -45,7 +46,15 @@ class ExecutionCPU(templates.ExecutionCPU):
        :func:`irfft`.
     """
 
+    def __post_init__(self):
+        if self.num_threads is None:
+            return
+        # bool is a subclass of int, so it must be rejected explicitly
+        if isinstance(self.num_threads, bool) or not isinstance(self.num_threads, int) or self.num_threads <= 0:
+            raise ValueError("The 'num_threads' must be a positive integer.")
 
+
+@utils.docstring_decorator(utils.COMMON_SHARED_DOC_MAP, skip_missing=True)
 @dataclass
 class FFTOptions:
     """
@@ -59,6 +68,7 @@ class FFTOptions:
 
         inplace: Specify if the operation is in-place (`True` or `False`). The operand is
             overwritten by the result if ``inplace`` is `True`. The default is `False`.
+            Only supported for complex-to-complex (C2C) transforms.
 
             .. experimental:: attribute
 
@@ -90,11 +100,8 @@ class FFTOptions:
             to ensure that the user doesn't inadvertently use the result before it becomes
             available. The default is ``"auto"``.
 
-        allocator: An object that supports the :class:`BaseCUDAMemoryManager` protocol, used
-            to draw device memory. If an allocator is not provided, a memory allocator from
-            the library package will be used (:func:`torch.cuda.caching_allocator_alloc` for
-            PyTorch operands, :func:`cupy.cuda.alloc` otherwise). Currently, CPU execution
-            does not allow specifying a memory pool.
+        allocator: {allocator} Currently, CPU execution does not allow specifying a memory
+            pool.
 
     .. seealso::
         :class:`ExecutionCUDA`, :class:`ExecutionCPU`, :class:`FFT`, :func:`fft`,
@@ -107,7 +114,7 @@ class FFTOptions:
     result_layout: Literal["natural", "optimized"] = "optimized"
     logger: Logger | None = None
     blocking: Literal[True, "auto"] = "auto"
-    allocator: BaseCUDAMemoryManager | None = None
+    allocator: WorkspaceAllocator | None = None
 
     def __post_init__(self):
         valid_fft_types = [None, "C2C", "C2R", "R2C"]
@@ -144,6 +151,10 @@ class DeviceCallable:
 
         data:  A device pointer to user data used in the callback. The default is None,
             which means a null pointer will be used in the callback.
+
+    .. note::
+        FFT keys (see :meth:`FFT.create_key`) identify LTO-IR by address and size, not
+        content. If ``ltoir`` is a pointer, the caller is responsible for what it points to.
 
     .. seealso::
         :meth:`FFT.plan`, :func:`fft`, :func:`ifft`, :func:`rfft`, and :func:`irfft`.

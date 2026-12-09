@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fixed :class:`nvmath.fft.FFT` keys (:meth:`~nvmath.fft.FFT.create_key`,
+    :meth:`~nvmath.fft.FFT.get_key`) that could be incorrect for C2R FFTs and for FFTs
+    whose operand and execution are in different memory spaces. Reusing an FFT object
+    based on such a key could produce incorrect results.

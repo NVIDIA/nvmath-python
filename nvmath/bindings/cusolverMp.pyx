@@ -2,10 +2,24 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 0.7.2 to 0.8.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 0.7.2 to 0.9.0. Do not modify it directly.
+
+
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+from enum import IntEnum as _cyb_IntEnum
+
+
+# <<<< END OF PREAMBLE CONTENT >>>>
 
 cimport cython  # NOQA
-from libc.stdint cimport int64_t
 from libcpp.vector cimport vector
 
 from .cusolver import Status
@@ -17,19 +31,45 @@ import numpy as _numpy
 # Enum
 ###############################################################################
 
-class GridMapping(_IntEnum):
+class GridMapping(_cyb_IntEnum):
     """
     See `cusolverMpGridMapping_t`.
     """
     ROW_MAJOR = CUSOLVERMP_GRID_MAPPING_ROW_MAJOR
     COL_MAJOR = CUSOLVERMP_GRID_MAPPING_COL_MAJOR
 
-class NewtonSchulzDescriptorAttribute(_IntEnum):
+class NewtonSchulzDescriptorAttribute(_cyb_IntEnum):
     """
     See `cusolverMpNewtonSchulzDescriptorAttribute_t`.
     """
     NORMALIZE = CUSOLVERMP_NEWTON_SCHULZ_DESCRIPTOR_ATTRIBUTE_NORMALIZE
     REDUCE_VIA_COMPUTE_TYPE = CUSOLVERMP_NEWTON_SCHULZ_DESCRIPTOR_ATTRIBUTE_REDUCE_VIA_COMPUTE_TYPE
+
+class PolarDescriptorAttribute(_cyb_IntEnum):
+    """
+    See `cusolverMpPolarDescriptorAttribute_t`.
+    """
+    REQUESTED_KSI = CUSOLVERMP_POLAR_DESCRIPTOR_ATTRIBUTE_REQUESTED_KSI
+    A_NORM_FROBENIUS = CUSOLVERMP_POLAR_DESCRIPTOR_ATTRIBUTE_A_NORM_FROBENIUS
+    RCOND_ESTIMATE = CUSOLVERMP_POLAR_DESCRIPTOR_ATTRIBUTE_RCOND_ESTIMATE
+
+class GesvdDescriptorAttribute(_cyb_IntEnum):
+    """
+    See `cusolverMpGesvdDescriptorAttribute_t`.
+    """
+    COMPUTE_RESIDUAL = CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_COMPUTE_RESIDUAL
+    SHAPE = CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_SHAPE
+    A_NORM_FROBENIUS = CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_A_NORM_FROBENIUS
+    RCOND = CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_RCOND
+    RESIDUAL_FROBENIUS_ESTIMATE = CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_RESIDUAL_FROBENIUS_ESTIMATE
+    NUM_SINGULAR_FOUND = CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_NUM_SINGULAR_FOUND
+
+class GesvdOutputShape(_cyb_IntEnum):
+    """
+    See `cusolverMpGesvdOutputShape_t`.
+    """
+    THIN = CUSOLVERMP_GESVD_OUTPUT_SHAPE_THIN
+    FULL = CUSOLVERMP_GESVD_OUTPUT_SHAPE_FULL
 
 ###############################################################################
 # Error handling
@@ -128,7 +168,10 @@ cpdef destroy_matrix_desc(intptr_t desc):
 
 cpdef int64_t numroc(int64_t n, int64_t nb, uint32_t iproc, uint32_t isrcproc, uint32_t nprocs) except? -1:
     """See `cusolverMpNUMROC`."""
-    return cusolverMpNUMROC(n, nb, iproc, isrcproc, nprocs)
+    cdef int64_t ret
+    with nogil:
+        ret = cusolverMpNUMROC(n, nb, iproc, isrcproc, nprocs)
+    return ret
 
 
 cpdef matrix_scatter_h2d(intptr_t handle, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, int root, intptr_t h_src, int64_t h_ldsrc):
@@ -315,54 +358,54 @@ cpdef sytrd(intptr_t handle, int uplo, int64_t n, intptr_t d_a, int64_t ia, int6
     check_status(__status__)
 
 
-cpdef tuple syevd_buffer_size(intptr_t handle, intptr_t compz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type):
+cpdef tuple syevd_buffer_size(intptr_t handle, intptr_t jobz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type):
     """See `cusolverMpSyevd_bufferSize`."""
     cdef size_t workspace_in_bytes_on_device
     cdef size_t workspace_in_bytes_on_host
     with nogil:
-        __status__ = cusolverMpSyevd_bufferSize(<Handle>handle, <char*>compz, <cublasFillMode_t>uplo, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_d, <void*>d_q, iq, jq, <MatrixDescriptor>desc_q, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+        __status__ = cusolverMpSyevd_bufferSize(<Handle>handle, <char*>jobz, <cublasFillMode_t>uplo, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_d, <void*>d_q, iq, jq, <MatrixDescriptor>desc_q, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
     check_status(__status__)
     return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
 
 
-cpdef syevd(intptr_t handle, intptr_t compz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info):
+cpdef syevd(intptr_t handle, intptr_t jobz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_d, intptr_t d_q, int64_t iq, int64_t jq, intptr_t desc_q, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info):
     """See `cusolverMpSyevd`."""
     with nogil:
-        __status__ = cusolverMpSyevd(<Handle>handle, <char*>compz, <cublasFillMode_t>uplo, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_d, <void*>d_q, iq, jq, <MatrixDescriptor>desc_q, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>d_info)
+        __status__ = cusolverMpSyevd(<Handle>handle, <char*>jobz, <cublasFillMode_t>uplo, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_d, <void*>d_q, iq, jq, <MatrixDescriptor>desc_q, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>d_info)
     check_status(__status__)
 
 
-cpdef tuple sygst_buffer_size(intptr_t handle, int ibtype, int uplo, int64_t m, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type):
+cpdef tuple sygst_buffer_size(intptr_t handle, int ibtype, int uplo, int64_t n, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type):
     """See `cusolverMpSygst_bufferSize`."""
     cdef size_t workspace_in_bytes_on_device
     cdef size_t workspace_in_bytes_on_host
     with nogil:
-        __status__ = cusolverMpSygst_bufferSize(<Handle>handle, <cusolverEigType_t>ibtype, <cublasFillMode_t>uplo, m, ia, ja, <MatrixDescriptor>desc_a, ib, jb, <MatrixDescriptor>desc_b, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+        __status__ = cusolverMpSygst_bufferSize(<Handle>handle, <cusolverEigType_t>ibtype, <cublasFillMode_t>uplo, n, ia, ja, <MatrixDescriptor>desc_a, ib, jb, <MatrixDescriptor>desc_b, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
     check_status(__status__)
     return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
 
 
-cpdef sygst(intptr_t handle, int ibtype, int uplo, int64_t m, intptr_t a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t b, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info):
+cpdef sygst(intptr_t handle, int ibtype, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_b, int64_t ib, int64_t jb, intptr_t desc_b, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info):
     """See `cusolverMpSygst`."""
     with nogil:
-        __status__ = cusolverMpSygst(<Handle>handle, <cusolverEigType_t>ibtype, <cublasFillMode_t>uplo, m, <void*>a, ia, ja, <MatrixDescriptor>desc_a, <const void*>b, ib, jb, <MatrixDescriptor>desc_b, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>info)
+        __status__ = cusolverMpSygst(<Handle>handle, <cusolverEigType_t>ibtype, <cublasFillMode_t>uplo, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <const void*>d_b, ib, jb, <MatrixDescriptor>desc_b, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>info)
     check_status(__status__)
 
 
-cpdef tuple sygvd_buffer_size(intptr_t handle, int ibtype, int jobz, int uplo, int64_t m, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type):
+cpdef tuple sygvd_buffer_size(intptr_t handle, int ibtype, int jobz, int uplo, int64_t n, int64_t ia, int64_t ja, intptr_t desc_a, int64_t ib, int64_t jb, intptr_t desc_b, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type):
     """See `cusolverMpSygvd_bufferSize`."""
     cdef size_t workspace_in_bytes_on_device
     cdef size_t workspace_in_bytes_on_host
     with nogil:
-        __status__ = cusolverMpSygvd_bufferSize(<Handle>handle, <cusolverEigType_t>ibtype, <cusolverEigMode_t>jobz, <cublasFillMode_t>uplo, m, ia, ja, <MatrixDescriptor>desc_a, ib, jb, <MatrixDescriptor>desc_b, iz, jz, <MatrixDescriptor>desc_z, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+        __status__ = cusolverMpSygvd_bufferSize(<Handle>handle, <cusolverEigType_t>ibtype, <cusolverEigMode_t>jobz, <cublasFillMode_t>uplo, n, ia, ja, <MatrixDescriptor>desc_a, ib, jb, <MatrixDescriptor>desc_b, iz, jz, <MatrixDescriptor>desc_z, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
     check_status(__status__)
     return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
 
 
-cpdef sygvd(intptr_t handle, int ibtype, int jobz, int uplo, int64_t m, intptr_t a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t b, int64_t ib, int64_t jb, intptr_t desc_b, intptr_t w, intptr_t z, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info):
+cpdef sygvd(intptr_t handle, int ibtype, int jobz, int uplo, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_b, int64_t ib, int64_t jb, intptr_t desc_b, intptr_t d_w, intptr_t d_z, int64_t iz, int64_t jz, intptr_t desc_z, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info):
     """See `cusolverMpSygvd`."""
     with nogil:
-        __status__ = cusolverMpSygvd(<Handle>handle, <cusolverEigType_t>ibtype, <cusolverEigMode_t>jobz, <cublasFillMode_t>uplo, m, <void*>a, ia, ja, <MatrixDescriptor>desc_a, <void*>b, ib, jb, <MatrixDescriptor>desc_b, <void*>w, <void*>z, iz, jz, <MatrixDescriptor>desc_z, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>info)
+        __status__ = cusolverMpSygvd(<Handle>handle, <cusolverEigType_t>ibtype, <cusolverEigMode_t>jobz, <cublasFillMode_t>uplo, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_b, ib, jb, <MatrixDescriptor>desc_b, <void*>d_w, <void*>d_z, iz, jz, <MatrixDescriptor>desc_z, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>info)
     check_status(__status__)
 
 
@@ -457,10 +500,10 @@ cdef dict newton_schulz_descriptor_attribute_sizes = {
 }
 
 cpdef get_newton_schulz_descriptor_attribute_dtype(int attr):
-    """Get the Python data type of the corresponding NewtonSchulzDescriptorAttribute attribute.
+    """Get the Python data type of the corresponding :class:`NewtonSchulzDescriptorAttribute` attribute.
 
     Args:
-        attr (NewtonSchulzDescriptorAttribute): The attribute to query.
+        attr (:class:`NewtonSchulzDescriptorAttribute`): The attribute to query.
 
     Returns:
         The data type of the queried attribute.
@@ -541,8 +584,154 @@ cpdef tuple newton_schulz_buffer_size(intptr_t handle, intptr_t ns_desc, int64_t
     return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
 
 
-cpdef newton_schulz(intptr_t handle, intptr_t ns_desc, int64_t m, int64_t n, intptr_t d_x, int64_t ix, int64_t jx, intptr_t desc_x, int64_t number_of_newton_schulz_iterations, intptr_t h_coeffs, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t info):
+cpdef newton_schulz(intptr_t handle, intptr_t ns_desc, int64_t m, int64_t n, intptr_t d_x, int64_t ix, int64_t jx, intptr_t desc_x, int64_t number_of_newton_schulz_iterations, intptr_t h_coeffs, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info):
     """See `cusolverMpNewtonSchulz`."""
     with nogil:
-        __status__ = cusolverMpNewtonSchulz(<Handle>handle, <NewtonSchulzDescriptor>ns_desc, <const int64_t>m, <const int64_t>n, <void*>d_x, <const int64_t>ix, <const int64_t>jx, <const MatrixDescriptor>desc_x, <const int64_t>number_of_newton_schulz_iterations, <const void*>h_coeffs, <const DataType>compute_type, <void*>d_work, <const size_t>workspace_in_bytes_on_device, <void*>h_work, <const size_t>workspace_in_bytes_on_host, <int*>info)
+        __status__ = cusolverMpNewtonSchulz(<Handle>handle, <NewtonSchulzDescriptor>ns_desc, <const int64_t>m, <const int64_t>n, <void*>d_x, <const int64_t>ix, <const int64_t>jx, <const MatrixDescriptor>desc_x, <const int64_t>number_of_newton_schulz_iterations, <const void*>h_coeffs, <const DataType>compute_type, <void*>d_work, <const size_t>workspace_in_bytes_on_device, <void*>h_work, <const size_t>workspace_in_bytes_on_host, <int*>d_info)
     check_status(__status__)
+
+
+cpdef intptr_t polar_descriptor_create() except? 0:
+    """See `cusolverMpPolarDescriptorCreate`."""
+    cdef PolarDescriptor polar_desc
+    with nogil:
+        __status__ = cusolverMpPolarDescriptorCreate(&polar_desc)
+    check_status(__status__)
+    return <intptr_t>polar_desc
+
+
+cpdef polar_descriptor_destroy(intptr_t polar_desc):
+    """See `cusolverMpPolarDescriptorDestroy`."""
+    with nogil:
+        __status__ = cusolverMpPolarDescriptorDestroy(<PolarDescriptor>polar_desc)
+    check_status(__status__)
+
+
+######################### Python specific utility #########################
+
+cdef dict polar_descriptor_attribute_sizes = {
+    CUSOLVERMP_POLAR_DESCRIPTOR_ATTRIBUTE_REQUESTED_KSI: _numpy.float64,
+    CUSOLVERMP_POLAR_DESCRIPTOR_ATTRIBUTE_A_NORM_FROBENIUS: _numpy.float64,
+    CUSOLVERMP_POLAR_DESCRIPTOR_ATTRIBUTE_RCOND_ESTIMATE: _numpy.float64,
+}
+
+cpdef get_polar_descriptor_attribute_dtype(int attr):
+    """Get the Python data type of the corresponding :class:`PolarDescriptorAttribute` attribute.
+
+    Args:
+        attr (:class:`PolarDescriptorAttribute`): The attribute to query.
+
+    Returns:
+        The data type of the queried attribute.
+
+    .. note:: This API has no C counterpart and is a convenient helper for
+        allocating memory for :func:`polar_descriptor_get_attribute`, :func:`polar_descriptor_set_attribute`.
+    """
+    return polar_descriptor_attribute_sizes[attr]
+
+###########################################################################
+
+cpdef polar_descriptor_set_attribute(intptr_t polar_desc, int attr, intptr_t buf, size_t size_in_bytes):
+    """See `cusolverMpPolarDescriptorSetAttribute`."""
+    with nogil:
+        __status__ = cusolverMpPolarDescriptorSetAttribute(<PolarDescriptor>polar_desc, <_PolarDescriptorAttribute>attr, <const void*>buf, size_in_bytes)
+    check_status(__status__)
+
+
+cpdef polar_descriptor_get_attribute(intptr_t polar_desc, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_in_bytes_written):
+    """See `cusolverMpPolarDescriptorGetAttribute`."""
+    with nogil:
+        __status__ = cusolverMpPolarDescriptorGetAttribute(<PolarDescriptor>polar_desc, <_PolarDescriptorAttribute>attr, <void*>buf, size_in_bytes, <size_t*>size_in_bytes_written)
+    check_status(__status__)
+
+
+cpdef intptr_t gesvd_descriptor_create() except? 0:
+    """See `cusolverMpGesvdDescriptorCreate`."""
+    cdef GesvdDescriptor gesvd_desc
+    with nogil:
+        __status__ = cusolverMpGesvdDescriptorCreate(&gesvd_desc)
+    check_status(__status__)
+    return <intptr_t>gesvd_desc
+
+
+cpdef gesvd_descriptor_destroy(intptr_t gesvd_desc):
+    """See `cusolverMpGesvdDescriptorDestroy`."""
+    with nogil:
+        __status__ = cusolverMpGesvdDescriptorDestroy(<GesvdDescriptor>gesvd_desc)
+    check_status(__status__)
+
+
+######################### Python specific utility #########################
+
+cdef dict gesvd_descriptor_attribute_sizes = {
+    CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_COMPUTE_RESIDUAL: _numpy.int32,
+    CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_SHAPE: _numpy.int32,
+    CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_A_NORM_FROBENIUS: _numpy.float64,
+    CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_RCOND: _numpy.float64,
+    CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_RESIDUAL_FROBENIUS_ESTIMATE: _numpy.float64,
+    CUSOLVERMP_GESVD_DESCRIPTOR_ATTRIBUTE_NUM_SINGULAR_FOUND: _numpy.int64,
+}
+
+cpdef get_gesvd_descriptor_attribute_dtype(int attr):
+    """Get the Python data type of the corresponding :class:`GesvdDescriptorAttribute` attribute.
+
+    Args:
+        attr (:class:`GesvdDescriptorAttribute`): The attribute to query.
+
+    Returns:
+        The data type of the queried attribute.
+
+    .. note:: This API has no C counterpart and is a convenient helper for
+        allocating memory for :func:`gesvd_descriptor_get_attribute`, :func:`gesvd_descriptor_set_attribute`.
+    """
+    return gesvd_descriptor_attribute_sizes[attr]
+
+###########################################################################
+
+cpdef gesvd_descriptor_set_attribute(intptr_t gesvd_desc, int attr, intptr_t buf, size_t size_in_bytes):
+    """See `cusolverMpGesvdDescriptorSetAttribute`."""
+    with nogil:
+        __status__ = cusolverMpGesvdDescriptorSetAttribute(<GesvdDescriptor>gesvd_desc, <_GesvdDescriptorAttribute>attr, <const void*>buf, size_in_bytes)
+    check_status(__status__)
+
+
+cpdef gesvd_descriptor_get_attribute(intptr_t gesvd_desc, int attr, intptr_t buf, size_t size_in_bytes, intptr_t size_in_bytes_written):
+    """See `cusolverMpGesvdDescriptorGetAttribute`."""
+    with nogil:
+        __status__ = cusolverMpGesvdDescriptorGetAttribute(<GesvdDescriptor>gesvd_desc, <_GesvdDescriptorAttribute>attr, <void*>buf, size_in_bytes, <size_t*>size_in_bytes_written)
+    check_status(__status__)
+
+
+cpdef tuple polar_buffer_size(intptr_t handle, intptr_t polar_desc, int uplo, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_h, int64_t ih, int64_t jh, intptr_t desc_h, int compute_type):
+    """See `cusolverMpPolar_bufferSize`."""
+    cdef size_t workspace_in_bytes_on_device
+    cdef size_t workspace_in_bytes_on_host
+    with nogil:
+        __status__ = cusolverMpPolar_bufferSize(<Handle>handle, <PolarDescriptor>polar_desc, <cublasFillMode_t>uplo, m, n, <const void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <const void*>d_h, ih, jh, <MatrixDescriptor>desc_h, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+    check_status(__status__)
+    return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
+
+
+cpdef polar(intptr_t handle, intptr_t polar_desc, int uplo, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_h, int64_t ih, int64_t jh, intptr_t desc_h, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info):
+    """See `cusolverMpPolar`."""
+    with nogil:
+        __status__ = cusolverMpPolar(<Handle>handle, <PolarDescriptor>polar_desc, <cublasFillMode_t>uplo, m, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_h, ih, jh, <MatrixDescriptor>desc_h, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>d_info)
+    check_status(__status__)
+
+
+cpdef tuple gesvd_buffer_size(intptr_t handle, intptr_t gesvd_desc, int jobu, int jobvt, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_s, intptr_t d_u, int64_t iu, int64_t ju, intptr_t desc_u, intptr_t d_vt, int64_t ivt, int64_t jvt, intptr_t desc_vt, int compute_type):
+    """See `cusolverMpGesvd_bufferSize`."""
+    cdef size_t workspace_in_bytes_on_device
+    cdef size_t workspace_in_bytes_on_host
+    with nogil:
+        __status__ = cusolverMpGesvd_bufferSize(<Handle>handle, <GesvdDescriptor>gesvd_desc, <cusolverEigMode_t>jobu, <cusolverEigMode_t>jobvt, m, n, <const void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <const void*>d_s, <const void*>d_u, iu, ju, <MatrixDescriptor>desc_u, <const void*>d_vt, ivt, jvt, <MatrixDescriptor>desc_vt, <DataType>compute_type, &workspace_in_bytes_on_device, &workspace_in_bytes_on_host)
+    check_status(__status__)
+    return (workspace_in_bytes_on_device, workspace_in_bytes_on_host)
+
+
+cpdef gesvd(intptr_t handle, intptr_t gesvd_desc, int jobu, int jobvt, int64_t m, int64_t n, intptr_t d_a, int64_t ia, int64_t ja, intptr_t desc_a, intptr_t d_s, intptr_t d_u, int64_t iu, int64_t ju, intptr_t desc_u, intptr_t d_vt, int64_t ivt, int64_t jvt, intptr_t desc_vt, int compute_type, intptr_t d_work, size_t workspace_in_bytes_on_device, intptr_t h_work, size_t workspace_in_bytes_on_host, intptr_t d_info):
+    """See `cusolverMpGesvd`."""
+    with nogil:
+        __status__ = cusolverMpGesvd(<Handle>handle, <GesvdDescriptor>gesvd_desc, <cusolverEigMode_t>jobu, <cusolverEigMode_t>jobvt, m, n, <void*>d_a, ia, ja, <MatrixDescriptor>desc_a, <void*>d_s, <void*>d_u, iu, ju, <MatrixDescriptor>desc_u, <void*>d_vt, ivt, jvt, <MatrixDescriptor>desc_vt, <DataType>compute_type, <void*>d_work, workspace_in_bytes_on_device, <void*>h_work, workspace_in_bytes_on_host, <int*>d_info)
+    check_status(__status__)
+del _cyb_IntEnum

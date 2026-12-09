@@ -4,7 +4,6 @@
 
 import numpy as np
 import pytest
-from numba import cuda
 
 from nvmath.device import FFT
 
@@ -18,10 +17,15 @@ import functools
 import time
 
 from .helpers_numba import run_and_time
+from .utils.common_axes import Compiler
 
 
 class FFTConvNumba:
-    def __init__(self, size, precision, fft_type, ffts_per_block, elements_per_thread, use_vectorized_load_store):
+    def __init__(
+        self, compiler: Compiler, size, precision, fft_type, ffts_per_block, elements_per_thread, use_vectorized_load_store
+    ):
+        cuda = compiler.runtime
+        self._compiler = compiler
         self._use_vectorized_load_store = use_vectorized_load_store
         assert precision in [np.float32, np.float64]
         assert fft_type == "c2c"
@@ -131,6 +135,7 @@ class FFTConvNumba:
         assert batch % self._ffts_per_block == 0
         if cupy is None:
             pytest.skip("cupy is not available")
+        cuda = self._compiler.runtime
         input_d = cuda.to_device(input)
         filter_d = cuda.to_device(filter)
         output_numba_d = cuda.to_device(cupy.zeros_like(input))
@@ -142,7 +147,9 @@ class FFTConvNumba:
         else:
             args = (input_d, output_numba_d, filter_d)
 
-        time_ms = run_and_time(self._kernel, grid_dim, self._block_dim, self._shared_memory_size, ncycles, *args)
+        time_ms = run_and_time(
+            self._compiler, self._kernel, grid_dim, self._block_dim, self._shared_memory_size, ncycles, *args
+        )
 
         error = l2error(test=cupy.array(output_numba_d), ref=reference, module=cupy)
 

@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    :meth:`nvmath.linalg.advanced.Matmul.reset_operands` now correctly raises
+    :class:`ValueError` when a replacement CPU matrix operand or epilog input
+    tensor has different strides from the original. Previously, changing the
+    CPU layout after :meth:`nvmath.linalg.advanced.Matmul.release_operands`
+    could produce incorrect results.

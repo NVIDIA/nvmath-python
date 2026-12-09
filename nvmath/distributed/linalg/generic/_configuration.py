@@ -29,8 +29,8 @@ class DirectSolverOptions:
             inadvertently use the result before it becomes available. The default is
             ``"auto"``.
 
-        inplace_a: Whether the LU factorization overwrites the input left-hand side
-            matrix ``a`` with the LU factors. The default is ``True``.
+        inplace_a: Whether the factorization overwrites the input left-hand side
+            matrix ``a`` with the computed factors. The default is ``True``.
 
             .. experimental:: attribute
 

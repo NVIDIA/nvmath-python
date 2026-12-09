@@ -6,7 +6,7 @@ from __future__ import annotations
 
 __all__ = ["allocate_symmetric_memory", "free_symmetric_memory"]
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from logging import Logger
 from types import ModuleType
 from typing import TYPE_CHECKING, Literal
@@ -18,26 +18,12 @@ import numpy as np
 from numpy.typing import DTypeLike
 
 import nvmath.distributed
+from nvmath._internal._strides_helpers import compute_strides
 from nvmath.distributed._internal import tensor_wrapper
 from nvmath.internal.utils import device_ctx
 
 # Supported packages for tensors backed by symmetric memory.
 _SUPPORTED_PACKAGES = ("cupy", "torch")
-
-
-# TODO: do a general refactor of this function in nvmath
-def calculate_strides(shape: Sequence[int], axis_order: Iterable[int]):
-    """
-    Calculate the strides for the provided shape and axis order.
-    """
-    strides = [0] * len(shape)
-
-    stride = 1
-    for axis in axis_order:
-        strides[axis] = stride
-        stride *= shape[axis]
-
-    return strides
 
 
 def allocate_symmetric_memory(
@@ -96,14 +82,9 @@ def allocate_symmetric_memory(
     if isinstance(shape, int):
         shape = (shape,)
 
-    strides = None
+    strides: Sequence[int] | None = None
     if axis_order is not None:
-        if axis_order == "C":
-            strides = calculate_strides(shape, reversed(range(len(shape))))
-        elif axis_order == "F":
-            strides = calculate_strides(shape, range(len(shape)))
-        else:
-            strides = calculate_strides(shape, axis_order)
+        strides = compute_strides(shape, axis_order)
 
     if package.__name__ == "cupy":
         from ._internal.tensor_ifc_cupy import CupyDistributedTensor

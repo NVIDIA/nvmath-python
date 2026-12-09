@@ -33,7 +33,7 @@ sys.path.append(str(Path(__file__).resolve().parents[4]))
 sys.path.append(str(Path(__file__).resolve().parents[3]))
 
 from common import prepare_random_matrix, verify_triangular_relative_error  # type: ignore[misc, import-not-found]
-from common_numba import time_simt_prep_args as time_simt  # type: ignore[misc, import-not-found]
+from common_numba_cuda_mlir import time_simt_prep_args as time_simt  # type: ignore[misc, import-not-found]
 
 _PREC_TABLE = {
     np.float32: 1e-4,

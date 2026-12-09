@@ -1,0 +1,10 @@
+---
+features:
+ - |
+   Added the ``binary`` option to :meth:`nvmath.sparse.ust.Tensor.convert` for
+   conversions that need a compression the UST format cannot express. The
+   conversion ``CSR -> Delta<N>`` packs the N-bit deltas, and the conversion
+   ``DenseRight -> Structured2:4`` prunes in place and compresses the result for
+   cuSPARSELt.
+   :meth:`nvmath.sparse.ust.interfaces.torch_interface.TorchUST.from_torch`
+   now takes the same option, together with a ``tensor_format``.

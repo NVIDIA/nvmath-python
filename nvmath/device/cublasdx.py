@@ -10,15 +10,18 @@ __all__ = [
     "DevicePipeline",
     "TilePipeline",
     "compile_blas_execute",
+    "compile_blas_copy",
+    "compile_blas_clear",
+    "compile_blas_axpby",
 ]
 
 import itertools
 import re
 import weakref
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from functools import cached_property
-from typing import Any, overload
+from typing import Any, Literal, overload
 from warnings import warn
 
 import numpy
@@ -30,15 +33,18 @@ from cuda.core import (
 )
 from cuda.core.utils import StridedMemoryView
 
+from nvmath._internal._numpy_utils import get_numpy_ndarray_ptr
+from nvmath._internal._strides_helpers import compute_strides
 from nvmath._utils import get_nvrtc_version
 from nvmath.bindings import mathdx
-from nvmath.device.common_opaque_tensor import _LIBMATHDX_RUNTIME, OpaqueLayout
 from nvmath.internal.utils import docstring_decorator
 
 from ._deprecated import deprecated
 from .common import (
+    _LIBMATHDX_RUNTIME,
     SHARED_DEVICE_DOCSTRINGS,
     Layout,
+    OpaqueLayout,
     OpaqueTensor,
     check_code_type,
     check_in,
@@ -56,6 +62,7 @@ from .common_cuda import (
     get_default_code_type,
 )
 from .cublasdx_backend import (
+    _PARTITIONER_TAKES_ACCUMULATOR,
     MAX_ALIGNMENT,  # noqa: F401
     Alignment,
     Arrangement,
@@ -81,6 +88,7 @@ from .cublasdx_backend import (
     validate_execute_api,
     validate_tensor_types,
 )
+from .types import Complex, Vector
 
 CUBLASDX_DOCSTRING = SHARED_DEVICE_DOCSTRINGS.copy()
 CUBLASDX_DOCSTRING.update(
@@ -103,7 +111,7 @@ dim. """.replace("\n", " "),
         #
         "block_dim": """\
 The block dimension for launching the CUDA kernel, optional. If not provided or set to ``'suggested'``, will be set to a
-suggested value. Cannot be used when `block_size` is explicitly specified.""".replace("\n", " "),
+suggested value. Cannot be used when ``block_size`` is explicitly specified.""".replace("\n", " "),
         #
         "leading_dimension": """\
 The leading dimensions for the input matrices, optional. If not provided, will be set to match the matrix row/column
@@ -111,24 +119,27 @@ dimension. Alternatively, if provided as ``'suggested'``, will be set to a sugge
 """.replace("\n", " "),
         #
         "transpose_mode": """\
-The transpose mode for all input matrices ;
-transpose_mode or arrangement must be provided.""".replace("\n", " "),
+The transpose mode of the A and B matrices. Deprecated, use ``arrangement``
+instead. Exactly one of ``transpose_mode`` and ``arrangement`` must be given.""".replace("\n", " "),
         #
         "arrangement": """\
-The arrangement for all input matrices ;
-transpose_mode or arrangement must be provided.""".replace("\n", " "),
+The arrangement of the A, B and C matrices. Exactly one of ``transpose_mode``
+and ``arrangement`` must be given.""".replace("\n", " "),
         #
-        "alignment": """\
+        "alignment": f"""\
 The alignment for the input matrices in shared memory.
 Defines the alignments (in bytes) of the input matrices A, B, and C
 (either arrays or wrapped in opaque tensors) that are passed to the
-execute(...) method. The default alignment is equal to the element size of the
+``execute(...)`` method. The default alignment is equal to the element size of the
 matrix. When a suggested layout is used, the alignment is greater than or equal
-to the element size.""".replace("\n", " "),
+to the element size. Each alignment must be a power of two, a multiple of the element size
+and at most {max(MAX_ALIGNMENT)} bytes.""".replace("\n", " "),
         #
         "function": """\
 A string specifying the name of the function. Currently supports ``'MM'`` (default) for matrix
 multiplication.""".replace("\n", " "),
+        #
+        "execution": "A string specifying the execution method, ``'Block'``.",
         #
         "static_block_dim": """\
 If set to ``True``, cuBLASDx assumes the kernel is launched with a block dimension exactly equal to
@@ -149,7 +160,7 @@ without passing through registers. This may improve performance. The default is
 )
 
 #
-# A set of knobs, potentially in-complete (ie not sufficient to generate a device functions)
+# A set of knobs, passed to the Matmul constructor
 #
 
 
@@ -170,6 +181,10 @@ class SharedStorageCalc:
     @overload
     def add(self, alignment: int, elem_size: int, layout: Layout) -> None: ...
     def add(self, *args):
+        """
+        Adds a matrix after padding the current size to a multiple of ``alignment``
+        bytes. The arguments are positional.
+        """
         assert len(args) in {2, 3}
 
         if len(args) == 2:
@@ -191,7 +206,8 @@ class SharedStorageCalc:
 
         self._memory = ((self._memory + alignment - 1) // alignment) * alignment + matrix_size_bytes
 
-    def get(self):
+    def get(self) -> int:
+        """Returns the shared memory size in bytes of the matrices added so far."""
         return self._memory
 
 
@@ -213,7 +229,7 @@ class Partitioner:
 
     def partition_like_C(self, gmem_c: OpaqueTensor) -> OpaqueTensor:
         """
-        Partitions the given global memory tensor `gmem_c` into a partitioned tensor.
+        Partitions the given global memory tensor ``gmem_c`` into a partitioned tensor.
         The partitioned tensor is used for accessing the C matrix when working
         with register fragment.
 
@@ -250,6 +266,9 @@ class Partitioner:
         raise RuntimeError("is_index_in_bounds is a device function")
 
     def get_alignment(self) -> int:
+        """
+        .. note:: Not yet implemented.
+        """
         raise NotImplementedError("not implemented")
 
     def make_empty_fragment(self) -> OpaqueTensor:
@@ -257,7 +276,7 @@ class Partitioner:
         is the same as the accumulator layout."""
         raise RuntimeError("make_empty_fragment is a device function")
 
-    def partition_and_copy(self, src: OpaqueTensor, dst: OpaqueTensor):
+    def partition_and_copy(self, src: OpaqueTensor, dst: OpaqueTensor) -> None:
         """Partition gmem tensor and copy to rmem fragment."""
         raise RuntimeError("partition_and_copy is a device function")
 
@@ -275,10 +294,15 @@ class Accumulator(Partitioner):
     :cublasdx_doc:`api/other_tensors.html#accumulator-and-register-fragment-tensors`
     """
 
-    def get_results(self, out=None) -> OpaqueTensor:
+    def get_results(self, out: OpaqueTensor | None = None) -> OpaqueTensor:
+        """
+        Returns a new register fragment with a copy of the accumulated results, for
+        example to pass to :py:func:`nvmath.device.axpby`. Can be called only inside a
+        kernel.
+        """
         raise RuntimeError("get_results is a device function")
 
-    def finish_accumulation(self):
+    def finish_accumulation(self) -> None:
         """Finalizes the accumulator after pipelined execution.
 
         Must be called once after the last :py:meth:`TilePipeline.execute` into this
@@ -289,34 +313,36 @@ class Accumulator(Partitioner):
         """
         raise RuntimeError("finish_accumulation is a device function")
 
-    def partition_and_store(self, tensor: OpaqueTensor):
+    def partition_and_store(self, tensor: OpaqueTensor) -> None:
+        """
+        .. note:: Not yet implemented.
+        """
         raise NotImplementedError("not implemented")
 
-    def clear(self):
+    def clear(self) -> None:
+        """Zeros the accumulated results. Can be called only inside a kernel."""
         raise NotImplementedError("not implemented")
 
-    def size(self):
+    def size(self) -> int:
+        """
+        .. note:: Not yet implemented.
+        """
         raise NotImplementedError("not implemented")
 
-    def axpby(self):
+    def axpby(self) -> None:
+        """
+        .. note:: Not yet implemented, use :py:func:`nvmath.device.axpby` on the
+            fragment returned by :py:meth:`get_results` instead.
+        """
         raise NotImplementedError("not implemented")
-
-
-def _get_contiguous_strides(shape: tuple[int, ...]) -> tuple[int, ...]:
-    """Calculate contiguous strides from shape in elements."""
-    s = []
-    curr = 1
-    for i in reversed(shape):
-        s.append(curr)
-        curr *= i
-    return tuple(reversed(s))
 
 
 class DevicePipeline:
     """DevicePipeline allows users to optimally configure kernel calls for pipelined
     matrix multiplication. It also provides an access point for getting a
-    :class:`TilePipeline` object within a kernel. Input arrays 'a' and 'b' must
-    be on the current CUDA device.
+    :class:`TilePipeline` object within a kernel. Create it with
+    :meth:`Matmul.suggest_device_pipeline`. A kernel that takes it as an argument needs
+    the pipeline extensions of the compiler, see :ref:`device-api-numba`.
 
     Refer to the cuBLASDx documentation for more details on how to use this class:
     :cublasdx_doc:`using_pipelines.html`
@@ -354,7 +380,7 @@ class DevicePipeline:
         )
         block_dim = numpy.zeros(3, dtype=numpy.int64)
         mathdx.cublasdx_get_pipeline_trait_int64s(
-            h, mathdx.CublasdxPipelineTrait.BLOCK_DIM, len(block_dim), block_dim.ctypes.data
+            h, mathdx.CublasdxPipelineTrait.BLOCK_DIM, len(block_dim), get_numpy_ndarray_ptr(block_dim)
         )
         self._block_dim = Dim3(*block_dim.tolist())
 
@@ -372,43 +398,67 @@ class DevicePipeline:
 
     @property
     def buffer_alignment(self) -> int:
+        """The alignment in bytes of the shared memory pipeline buffer."""
         return self._buffer_alignment_bytes
 
     @property
     def buffer_size(self) -> int:
+        """
+        The size in bytes of the shared memory pipeline buffer, the minimum dynamic shared
+        memory size to launch the kernel with.
+        """
         return self._buffer_size
 
     @property
     def storage_bytes(self) -> int:
+        """The size in bytes of the device pipeline state in global memory."""
         return self._storage_bytes
 
     @property
     def storage_alignment(self) -> int:
+        """The alignment in bytes of the device pipeline state."""
         return self._storage_alignment_bytes
 
     @property
     def block_dim(self) -> Dim3:
+        """The block dimension to launch the kernel with."""
         return self._block_dim
 
-    def get_tile(self, smem: numpy.ndarray, blockIdx_x: int, blockIdx_y: int) -> "TilePipeline":
+    def get_tile(
+        self, smem: numpy.ndarray, blockIdx_x: int | tuple[int, int], blockIdx_y: int | tuple[int, int]
+    ) -> "TilePipeline":
+        """
+        Returns the :class:`TilePipeline` of the tile at ``(blockIdx_x, blockIdx_y)``,
+        with ``smem`` as its shared memory buffer of :attr:`buffer_size` bytes, aligned
+        to :attr:`buffer_alignment`. Both indices are integers or, for 3D ``a`` and
+        ``b``, both are 2-tuples whose second entry indexes the third dimension. Can be
+        called only inside a kernel.
+        """
         raise RuntimeError("get_tile is a device function")
 
-    def reset_tile(self, tile_pipeline: "TilePipeline", idx: int | tuple[int, int], idy: int | tuple[int, int]):
+    def reset_tile(self, tile_pipeline: "TilePipeline", idx: int | tuple[int, int], idy: int | tuple[int, int]) -> None:
+        """
+        Moves ``tile_pipeline`` to the tile at ``(idx, idy)``, with the indices of
+        :meth:`get_tile`, without creating a new tile pipeline. Can be called only
+        inside a kernel.
+        """
         raise RuntimeError("reset_tile is a device function")
 
     @cached_property
-    def a_strides(self):
+    def a_strides(self) -> tuple[int, ...]:
+        """The strides of ``a`` in elements."""
         if self._a_view.strides is not None:
             return self._a_view.strides
 
-        return _get_contiguous_strides(self._a_view.shape)
+        return compute_strides(self._a_view.shape)
 
     @cached_property
-    def b_strides(self):
+    def b_strides(self) -> tuple[int, ...]:
+        """The strides of ``b`` in elements."""
         if self._b_view.strides is not None:
             return self._b_view.strides
 
-        return _get_contiguous_strides(self._b_view.shape)
+        return compute_strides(self._b_view.shape)
 
     def _debug_print(self):
         import cupy
@@ -455,6 +505,9 @@ class TilePipeline:
     """TilePipeline allows users to execute a pipelined matrix multiplication
     with partial tile results accumulated into an accumulator.
 
+    Get it inside a kernel with :meth:`DevicePipeline.get_tile`, do not create it
+    directly.
+
     Refer to the cuBLASDx documentation for more details on how to use this class:
     :cublasdx_doc:`using_pipelines.html`
     """
@@ -483,10 +536,12 @@ class TilePipeline:
 
     @property
     def storage_bytes(self) -> int:
+        """The size in bytes of the tile pipeline state."""
         return self._storage_bytes
 
     @property
     def storage_alignment(self) -> int:
+        """The alignment in bytes of the tile pipeline state."""
         return self._storage_alignment_bytes
 
     def get_accumulator(self) -> Accumulator:
@@ -498,34 +553,41 @@ class TilePipeline:
         """
         raise RuntimeError("get_accumulator is a device function")
 
-    def execute(self, accumulator):
+    def execute(self, accumulator: Accumulator) -> None:
+        """
+        Executes the matmul of the current tile and accumulates the result into
+        ``accumulator``, which comes from :meth:`get_accumulator`. It maps to the
+        :cublasdx_doc:`cuBLASDx C++ execute method <using_pipelines.html>` of the tile
+        pipeline and can be called only inside a kernel. Call
+        :meth:`Accumulator.finish_accumulation` after the last ``execute``.
+        """
         raise RuntimeError("execute is a device function")
 
 
 @docstring_decorator(CUBLASDX_DOCSTRING, skip_missing=False)
 class Matmul:
     """
-    A class that encapsulates a partial Matmul device function. A partial device function
-    can be queried for available or optimal values for some knobs (such as
-    `leading_dimension` or `block_dim`).
+    A class that encapsulates a Matmul device function. Optional knobs (such as
+    ``leading_dimension`` or ``block_dim``) can be set to ``'suggested'`` to use the
+    values suggested by cuBLASDx for performance.
 
     .. versionchanged:: 0.7.0
-        `Matmul` has replaced `BlasOptions` and `BlasOptionsComplete`.
+        ``Matmul`` has replaced ``BlasOptions`` and ``BlasOptionsComplete``.
 
     Args:
-        size: {size}
+        size (Sequence[int]): {size}
 
-        precision: {precision}
+        precision (type | Sequence[type]): {precision}
 
-        data_type: {data_type}
+        data_type (str): {data_type}
 
         sm (ComputeCapability): {sm}
 
-        block_size (int): {block_size}
+        block_size (int | Literal["suggested"]): {block_size}
 
-        block_dim (Dim3): {block_dim}
+        block_dim (Dim3 | Literal["suggested"]): {block_dim}
 
-        leading_dimension (LeadingDimension): {leading_dimension}
+        leading_dimension (LeadingDimension | Literal["suggested"]): {leading_dimension}
 
         transpose_mode (TransposeMode): {transpose_mode}
 
@@ -549,22 +611,64 @@ class Matmul:
         <index.html>`.
     """
 
+    # Sections of the attributes in the API reference, following the cuBLASDx traits
+    # (https://docs.nvidia.com/cuda/cublasdx/api/traits.html); see
+    # docs/sphinx/_ext/attribute_groups.py. The "Other traits" of cuBLASDx (hardware
+    # support and suggestions) have no attributes here.
+    _doc_attribute_groups = (
+        (
+            "Description traits",
+            (
+                "size",
+                "data_type",
+                "precision",
+                "function",
+                "arrangement",
+                "transpose_mode",
+                "alignment",
+                "leading_dimension",
+                "sm",
+                "static_block_dim",
+                "with_pipeline",
+                "enable_input_streaming",
+            ),
+        ),
+        (
+            "Execution traits",
+            (
+                "execution",
+                "a_value_type",
+                "b_value_type",
+                "c_value_type",
+                "a_size",
+                "b_size",
+                "c_size",
+                "a_dim",
+                "b_dim",
+                "c_dim",
+                "block_dim",
+                "block_size",
+                "max_threads_per_block",
+            ),
+        ),
+    )
+
     def __init__(
         self,
         size,
         precision,
-        data_type,
+        data_type: str,
         *,
-        sm=None,
-        block_size=None,
+        sm: ComputeCapability | int | None = None,
+        block_size: int | Literal["suggested"] | None = None,
         block_dim=None,
         leading_dimension=None,
-        transpose_mode=None,
-        arrangement=None,
-        alignment=None,
-        function="MM",
-        static_block_dim=False,
-        execution="Block",
+        transpose_mode: Sequence[str] | None = None,
+        arrangement: Sequence[str] | None = None,
+        alignment: Sequence[int] | None = None,
+        function: str = "MM",
+        static_block_dim: bool = False,
+        execution: str = "Block",
         with_pipeline: bool = False,
         enable_input_streaming: bool = False,
     ):
@@ -687,91 +791,118 @@ class Matmul:
 
     @property
     def precision(self) -> Precision:
-        """{precision}"""
+        """The computation precision of the A, B and C matrices."""
         return self._precision
 
     @property
     def data_type(self) -> str:
-        """{data_type}"""
+        """The data type of the input matrices, ``'real'`` or ``'complex'``."""
         return self._data_type
 
     @property
     def size(self) -> tuple[int, int, int]:
-        """{size}"""
+        """The ``(m, n, k)`` dimensions of the matrix multiplication problem."""
         return self._size
 
     @property
     def execution(self) -> str:
-        """{execution}"""
+        """The execution method, ``'Block'``."""
         return self._execution
 
     @property
     @deprecated("transpose_mode trait is deprecated and may be removed in future versions. Use arrangement instead")
-    def transpose_mode(self) -> TransposeMode:
-        """{transpose_mode}"""
+    def transpose_mode(self) -> TransposeMode | None:
+        """
+        The transpose mode of the A and B matrices. Deprecated, use :attr:`arrangement`
+        instead.
+        """
         return self._transpose_mode
 
     @property
-    def arrangement(self) -> Arrangement:
-        """{arrangement}"""
+    def arrangement(self) -> Arrangement | None:
+        """The arrangement of the A, B and C matrices."""
         return self._arrangement
 
     @property
     def alignment(self) -> Alignment:
-        """{alignment}"""
+        """
+        The alignment in bytes of the A, B and C matrices in shared memory. See the
+        ``alignment`` argument of :class:`Matmul`.
+        """
         if self._alignment is None:
             return self._traits.alignment
         return self._alignment
 
     @property
-    def sm(self):
-        """{sm}"""
+    def sm(self) -> ComputeCapability:
+        """The target compute capability."""
         return self._sm
 
     @property
     def function(self) -> str:
-        """{function}"""
+        """The name of the function, currently ``'MM'`` for matrix multiplication."""
         return self._function
 
     @property
     def block_size(self) -> int:
-        """{block_size}"""
+        """The total number of threads in the block, the product of :attr:`block_dim`."""
         return self.block_dim[0] * self.block_dim[1] * self.block_dim[2]
 
     @property
     def block_dim(self) -> Dim3:
-        """{block_dim}"""
+        """
+        The block dimensions for launching the CUDA kernel. Selected by cuBLASDx if not
+        provided; see the ``block_dim`` argument of :class:`Matmul`.
+        """
         if self._block_dim is None:
             return self._traits.block_dim
         return self._block_dim
 
     @property
     def static_block_dim(self) -> bool:
-        """{static_block_dim}"""
+        """
+        Whether cuBLASDx assumes the kernel is launched with a block dimension exactly
+        equal to :attr:`block_dim`.
+        """
         return self._static_block_dim
 
     @property
     def leading_dimension(self) -> LeadingDimension:
-        """{leading_dimension}"""
+        """
+        The leading dimensions of the A, B and C matrices. Selected by cuBLASDx if not
+        provided; see the ``leading_dimension`` argument of :class:`Matmul`.
+        """
         if self._leading_dimension is None:
             return self._traits.leading_dimension
         return self._leading_dimension
 
     @property
     def with_pipeline(self) -> bool:
-        """{with_pipeline}"""
+        """
+        Whether the device function is generated for pipelined execution, in which case it
+        must be used only through :py:class:`nvmath.device.DevicePipeline` or
+        :py:class:`nvmath.device.TilePipeline`.
+        """
         return self._with_pipeline
 
     @property
     def enable_input_streaming(self) -> bool:
-        """{enable_input_streaming}"""
+        """
+        Whether no per-element load transforms are applied to the inputs, which allows
+        input data to be streamed from shared memory directly to the MMA units. See the
+        ``enable_input_streaming`` argument of :class:`Matmul`.
+        """
         return self._enable_input_streaming
 
     #
     # Extensions
     #
 
-    def valid(self, *knobs):
+    def valid(self, *knobs: str) -> Iterator[tuple[Any, ...]]:
+        """
+        Returns an iterator over the valid combinations of the given knobs, as tuples.
+        Only ``'block_dim'`` is supported, it yields the suggested block dimension.
+        """
         return itertools.product(*[self._valid(knob) for knob in knobs])
 
     #
@@ -829,19 +960,23 @@ class Matmul:
         return Dim3(*get_int_traits(descriptor.descriptor, mathdx.CublasdxTraitType.SUGGESTED_BLOCK_DIM, 3))
 
     @property
-    def a_value_type(self):
+    def a_value_type(self) -> type[numpy.number] | Complex | Vector:
+        """The type of the A values."""
         return self._traits.value_types[0]
 
     @property
-    def b_value_type(self):
+    def b_value_type(self) -> type[numpy.number] | Complex | Vector:
+        """The type of the B values."""
         return self._traits.value_types[1]
 
     @property
-    def c_value_type(self):
+    def c_value_type(self) -> type[numpy.number] | Complex | Vector:
+        """The type of the C values."""
         return self._traits.value_types[2]
 
     @cached_property
     def a_dim(self) -> tuple[int, int]:
+        """The ``(rows, columns)`` shape of the A matrix."""
         (m, _, k) = self.size
 
         dim = (m, k)
@@ -852,6 +987,7 @@ class Matmul:
 
     @cached_property
     def b_dim(self) -> tuple[int, int]:
+        """The ``(rows, columns)`` shape of the B matrix."""
         (_, n, k) = self.size
 
         dim = (k, n)
@@ -862,6 +998,7 @@ class Matmul:
 
     @cached_property
     def c_dim(self) -> tuple[int, int]:
+        """The ``(rows, columns)`` shape of the C matrix."""
         (m, n, _) = self.size
         return (m, n)
 
@@ -883,18 +1020,31 @@ class Matmul:
 
     @property
     def a_size(self) -> int:
+        """
+        The number of elements of the A matrix, including the padding of its leading
+        dimension.
+        """
         return self._abc_sizes[0]
 
     @property
     def b_size(self) -> int:
+        """
+        The number of elements of the B matrix, including the padding of its leading
+        dimension.
+        """
         return self._abc_sizes[1]
 
     @property
     def c_size(self) -> int:
+        """
+        The number of elements of the C matrix, including the padding of its leading
+        dimension.
+        """
         return self._abc_sizes[2]
 
     @property
-    def max_threads_per_block(self):
+    def max_threads_per_block(self) -> int:
+        """The number of threads in :attr:`block_dim`."""
         return self.block_dim.x * self.block_dim.y * self.block_dim.z
 
     def _get_shared_storage_size(self, *args, ab=False) -> int | None:  # type: ignore
@@ -929,6 +1079,19 @@ class Matmul:
     @overload
     def get_shared_storage_size(self, matrix_a_layout: Layout, matrix_b_layout: Layout, matrix_c_layout: Layout) -> int: ...
     def get_shared_storage_size(self, *args) -> int:  # type: ignore
+        """
+        Returns the shared memory size in bytes of the A, B and C matrices
+        (``cublasdx::get_shared_storage_size<BLAS>()`` in C++). The arguments are
+        positional.
+
+        It has three forms:
+
+        - ``get_shared_storage_size()``: uses :attr:`leading_dimension`.
+        - ``get_shared_storage_size(lda, ldb, ldc)``: uses the leading dimensions of the
+          A, B and C matrices.
+        - ``get_shared_storage_size(matrix_a_layout, matrix_b_layout, matrix_c_layout)``:
+          uses the :class:`Layout` of the A, B and C matrices.
+        """
         value_error = ValueError(
             "get_shared_storage_size() takes either 0 or 3 arguments. If 3 "
             "arguments are provided, they must be either all integers or "
@@ -950,6 +1113,11 @@ class Matmul:
     @overload
     def get_shared_storage_size_ab(self, matrix_a_layout: Layout, matrix_b_layout: Layout) -> int: ...
     def get_shared_storage_size_ab(self, *args) -> int:  # type: ignore
+        """
+        Returns the shared memory size in bytes of the A and B matrices
+        (``cublasdx::get_shared_storage_size_ab<BLAS>()`` in C++). The arguments are
+        positional.
+        """
         value_error = ValueError(
             "get_shared_storage_size_ab() takes either 0 or 2 arguments. "
             "If 2 arguments are provided, they must be either all integers "
@@ -965,36 +1133,103 @@ class Matmul:
         return size
 
     def get_layout_gmem_a(self, leading_dimension: int | None = None) -> Layout:
+        """
+        Returns the :class:`Layout` of the A matrix in global memory
+        (``BLAS::get_layout_gmem_a(lda)`` in C++). The layout has a runtime leading
+        dimension, unlike ``BLAS::get_layout_gmem_a()`` in C++, whose leading dimension
+        is static.
+
+        Args:
+            leading_dimension (int, optional): The leading dimension of the matrix in
+                global memory, a constant or, inside a kernel, a runtime value. If
+                ``None``, ``leading_dimension.a`` of :class:`Matmul` is used.
+        """
         return _BlasMatmulLayout(self, "get_layout_gmem_a", leading_dimension)
 
     def get_layout_gmem_b(self, leading_dimension: int | None = None) -> Layout:
+        """
+        Returns the :class:`Layout` of the B matrix in global memory
+        (``BLAS::get_layout_gmem_b(ldb)`` in C++). The layout has a runtime leading
+        dimension, unlike ``BLAS::get_layout_gmem_b()`` in C++, whose leading dimension
+        is static.
+
+        Args:
+            leading_dimension (int, optional): The leading dimension of the matrix in
+                global memory, a constant or, inside a kernel, a runtime value. If
+                ``None``, ``leading_dimension.b`` of :class:`Matmul` is used.
+        """
         return _BlasMatmulLayout(self, "get_layout_gmem_b", leading_dimension)
 
     def get_layout_gmem_c(self, leading_dimension: int | None = None) -> Layout:
+        """
+        Returns the :class:`Layout` of the C matrix in global memory
+        (``BLAS::get_layout_gmem_c(ldc)`` in C++). The layout has a runtime leading
+        dimension, unlike ``BLAS::get_layout_gmem_c()`` in C++, whose leading dimension
+        is static.
+
+        Args:
+            leading_dimension (int, optional): The leading dimension of the matrix in
+                global memory, a constant or, inside a kernel, a runtime value. If
+                ``None``, ``leading_dimension.c`` of :class:`Matmul` is used.
+        """
         return _BlasMatmulLayout(self, "get_layout_gmem_c", leading_dimension)
 
     def get_layout_smem_a(self) -> Layout:
+        """
+        Returns the :class:`Layout` of the A matrix in shared memory
+        (``BLAS::get_layout_smem_a()`` in C++).
+        """
         return _BlasMatmulLayout(self, "get_layout_smem_a")
 
     def get_layout_smem_b(self) -> Layout:
+        """
+        Returns the :class:`Layout` of the B matrix in shared memory
+        (``BLAS::get_layout_smem_b()`` in C++).
+        """
         return _BlasMatmulLayout(self, "get_layout_smem_b")
 
     def get_layout_smem_c(self) -> Layout:
+        """
+        Returns the :class:`Layout` of the C matrix in shared memory
+        (``BLAS::get_layout_smem_c()`` in C++).
+        """
         return _BlasMatmulLayout(self, "get_layout_smem_c")
 
     def suggest_layout_smem_a(self) -> Layout:
+        """
+        Returns a suggestion for the best-performing :class:`Layout` of the A matrix for
+        shared memory (``BLAS::suggest_layout_smem_a()`` in C++).
+        """
         return _BlasMatmulLayout(self, "suggest_layout_smem_a")
 
     def suggest_layout_smem_b(self) -> Layout:
+        """
+        Returns a suggestion for the best-performing :class:`Layout` of the B matrix for
+        shared memory (``BLAS::suggest_layout_smem_b()`` in C++).
+        """
         return _BlasMatmulLayout(self, "suggest_layout_smem_b")
 
     def suggest_layout_smem_c(self) -> Layout:
+        """
+        Returns a suggestion for the best-performing :class:`Layout` of the C matrix for
+        shared memory (``BLAS::suggest_layout_smem_c()`` in C++).
+        """
         return _BlasMatmulLayout(self, "suggest_layout_smem_c")
 
     def suggest_layout_rmem_c(self) -> Layout:
+        """
+        Returns the :class:`Layout` of the C register fragment that matches the suggested
+        shared memory layouts (the layout of
+        ``BLAS::suggest_accumulator().make_empty_fragment()`` in C++).
+        """
         return _BlasMatmulLayout(self, "suggest_layout_rmem_c")
 
     def get_layout_rmem_c(self) -> Layout:
+        """
+        Returns the :class:`Layout` of the C register fragment that matches the default
+        shared memory layouts (the layout of
+        ``BLAS::get_accumulator().make_empty_fragment()`` in C++).
+        """
         return _BlasMatmulLayout(self, "get_layout_rmem_c")
 
     def _suggest_accumulator_c(self) -> Layout:
@@ -1004,12 +1239,33 @@ class Matmul:
         return _BlasMatmulLayout(self, "get_accumulator_c")
 
     def get_accumulator(self) -> Accumulator:
+        """
+        Creates the :class:`Accumulator` of this matmul for the default layouts
+        (``BLAS::get_accumulator()`` in C++). Can be called only inside a kernel. A
+        pipelined matmul gets its accumulator from :meth:`TilePipeline.get_accumulator`.
+        """
         raise RuntimeError("get_accumulator is a device function")
 
     def suggest_accumulator(self) -> Accumulator:
+        """
+        Creates the :class:`Accumulator` of this matmul for the suggested layouts
+        (``BLAS::suggest_accumulator()`` in C++). Can be called only inside a kernel. A
+        pipelined matmul gets its accumulator from :meth:`TilePipeline.get_accumulator`.
+        """
         raise RuntimeError("suggest_accumulator is a device function")
 
     def suggest_device_pipeline(self, pipeline_depth: int, a: numpy.ndarray, b: numpy.ndarray) -> DevicePipeline:
+        """
+        Creates the :class:`DevicePipeline` that streams tiles of ``a`` and ``b`` through
+        a pipelined matmul (``with_pipeline=True``).
+
+        Args:
+            pipeline_depth (int): The number of pipeline stages.
+
+            a: The A matrix in global memory, on the current CUDA device.
+
+            b: The B matrix in global memory, on the current CUDA device.
+        """
         cc = get_current_device_cc()
         ctk_version = get_nvrtc_version()
         if ctk_version < (13, 0, 0):
@@ -1019,7 +1275,20 @@ class Matmul:
 
         return DevicePipeline(self, pipeline_depth, a, b)
 
-    def execute(self, *args):
+    def execute(self, *args) -> None:
+        """
+        Executes the matmul. It maps to the :cublasdx_doc:`cuBLASDx C++ execute method
+        <api/gemm_methods.html>` and can be called only inside a kernel.
+
+        It has three forms:
+
+        - ``execute(alpha, a, b, beta, c)``: computes ``c = alpha * a @ b + beta * c``,
+          with ``a``, ``b`` and ``c`` arrays or opaque tensors in shared memory.
+        - ``execute(alpha, a, lda, b, ldb, beta, c, ldc)``: the same for arrays in
+          shared memory with runtime leading dimensions.
+        - ``execute(a, b, c)``: accumulates ``a @ b`` into ``c``, a register tensor or an
+          :class:`Accumulator`, with ``a`` and ``b`` opaque tensors in shared memory.
+        """
         raise RuntimeError("execute should not be called directly outside of a jitted kernel.")
 
 
@@ -1054,14 +1323,66 @@ class _MatmulTraits:
 
 
 def compile_blas_execute(
-    blas: Matmul, code_type: Any, execute_api: str | None = None, tensor_types: Sequence[str] | None = None
+    blas: Matmul, code_type: Any, execute_api: str, tensor_types: Sequence[str] | None = None
 ) -> tuple[Code, str]:
+    """
+    Compiles the device function that executes the matrix multiplication to LTO-IR for the
+    given code type.
+
+    The device function wraps the :cublasdx_doc:`cuBLASDx C++ execute method
+    <api/gemm_methods.html>` for the chosen ``execute_api``. ``A``, ``B`` and ``C`` are
+    the C++ types of :attr:`Matmul.a_value_type`, :attr:`Matmul.b_value_type` and
+    :attr:`Matmul.c_value_type`:
+
+    - ``void symbol(C* alpha, A* a, B* b, C* beta, C* c)``:
+      ``execute_api='static_leading_dimensions'``, with ``a``, ``b`` and ``c`` in shared
+      memory.
+    - ``void symbol(C* alpha, A* a, unsigned int* lda, B* b, unsigned int* ldb, C* beta,
+      C* c, unsigned int* ldc)``: ``execute_api='dynamic_leading_dimensions'``, the same
+      with runtime leading dimensions.
+    - ``void symbol(C* alpha, TA a, TB b, C* beta, TC c)``: ``execute_api='tensors'``
+      with ``c`` in shared memory.
+    - ``void symbol(TA a, TB b, TC c)``: ``execute_api='tensors'`` with ``c`` a register
+      tensor or an accumulator, into which ``a @ b`` is accumulated.
+
+    ``TA``, ``TB`` and ``TC`` are the opaque tensor types of ``tensor_types``, all
+    ``struct libmathdx_tensor_0s_0s``, passed by value; see
+    :ref:`device-api-opaque-tensors` for its definition and the rules for declaring the
+    device function.
+
+    The allowed ``tensor_types`` are:
+
+    - A: ``'suggested_smem_a'`` or ``'smem_a'``.
+    - B: ``'suggested_smem_b'`` or ``'smem_b'``.
+    - C: ``'suggested_smem_c'``, ``'smem_c'``, ``'suggested_rmem_c'``, ``'rmem_c'``,
+      ``'suggested_accumulator_c'`` or ``'accumulator_c'``.
+
+    Args:
+        blas (Matmul): The matmul device function to compile.
+
+        code_type (CodeType): The target code type, an instance of
+            :py:class:`nvmath.device.CodeType` or a compatible 2-tuple.
+
+        execute_api (str): The execute API, ``'static_leading_dimensions'``,
+            ``'dynamic_leading_dimensions'`` or ``'tensors'``.
+
+        tensor_types (Sequence[str], optional): The types of the A, B and C tensors, a
+            sequence of 3 elements such as
+            ``('suggested_smem_a', 'suggested_smem_b', 'suggested_rmem_c')``. Required
+            and supported only with ``execute_api='tensors'``.
+
+    Returns:
+        A tuple of the compiled :py:class:`nvmath.device.Code` and the ``extern "C"``
+        symbol name of the device function.
+    """
     code_type = parse_code_type(code_type)
     check_code_type(code_type, "cuBLASDx")
     validate_execute_api(execute_api)
     tensors_api = execute_api == "tensors"
     if tensors_api:
         validate_tensor_types(tensor_types)
+    elif tensor_types is not None:
+        raise ValueError(f'tensor_types is only supported with execute_api = "tensors"; got execute_api = {execute_api}')
 
     handle = generate_MM(
         size=blas.size,
@@ -1069,7 +1390,9 @@ def compile_blas_execute(
         precision=blas.precision,
         data_type=blas.data_type,
         sm=blas.sm,
-        transpose_mode=blas.transpose_mode,
+        # Use the private field: the public `transpose_mode` property is deprecated and
+        # reading it here would emit an unexpected DeprecationWarning to users.
+        transpose_mode=blas._transpose_mode,
         arrangement=blas.arrangement,
         alignment=blas.alignment,
         block_dim=blas.block_dim,
@@ -1092,19 +1415,15 @@ def compile_blas_execute(
         code, symbol = generate_function_code(h, mathdx.CublasdxDeviceFunctionType.EXECUTE, target_tensors, code_type.cc)
     else:
         code = generate_code(h, code_type.cc)
+        symbol = get_str_trait(h, mathdx.CublasdxTraitType.SYMBOL_NAME)
 
     # Compile
     lto_fn = get_lto(code.descriptor)
     isa_version = get_isa_version(code.descriptor)
 
-    ltos = [Code(code_type, isa_version, lto_fn)]
+    lto = Code(code_type, isa_version, lto_fn)
 
-    if tensor_types:
-        symbol = symbol
-    else:
-        symbol = get_str_trait(h, mathdx.CublasdxTraitType.SYMBOL_NAME)
-
-    return ltos[0], symbol
+    return lto, symbol
 
 
 def _blas_handle(
@@ -1117,7 +1436,9 @@ def _blas_handle(
         precision=MM.precision,
         data_type=MM.data_type,
         sm=MM.sm,
-        transpose_mode=MM.transpose_mode,
+        # Use the private field: the public `transpose_mode` property is deprecated and
+        # reading it here would emit an unexpected DeprecationWarning to users.
+        transpose_mode=MM._transpose_mode,
         arrangement=MM.arrangement,
         alignment=MM.alignment,
         block_dim=MM.block_dim,
@@ -1278,7 +1599,6 @@ class _BlasMatmulLayout(_BaseBlasLayout):
             self._init_traits()
             shape, strides = (self.size,), (1,)
         assert self._storage_bytes % itemsize == 0
-        self._cosize = self._storage_bytes // itemsize
 
         self._memory_space = memory
         self._layout = layout
@@ -1351,6 +1671,42 @@ def compile_blas_copy(
     code_type: CodeType,
     alignment: int | None = None,
 ):
+    """
+    Compiles the device function that copies data between two tensors to LTO-IR for the
+    given code type.
+
+    The device function wraps the cuBLASDx C++ ``copy`` function (see
+    :cublasdx_doc:`api/other_tensors.html#cooperative-global-shared-copying`) when both
+    tensors are in global or shared memory, and ``copy_fragment`` (see
+    :cublasdx_doc:`api/other_tensors.html#copying-registers-tensors`) when one of them is
+    a register fragment. It has the signature ``void symbol(T src, T dst)``. A copy
+    between global and shared memory is cooperative: all threads of the block must call
+    it, and the threads must be synchronized before ``dst`` is read, as done by
+    :py:func:`nvmath.device.copy_wait`.
+
+    ``T`` is the opaque tensor struct of the corresponding layout, passed by value; see
+    :ref:`device-api-opaque-tensors` for its definition and the rules for declaring the
+    device function.
+
+    This is the device function behind :py:func:`nvmath.device.copy` and
+    :py:func:`nvmath.device.copy_fragment`.
+
+    Args:
+        src_tensor (Layout): The layout of the source tensor, returned by one of the
+            ``get_layout_*`` or ``suggest_layout_*`` methods of :py:class:`Matmul`.
+
+        dst_tensor (Layout): The layout of the destination tensor, returned by one of the
+            ``get_layout_*`` or ``suggest_layout_*`` methods of :py:class:`Matmul`.
+
+        code_type (CodeType): The target code type, an instance of
+            :py:class:`nvmath.device.CodeType`.
+
+        alignment (int, optional): Currently has no effect on the generated code.
+
+    Returns:
+        A tuple of the compiled :py:class:`nvmath.device.Code` and the ``extern "C"``
+        symbol name of the device function.
+    """
     check_code_type(code_type, "cuBLASDx")
     assert src_tensor._MM is not None
     assert dst_tensor._MM is not None
@@ -1371,6 +1727,30 @@ def compile_blas_clear(
     tensor: _BlasMatmulLayout,
     code_type: CodeType,
 ):
+    """
+    Compiles the device function that zeros a tensor to LTO-IR for the given code type.
+
+    The device function wraps the cuBLASDx C++ ``clear`` function (see
+    :cublasdx_doc:`api/other_tensors.html#imported-tensor-utilities`) and has the
+    signature ``void symbol(T tensor)``.
+
+    ``T`` is the opaque tensor struct of the corresponding layout, passed by value; see
+    :ref:`device-api-opaque-tensors` for its definition and the rules for declaring the
+    device function.
+
+    This is the device function behind :py:func:`nvmath.device.clear`.
+
+    Args:
+        tensor (Layout): The layout of the tensor, returned by one of the ``get_layout_*``
+            or ``suggest_layout_*`` methods of :py:class:`Matmul`.
+
+        code_type (CodeType): The target code type, an instance of
+            :py:class:`nvmath.device.CodeType`.
+
+    Returns:
+        A tuple of the compiled :py:class:`nvmath.device.Code` and the ``extern "C"``
+        symbol name of the device function.
+    """
     check_code_type(code_type, "cuBLASDx")
     assert tensor._MM is not None
 
@@ -1387,6 +1767,36 @@ def compile_blas_axpby(
     y_tensor: _BlasMatmulLayout,
     code_type: CodeType,
 ):
+    """
+    Compiles the device function that computes ``y = alpha * x + beta * y`` to LTO-IR for
+    the given code type.
+
+    The device function wraps the cuBLASDx C++ ``axpby`` function (see
+    :cublasdx_doc:`api/other_tensors.html#imported-tensor-utilities`) and has the
+    signature ``void symbol(X* alpha, T x, Y* beta, T y)``, where ``X`` and ``Y`` are the
+    C++ value types of ``x`` and ``y``, and ``alpha`` and ``beta`` point to the scalars.
+    ``x`` and ``y`` must be register fragments of the same :py:class:`Matmul`.
+
+    ``T`` is the opaque tensor struct of the corresponding layout, passed by value; see
+    :ref:`device-api-opaque-tensors` for its definition and the rules for declaring the
+    device function.
+
+    This is the device function behind :py:func:`nvmath.device.axpby`.
+
+    Args:
+        x_tensor (Layout): The layout of the ``x`` register fragment, such as
+            :py:meth:`Matmul.suggest_layout_rmem_c` or :py:meth:`Matmul.get_layout_rmem_c`.
+
+        y_tensor (Layout): The layout of the ``y`` register fragment, from the same
+            :py:class:`Matmul` as ``x_tensor``.
+
+        code_type (CodeType): The target code type, an instance of
+            :py:class:`nvmath.device.CodeType`.
+
+    Returns:
+        A tuple of the compiled :py:class:`nvmath.device.Code` and the ``extern "C"``
+        symbol name of the device function.
+    """
     check_code_type(code_type, "cuBLASDx")
     assert x_tensor._MM == y_tensor._MM
     assert x_tensor._MM is not None
@@ -1406,21 +1816,35 @@ def _compile_blas_partitioner_function(
     MM: Matmul,
     code_type: CodeType,
     function: mathdx.CublasdxDeviceFunctionType,
-    accumulator: Layout | None = None,
+    accumulator: Layout | None,
 ):
-    """Without ``accumulator`` the partitioner is built from the BLAS (rmem C tensor) and
-    the device function takes no tensor argument. With ``accumulator`` the method is called
-    on the accumulator instance passed as the first argument, which pipelined Matmul
-    requires (cuBLASDx rejects ``BLAS::suggest_accumulator()`` with a pipeline)."""
+    """With libmathdx >= 0.4.2 the method is called on the accumulator instance passed as
+    the first argument. Older libmathdx only accepts an rmem tensor and builds a fresh
+    accumulator of the same kind, so the generated function takes no accumulator
+    argument.
+
+    Without ``accumulator`` (deprecated) the function is built from the suggested rmem C
+    tensor and takes no accumulator argument on any libmathdx version, as in
+    nvmath-python 1.0."""
     check_code_type(code_type, "cuBLASDx")
 
-    handle = _blas_tensors_handle(MM)
     if accumulator is None:
-        tensor_descriptor = generate_tensor(handle, "suggested_rmem_c").descriptor
+        warn(
+            "Compiling cuBLASDx partitioner functions without an accumulator layout is "
+            "deprecated and may be removed in future versions. Pass the layout of the "
+            "accumulator the function is called on.",
+            category=DeprecationWarning,
+            stacklevel=3,
+        )
+        accumulator = _BlasMatmulLayout(MM, "suggest_layout_rmem_c")
     else:
         assert isinstance(accumulator, _BlasMatmulLayout)
         assert accumulator.accumulator
-        tensor_descriptor = accumulator._get_descriptor().descriptor
+        if not _PARTITIONER_TAKES_ACCUMULATOR:
+            accumulator = _BlasMatmulLayout(MM, "suggest_layout_rmem_c" if accumulator.suggested else "get_layout_rmem_c")
+
+    handle = _blas_tensors_handle(MM)
+    tensor_descriptor = accumulator._get_descriptor().descriptor
 
     return get_function_code(handle, function, [tensor_descriptor], code_type)
 

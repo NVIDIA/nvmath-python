@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    The ``dtype`` argument of :meth:`nvmath.fft.FFT.create_key_from_metadata` now also
+    accepts a :class:`numpy.dtype` or a NumPy scalar type (e.g. ``numpy.complex64``),
+    in addition to a data-type name.

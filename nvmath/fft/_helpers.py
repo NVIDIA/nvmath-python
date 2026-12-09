@@ -7,6 +7,7 @@ __all__ = ["compile_prolog", "compile_epilog"]
 import functools
 
 from nvmath.bindings import cufft as _cufft  # type: ignore
+from nvmath.internal.python_jit import get_python_jit
 
 # Currently supported element data types for FFT callback functions.
 VALID_DTYPES = {"float32": "Real", "float64": "DoubleReal", "complex64": "Complex", "complex128": "DoubleComplex"}
@@ -20,21 +21,17 @@ TYPE_MAP = {
 }
 
 
-def _check_numba_available():
-    try:
-        import numba  # noqa: F401
-    except ModuleNotFoundError as e:
-        raise RuntimeError("Numba is required to compile FFT prolog and epilog functions.") from e
-
-
 def _compile(
-    function, element_dtype, user_info_dtype, *, name=None, phase=None, representation="ltoir", compute_capability=None
+    function,
+    element_dtype,
+    user_info_dtype,
+    *,
+    name=None,
+    phase=None,
+    representation="ltoir",
+    compiler=None,
+    compute_capability=None,
 ):
-    _check_numba_available()
-
-    import numba
-    import numba.cuda
-
     assert phase in ["Load", "Store"], "Internal error."
 
     if element_dtype not in VALID_DTYPES:
@@ -43,31 +40,34 @@ def _compile(
             f"It must be one of {VALID_DTYPES.keys()}."
         )
 
-    data_type = getattr(numba.cuda.types.types, element_dtype)
+    jit = get_python_jit(compiler)
+    types = jit.runtime.types
 
     if user_info_dtype in VALID_DTYPES:
-        info_type = getattr(numba.cuda.types.types, user_info_dtype)
-    elif isinstance(user_info_dtype, numba.types.Type):
+        info_type = getattr(types, user_info_dtype)
+    elif isinstance(user_info_dtype, types.Type):
         info_type = user_info_dtype
     else:
         raise ValueError(
             f"The specified user information data type '{user_info_dtype}' is not supported. "
-            f"It must be a Numba custom type or one of {VALID_DTYPES.keys()}."
+            f"It must be one of {VALID_DTYPES.keys()} or a type defined by the selected compiler '{jit}'."
         )
 
-    dataptr_type = numba.types.CPointer(data_type)
-    infoptr_type = numba.types.CPointer(info_type)
-    offset_type = numba.types.uint64
+    data_type = getattr(types, element_dtype)
+
+    dataptr_type = types.CPointer(data_type)
+    infoptr_type = types.CPointer(info_type)
+    offset_type = types.uint64
     smemptr_type = dataptr_type
 
     if phase == "Load":
         insert = ""
         return_type = data_type
-        signature = numba.core.typing.signature(return_type, dataptr_type, offset_type, infoptr_type, smemptr_type)
+        signature = jit.signature(return_type, dataptr_type, offset_type, infoptr_type, smemptr_type)
     else:
         insert = TYPE_MAP[element_dtype]
-        return_type = numba.types.void
-        signature = numba.core.typing.signature(return_type, dataptr_type, offset_type, data_type, infoptr_type, smemptr_type)
+        return_type = types.void
+        signature = jit.signature(return_type, dataptr_type, offset_type, data_type, infoptr_type, smemptr_type)
 
     if name is None:
         snippet = VALID_DTYPES[element_dtype]
@@ -77,32 +77,7 @@ def _compile(
         offset_dtype = "m" if _cufft.get_version() < 11300 else "y"
         name = f"_Z{length}cufftJITCallback{phase}{snippet}Pv{offset_dtype}{insert}S_S_"
 
-    if compute_capability is None:
-        compute_capability = numba.cuda.get_current_device().compute_capability
-    else:
-        if not isinstance(compute_capability, str):
-            raise ValueError(
-                f"The compute capability must be specified as a string ('80', '89', ...). "
-                f"The provided value {compute_capability} is invalid."
-            )
-        cc_number = int(compute_capability)
-        compute_capability = (cc_number // 10, cc_number % 10)
-
-    return numba.cuda.compile(
-        function,
-        signature,
-        debug=None,
-        lineinfo=False,
-        device=True,
-        fastmath=False,
-        cc=compute_capability,
-        opt=True,
-        abi="c",
-        abi_info={"abi_name": name},
-        output=representation,
-        forceinline=False,
-        launch_bounds=None,
-    )[0]
+    return jit.compile(function, name, signature, representation=representation, compute_capability=compute_capability)
 
 
 compile_prolog = functools.wraps(_compile)(functools.partial(_compile, phase="Load"))
@@ -113,7 +88,7 @@ SHARED_FFT_HELPER_DOCUMENTATION = {
             'complex128']``. It must have the same data type as that of the FFT operand for prolog functions or the FFT
             result for epilog functions.""",
     "user_info_dtype": """The data type of the ``user_info`` argument. It must be one of ``['float32', 'float64',
-            'complex64', 'complex128']`` or an object of type :class:`numba.types.Type`. The offset is computed based on
+            'complex64', 'complex128']`` or a type defined by the selected ``compiler``. The offset is computed based on
             the memory layout (shape and strides) of the operand (input for prolog, output for epilog). If the user
             would like to pass additional tensor as `user_info` and access it based on the offset, it is crucial to know
             memory layout of the operand. Please note, the actual layout of the input tensor may differ from the layout
@@ -125,6 +100,8 @@ SHARED_FFT_HELPER_DOCUMENTATION = {
                 with a single flat offset, even if the original operand is multi-dimensional tensor.
 
             """,
+    "compiler": """The compiler used to compile the function, one of ``'numba-cuda'`` or ``'numba-cuda-mlir'``.
+            If not specified, ``'numba-cuda'`` is used if it is installed, otherwise ``'numba-cuda-mlir'``.""",
     "compute_capability": """The target compute capability, specified as a string (``'80'``, ``'89'``, ...). The
             default is the compute capability of the current device. For cuFFT in CUDA Toolkit 12.8, 12.9
             on Blackwell devices (compute capability 12.0), the default
@@ -133,7 +110,7 @@ SHARED_FFT_HELPER_DOCUMENTATION = {
 }
 
 compile_prolog.__doc__ = """
-    compile_prolog(prolog_fn, element_dtype, user_info_dtype, *, compute_capability=None)
+    compile_prolog(prolog_fn, element_dtype, user_info_dtype, *, compiler=None, compute_capability=None)
 
     Compile a Python function to LTO-IR to provide as a prolog function for
     :func:`~nvmath.fft.fft` and :meth:`~nvmath.fft.FFT.plan`.
@@ -146,6 +123,8 @@ compile_prolog.__doc__ = """
         element_dtype: {element_dtype}
 
         user_info_dtype: {user_info_dtype}
+
+        compiler: {compiler}
 
         compute_capability: {compute_capability}
 
@@ -163,7 +142,7 @@ compile_prolog.__doc__ = """
 compile_prolog.__name__ = "compile_prolog"
 
 compile_epilog.__doc__ = """
-    compile_epilog(epilog_fn, element_dtype, user_info_dtype, *, compute_capability=None)
+    compile_epilog(epilog_fn, element_dtype, user_info_dtype, *, compiler=None, compute_capability=None)
 
     Compile a Python function to LTO-IR to provide as an epilog function for
     :func:`~nvmath.fft.fft` and :meth:`~nvmath.fft.FFT.plan`.
@@ -176,6 +155,8 @@ compile_epilog.__doc__ = """
         element_dtype: {element_dtype}
 
         user_info_dtype: {user_info_dtype}
+
+        compiler: {compiler}
 
         compute_capability: {compute_capability}
 

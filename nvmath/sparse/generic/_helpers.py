@@ -12,12 +12,13 @@ VALID_DTYPES = "float32", "float64", "double", "complex64", "complex128"
 def compile_prolog(prolog, *, operand_label, dtype, compute_capability=None):
     """
     Compile a unary Python function with argument type ``dtype`` returning a value
-    of type ``dtype`` to device code.
+    of type ``dtype`` to device code. See :ref:`compiling-python-functions`.
 
     Args:
         prolog: The unary Python function to compile to device code.
         operand_label: The operand to which the prolog applies ("a", "b").
-        dtype: The dtype of the prolog's argument. Any scalar Numba type can be provided.
+        dtype: The dtype of the prolog's argument. It must be one of
+            ``'float32'``, ``'float64'``, ``'double'``, ``'complex64'``, ``'complex128'``.
         compute_capability: The target compute capability, specified as a string
             (``'80'``, ``'89'``, ...). The default is the compute capability of the
             current device.
@@ -41,11 +42,12 @@ def compile_prolog(prolog, *, operand_label, dtype, compute_capability=None):
 def compile_epilog(epilog, *, dtype, compute_capability=None):
     """
     Compile a unary Python function with argument type ``dtype`` returning a value
-    of type ``dtype`` to device code.
+    of type ``dtype`` to device code. See :ref:`compiling-python-functions`.
 
     Args:
         epilog: The unary Python function to compile to device code.
-        dtype: The dtype of the epilog's argument. Any scalar Numba type can be provided.
+        dtype: The dtype of the epilog's argument. It must be one of
+            ``'float32'``, ``'float64'``, ``'double'``, ``'complex64'``, ``'complex128'``.
         compute_capability: The target compute capability, specified as a string
             (``'80'``, ``'89'``, ...). The default is the compute capability of the
             current device.
@@ -66,11 +68,12 @@ def compile_add(add, *, dtype, compute_capability=None):
     """
     Compile a binary Python function with arguments of type ``dtype`` returning a value
     of type ``dtype`` to device code. This function must satisfy the mathematical
-    requirements of a semiring addition operator.
+    requirements of a semiring addition operator. See :ref:`compiling-python-functions`.
 
     Args:
         add: The binary Python function to compile to device code.
-        dtype: The dtype of the epilog's argument. Any scalar Numba type can be provided.
+        dtype: The dtype of the epilog's argument. It must be one of
+            ``'float32'``, ``'float64'``, ``'double'``, ``'complex64'``, ``'complex128'``.
         compute_capability: The target compute capability, specified as a string
             (``'80'``, ``'89'``, ...). The default is the compute capability of the
             current device.
@@ -92,10 +95,12 @@ def compile_atomic_add(add, *, dtype, compute_capability=None):
     Compile a binary Python function with arguments of type ``dtype`` returning a value
     of type ``dtype`` to device code. This function must satisfy the mathematical
     requirements of a semiring addition operator and must perform an **atomic** addition.
+    See :ref:`compiling-python-functions`.
 
     Args:
         add: The binary Python function to compile to device code.
-        dtype: The dtype of the epilog's argument. Any scalar Numba type can be provided.
+        dtype: The dtype of the epilog's argument. It must be one of
+            ``'float32'``, ``'float64'``, ``'double'``, ``'complex64'``, ``'complex128'``.
         compute_capability: The target compute capability, specified as a string
             (``'80'``, ``'89'``, ...). The default is the compute capability of the
             current device.
@@ -116,11 +121,13 @@ def compile_mul(add, *, dtype, compute_capability=None):
     """
     Compile a binary Python function with arguments of type ``dtype`` returning a value
     of type ``dtype`` to device code. This function must satisfy the mathematical
-    requirements of a semiring multiplication operator.
+    requirements of a semiring multiplication operator. See
+    :ref:`compiling-python-functions`.
 
     Args:
         add: The binary Python function to compile to device code.
-        dtype: The dtype of the epilog's argument. Any scalar Numba type can be provided.
+        dtype: The dtype of the epilog's argument. It must be one of
+            ``'float32'``, ``'float64'``, ``'double'``, ``'complex64'``, ``'complex128'``.
         compute_capability: The target compute capability, specified as a string
             (``'80'``, ``'89'``, ...). The default is the compute capability of the
             current device.

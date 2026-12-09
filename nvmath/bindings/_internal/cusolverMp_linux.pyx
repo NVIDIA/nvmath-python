@@ -2,63 +2,71 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# This code was automatically generated across versions from 0.7.2 to 0.8.0, generator version 0.3.1.dev1471+g7122059e9. Do not modify it directly.
+# This code was automatically generated across versions from 0.7.2 to 0.9.0. Do not modify it directly.
 
-from libc.stdint cimport intptr_t, uintptr_t
 
-import threading
+# <<<< PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport (
+    int32_t,
+    int64_t,
+    intptr_t,
+    uint32_t,
+)
+
+cdef extern from * nogil:
+    """
+    #if defined(_MSC_VER) && !defined(__clang__)
+        #include <intrin.h>
+        static __forceinline int atomic_int_load(int *p) {
+            int v = *(int volatile *)p; _ReadBarrier(); return v;
+        }
+        static __forceinline void atomic_int_store(int *p, int v) {
+            _WriteBarrier(); *(int volatile *)p = v;
+        }
+    #elif defined(__cplusplus)
+        /* GCC/Clang __atomic builtins work in any C++ standard without headers */
+        static inline int atomic_int_load(int *p) {
+            return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            __atomic_store_n(p, v, __ATOMIC_RELEASE);
+        }
+    #else
+        #include <stdatomic.h>
+        static inline int atomic_int_load(int *p) {
+            return (int)atomic_load_explicit((atomic_int *)p, memory_order_acquire);
+        }
+        static inline void atomic_int_store(int *p, int v) {
+            atomic_store_explicit((atomic_int *)p, v, memory_order_release);
+        }
+    #endif
+
+    """
+    cdef int _cyb_atomic_int_load "atomic_int_load"(int *p) nogil
+    cdef void _cyb_atomic_int_store "atomic_int_store"(int *p, int v) nogil
+
+cdef extern from "<dlfcn.h>":
+    void* _cyb_dlsym "dlsym"(void*, const char*) nogil
+    const void * _cyb_RTLD_DEFAULT "RTLD_DEFAULT"
+
+import threading as _cyb_threading
+
+cdef int _cyb___py_cusolverMp_init = 0
+cdef dict _cyb_func_ptrs = None
+cdef object _cyb_symbol_lock = _cyb_threading.Lock()
+
+# <<<< END OF PREAMBLE CONTENT >>>>
+
+from libc.stdint cimport uintptr_t
 
 from .utils import FunctionNotFoundError, NotSupportedError
-
 from cuda.pathfinder import load_nvidia_dynamic_lib
-
-
-###############################################################################
-# Extern
-###############################################################################
-
-# You must 'from .utils import NotSupportedError' before using this template
-
-cdef extern from "<dlfcn.h>" nogil:
-    void* dlopen(const char*, int)
-    char* dlerror()
-    void* dlsym(void*, const char*)
-    int dlclose(void*)
-
-    enum:
-        RTLD_LAZY
-        RTLD_NOW
-        RTLD_GLOBAL
-        RTLD_LOCAL
-
-    const void* RTLD_DEFAULT 'RTLD_DEFAULT'
-
-cdef int get_cuda_version():
-    cdef void* handle = NULL
-    cdef int err, driver_ver = 0
-
-    # Load driver to check version
-    handle = dlopen('libcuda.so.1', RTLD_NOW | RTLD_GLOBAL)
-    if handle == NULL:
-        err_msg = dlerror()
-        raise NotSupportedError(f'CUDA driver is not found ({err_msg.decode()})')
-    cuDriverGetVersion = dlsym(handle, "cuDriverGetVersion")
-    if cuDriverGetVersion == NULL:
-        raise RuntimeError('Did not find cuDriverGetVersion symbol in libcuda.so.1')
-    err = (<int (*)(int*) noexcept nogil>cuDriverGetVersion)(&driver_ver)
-    if err != 0:
-        raise RuntimeError(f'cuDriverGetVersion returned error code {err}')
-
-    return driver_ver
-
 
 
 ###############################################################################
 # Wrapper init
 ###############################################################################
-
-cdef object __symbol_lock = threading.Lock()
-cdef bint __py_cusolverMp_init = False
 
 cdef void* __cusolverMpCreate = NULL
 cdef void* __cusolverMpDestroy = NULL
@@ -118,446 +126,532 @@ cdef void* __cusolverMpOrgqr = NULL
 cdef void* __cusolverMpLaset = NULL
 cdef void* __cusolverMpNewtonSchulz_bufferSize = NULL
 cdef void* __cusolverMpNewtonSchulz = NULL
+cdef void* __cusolverMpPolarDescriptorCreate = NULL
+cdef void* __cusolverMpPolarDescriptorDestroy = NULL
+cdef void* __cusolverMpPolarDescriptorSetAttribute = NULL
+cdef void* __cusolverMpPolarDescriptorGetAttribute = NULL
+cdef void* __cusolverMpGesvdDescriptorCreate = NULL
+cdef void* __cusolverMpGesvdDescriptorDestroy = NULL
+cdef void* __cusolverMpGesvdDescriptorSetAttribute = NULL
+cdef void* __cusolverMpGesvdDescriptorGetAttribute = NULL
+cdef void* __cusolverMpPolar_bufferSize = NULL
+cdef void* __cusolverMpPolar = NULL
+cdef void* __cusolverMpGesvd_bufferSize = NULL
+cdef void* __cusolverMpGesvd = NULL
 
-
-cdef void* load_library() except* with gil:
-    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusolverMp")._handle_uint
-    return <void*>handle
-
-
-cdef int _check_or_init_cusolverMp() except -1 nogil:
-    global __py_cusolverMp_init
-    if __py_cusolverMp_init:
-        return 0
-
+cdef int _init_cusolverMp() except -1 nogil:
+    global _cyb___py_cusolverMp_init
     cdef void* handle = NULL
+    with gil, _cyb_symbol_lock:
+        if _cyb___py_cusolverMp_init: return 0
 
-    with gil, __symbol_lock:
-        # Recheck the flag after obtaining the locks
-        if __py_cusolverMp_init:
-            return 0
-
-        # Load function
         global __cusolverMpCreate
-        __cusolverMpCreate = dlsym(RTLD_DEFAULT, 'cusolverMpCreate')
+        __cusolverMpCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpCreate')
         if __cusolverMpCreate == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpCreate = dlsym(handle, 'cusolverMpCreate')
+            __cusolverMpCreate = _cyb_dlsym(handle, 'cusolverMpCreate')
 
         global __cusolverMpDestroy
-        __cusolverMpDestroy = dlsym(RTLD_DEFAULT, 'cusolverMpDestroy')
+        __cusolverMpDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpDestroy')
         if __cusolverMpDestroy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpDestroy = dlsym(handle, 'cusolverMpDestroy')
+            __cusolverMpDestroy = _cyb_dlsym(handle, 'cusolverMpDestroy')
 
         global __cusolverMpGetStream
-        __cusolverMpGetStream = dlsym(RTLD_DEFAULT, 'cusolverMpGetStream')
+        __cusolverMpGetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetStream')
         if __cusolverMpGetStream == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetStream = dlsym(handle, 'cusolverMpGetStream')
+            __cusolverMpGetStream = _cyb_dlsym(handle, 'cusolverMpGetStream')
 
         global __cusolverMpGetVersion
-        __cusolverMpGetVersion = dlsym(RTLD_DEFAULT, 'cusolverMpGetVersion')
+        __cusolverMpGetVersion = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetVersion')
         if __cusolverMpGetVersion == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetVersion = dlsym(handle, 'cusolverMpGetVersion')
+            __cusolverMpGetVersion = _cyb_dlsym(handle, 'cusolverMpGetVersion')
 
         global __cusolverMpCreateDeviceGrid
-        __cusolverMpCreateDeviceGrid = dlsym(RTLD_DEFAULT, 'cusolverMpCreateDeviceGrid')
+        __cusolverMpCreateDeviceGrid = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpCreateDeviceGrid')
         if __cusolverMpCreateDeviceGrid == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpCreateDeviceGrid = dlsym(handle, 'cusolverMpCreateDeviceGrid')
+            __cusolverMpCreateDeviceGrid = _cyb_dlsym(handle, 'cusolverMpCreateDeviceGrid')
 
         global __cusolverMpDestroyGrid
-        __cusolverMpDestroyGrid = dlsym(RTLD_DEFAULT, 'cusolverMpDestroyGrid')
+        __cusolverMpDestroyGrid = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpDestroyGrid')
         if __cusolverMpDestroyGrid == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpDestroyGrid = dlsym(handle, 'cusolverMpDestroyGrid')
+            __cusolverMpDestroyGrid = _cyb_dlsym(handle, 'cusolverMpDestroyGrid')
 
         global __cusolverMpCreateMatrixDesc
-        __cusolverMpCreateMatrixDesc = dlsym(RTLD_DEFAULT, 'cusolverMpCreateMatrixDesc')
+        __cusolverMpCreateMatrixDesc = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpCreateMatrixDesc')
         if __cusolverMpCreateMatrixDesc == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpCreateMatrixDesc = dlsym(handle, 'cusolverMpCreateMatrixDesc')
+            __cusolverMpCreateMatrixDesc = _cyb_dlsym(handle, 'cusolverMpCreateMatrixDesc')
 
         global __cusolverMpDestroyMatrixDesc
-        __cusolverMpDestroyMatrixDesc = dlsym(RTLD_DEFAULT, 'cusolverMpDestroyMatrixDesc')
+        __cusolverMpDestroyMatrixDesc = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpDestroyMatrixDesc')
         if __cusolverMpDestroyMatrixDesc == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpDestroyMatrixDesc = dlsym(handle, 'cusolverMpDestroyMatrixDesc')
+            __cusolverMpDestroyMatrixDesc = _cyb_dlsym(handle, 'cusolverMpDestroyMatrixDesc')
 
         global __cusolverMpNUMROC
-        __cusolverMpNUMROC = dlsym(RTLD_DEFAULT, 'cusolverMpNUMROC')
+        __cusolverMpNUMROC = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNUMROC')
         if __cusolverMpNUMROC == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNUMROC = dlsym(handle, 'cusolverMpNUMROC')
+            __cusolverMpNUMROC = _cyb_dlsym(handle, 'cusolverMpNUMROC')
 
         global __cusolverMpMatrixScatterH2D
-        __cusolverMpMatrixScatterH2D = dlsym(RTLD_DEFAULT, 'cusolverMpMatrixScatterH2D')
+        __cusolverMpMatrixScatterH2D = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpMatrixScatterH2D')
         if __cusolverMpMatrixScatterH2D == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpMatrixScatterH2D = dlsym(handle, 'cusolverMpMatrixScatterH2D')
+            __cusolverMpMatrixScatterH2D = _cyb_dlsym(handle, 'cusolverMpMatrixScatterH2D')
 
         global __cusolverMpMatrixGatherD2H
-        __cusolverMpMatrixGatherD2H = dlsym(RTLD_DEFAULT, 'cusolverMpMatrixGatherD2H')
+        __cusolverMpMatrixGatherD2H = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpMatrixGatherD2H')
         if __cusolverMpMatrixGatherD2H == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpMatrixGatherD2H = dlsym(handle, 'cusolverMpMatrixGatherD2H')
+            __cusolverMpMatrixGatherD2H = _cyb_dlsym(handle, 'cusolverMpMatrixGatherD2H')
 
         global __cusolverMpGetrf_bufferSize
-        __cusolverMpGetrf_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpGetrf_bufferSize')
+        __cusolverMpGetrf_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetrf_bufferSize')
         if __cusolverMpGetrf_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetrf_bufferSize = dlsym(handle, 'cusolverMpGetrf_bufferSize')
+            __cusolverMpGetrf_bufferSize = _cyb_dlsym(handle, 'cusolverMpGetrf_bufferSize')
 
         global __cusolverMpGetrf
-        __cusolverMpGetrf = dlsym(RTLD_DEFAULT, 'cusolverMpGetrf')
+        __cusolverMpGetrf = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetrf')
         if __cusolverMpGetrf == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetrf = dlsym(handle, 'cusolverMpGetrf')
+            __cusolverMpGetrf = _cyb_dlsym(handle, 'cusolverMpGetrf')
 
         global __cusolverMpGetrs_bufferSize
-        __cusolverMpGetrs_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpGetrs_bufferSize')
+        __cusolverMpGetrs_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetrs_bufferSize')
         if __cusolverMpGetrs_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetrs_bufferSize = dlsym(handle, 'cusolverMpGetrs_bufferSize')
+            __cusolverMpGetrs_bufferSize = _cyb_dlsym(handle, 'cusolverMpGetrs_bufferSize')
 
         global __cusolverMpGetrs
-        __cusolverMpGetrs = dlsym(RTLD_DEFAULT, 'cusolverMpGetrs')
+        __cusolverMpGetrs = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetrs')
         if __cusolverMpGetrs == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetrs = dlsym(handle, 'cusolverMpGetrs')
+            __cusolverMpGetrs = _cyb_dlsym(handle, 'cusolverMpGetrs')
 
         global __cusolverMpPotrf_bufferSize
-        __cusolverMpPotrf_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpPotrf_bufferSize')
+        __cusolverMpPotrf_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPotrf_bufferSize')
         if __cusolverMpPotrf_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpPotrf_bufferSize = dlsym(handle, 'cusolverMpPotrf_bufferSize')
+            __cusolverMpPotrf_bufferSize = _cyb_dlsym(handle, 'cusolverMpPotrf_bufferSize')
 
         global __cusolverMpPotrf
-        __cusolverMpPotrf = dlsym(RTLD_DEFAULT, 'cusolverMpPotrf')
+        __cusolverMpPotrf = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPotrf')
         if __cusolverMpPotrf == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpPotrf = dlsym(handle, 'cusolverMpPotrf')
+            __cusolverMpPotrf = _cyb_dlsym(handle, 'cusolverMpPotrf')
 
         global __cusolverMpPotrs_bufferSize
-        __cusolverMpPotrs_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpPotrs_bufferSize')
+        __cusolverMpPotrs_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPotrs_bufferSize')
         if __cusolverMpPotrs_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpPotrs_bufferSize = dlsym(handle, 'cusolverMpPotrs_bufferSize')
+            __cusolverMpPotrs_bufferSize = _cyb_dlsym(handle, 'cusolverMpPotrs_bufferSize')
 
         global __cusolverMpPotrs
-        __cusolverMpPotrs = dlsym(RTLD_DEFAULT, 'cusolverMpPotrs')
+        __cusolverMpPotrs = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPotrs')
         if __cusolverMpPotrs == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpPotrs = dlsym(handle, 'cusolverMpPotrs')
+            __cusolverMpPotrs = _cyb_dlsym(handle, 'cusolverMpPotrs')
 
         global __cusolverMpOrmqr_bufferSize
-        __cusolverMpOrmqr_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpOrmqr_bufferSize')
+        __cusolverMpOrmqr_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpOrmqr_bufferSize')
         if __cusolverMpOrmqr_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpOrmqr_bufferSize = dlsym(handle, 'cusolverMpOrmqr_bufferSize')
+            __cusolverMpOrmqr_bufferSize = _cyb_dlsym(handle, 'cusolverMpOrmqr_bufferSize')
 
         global __cusolverMpOrmqr
-        __cusolverMpOrmqr = dlsym(RTLD_DEFAULT, 'cusolverMpOrmqr')
+        __cusolverMpOrmqr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpOrmqr')
         if __cusolverMpOrmqr == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpOrmqr = dlsym(handle, 'cusolverMpOrmqr')
+            __cusolverMpOrmqr = _cyb_dlsym(handle, 'cusolverMpOrmqr')
 
         global __cusolverMpOrmtr_bufferSize
-        __cusolverMpOrmtr_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpOrmtr_bufferSize')
+        __cusolverMpOrmtr_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpOrmtr_bufferSize')
         if __cusolverMpOrmtr_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpOrmtr_bufferSize = dlsym(handle, 'cusolverMpOrmtr_bufferSize')
+            __cusolverMpOrmtr_bufferSize = _cyb_dlsym(handle, 'cusolverMpOrmtr_bufferSize')
 
         global __cusolverMpOrmtr
-        __cusolverMpOrmtr = dlsym(RTLD_DEFAULT, 'cusolverMpOrmtr')
+        __cusolverMpOrmtr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpOrmtr')
         if __cusolverMpOrmtr == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpOrmtr = dlsym(handle, 'cusolverMpOrmtr')
+            __cusolverMpOrmtr = _cyb_dlsym(handle, 'cusolverMpOrmtr')
 
         global __cusolverMpGels_bufferSize
-        __cusolverMpGels_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpGels_bufferSize')
+        __cusolverMpGels_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGels_bufferSize')
         if __cusolverMpGels_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGels_bufferSize = dlsym(handle, 'cusolverMpGels_bufferSize')
+            __cusolverMpGels_bufferSize = _cyb_dlsym(handle, 'cusolverMpGels_bufferSize')
 
         global __cusolverMpGels
-        __cusolverMpGels = dlsym(RTLD_DEFAULT, 'cusolverMpGels')
+        __cusolverMpGels = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGels')
         if __cusolverMpGels == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGels = dlsym(handle, 'cusolverMpGels')
+            __cusolverMpGels = _cyb_dlsym(handle, 'cusolverMpGels')
 
         global __cusolverMpStedc_bufferSize
-        __cusolverMpStedc_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpStedc_bufferSize')
+        __cusolverMpStedc_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpStedc_bufferSize')
         if __cusolverMpStedc_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpStedc_bufferSize = dlsym(handle, 'cusolverMpStedc_bufferSize')
+            __cusolverMpStedc_bufferSize = _cyb_dlsym(handle, 'cusolverMpStedc_bufferSize')
 
         global __cusolverMpStedc
-        __cusolverMpStedc = dlsym(RTLD_DEFAULT, 'cusolverMpStedc')
+        __cusolverMpStedc = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpStedc')
         if __cusolverMpStedc == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpStedc = dlsym(handle, 'cusolverMpStedc')
+            __cusolverMpStedc = _cyb_dlsym(handle, 'cusolverMpStedc')
 
         global __cusolverMpGeqrf_bufferSize
-        __cusolverMpGeqrf_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpGeqrf_bufferSize')
+        __cusolverMpGeqrf_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGeqrf_bufferSize')
         if __cusolverMpGeqrf_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGeqrf_bufferSize = dlsym(handle, 'cusolverMpGeqrf_bufferSize')
+            __cusolverMpGeqrf_bufferSize = _cyb_dlsym(handle, 'cusolverMpGeqrf_bufferSize')
 
         global __cusolverMpGeqrf
-        __cusolverMpGeqrf = dlsym(RTLD_DEFAULT, 'cusolverMpGeqrf')
+        __cusolverMpGeqrf = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGeqrf')
         if __cusolverMpGeqrf == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGeqrf = dlsym(handle, 'cusolverMpGeqrf')
+            __cusolverMpGeqrf = _cyb_dlsym(handle, 'cusolverMpGeqrf')
 
         global __cusolverMpSytrd_bufferSize
-        __cusolverMpSytrd_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpSytrd_bufferSize')
+        __cusolverMpSytrd_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSytrd_bufferSize')
         if __cusolverMpSytrd_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSytrd_bufferSize = dlsym(handle, 'cusolverMpSytrd_bufferSize')
+            __cusolverMpSytrd_bufferSize = _cyb_dlsym(handle, 'cusolverMpSytrd_bufferSize')
 
         global __cusolverMpSytrd
-        __cusolverMpSytrd = dlsym(RTLD_DEFAULT, 'cusolverMpSytrd')
+        __cusolverMpSytrd = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSytrd')
         if __cusolverMpSytrd == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSytrd = dlsym(handle, 'cusolverMpSytrd')
+            __cusolverMpSytrd = _cyb_dlsym(handle, 'cusolverMpSytrd')
 
         global __cusolverMpSyevd_bufferSize
-        __cusolverMpSyevd_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpSyevd_bufferSize')
+        __cusolverMpSyevd_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSyevd_bufferSize')
         if __cusolverMpSyevd_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSyevd_bufferSize = dlsym(handle, 'cusolverMpSyevd_bufferSize')
+            __cusolverMpSyevd_bufferSize = _cyb_dlsym(handle, 'cusolverMpSyevd_bufferSize')
 
         global __cusolverMpSyevd
-        __cusolverMpSyevd = dlsym(RTLD_DEFAULT, 'cusolverMpSyevd')
+        __cusolverMpSyevd = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSyevd')
         if __cusolverMpSyevd == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSyevd = dlsym(handle, 'cusolverMpSyevd')
+            __cusolverMpSyevd = _cyb_dlsym(handle, 'cusolverMpSyevd')
 
         global __cusolverMpSygst_bufferSize
-        __cusolverMpSygst_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpSygst_bufferSize')
+        __cusolverMpSygst_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSygst_bufferSize')
         if __cusolverMpSygst_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSygst_bufferSize = dlsym(handle, 'cusolverMpSygst_bufferSize')
+            __cusolverMpSygst_bufferSize = _cyb_dlsym(handle, 'cusolverMpSygst_bufferSize')
 
         global __cusolverMpSygst
-        __cusolverMpSygst = dlsym(RTLD_DEFAULT, 'cusolverMpSygst')
+        __cusolverMpSygst = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSygst')
         if __cusolverMpSygst == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSygst = dlsym(handle, 'cusolverMpSygst')
+            __cusolverMpSygst = _cyb_dlsym(handle, 'cusolverMpSygst')
 
         global __cusolverMpSygvd_bufferSize
-        __cusolverMpSygvd_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpSygvd_bufferSize')
+        __cusolverMpSygvd_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSygvd_bufferSize')
         if __cusolverMpSygvd_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSygvd_bufferSize = dlsym(handle, 'cusolverMpSygvd_bufferSize')
+            __cusolverMpSygvd_bufferSize = _cyb_dlsym(handle, 'cusolverMpSygvd_bufferSize')
 
         global __cusolverMpSygvd
-        __cusolverMpSygvd = dlsym(RTLD_DEFAULT, 'cusolverMpSygvd')
+        __cusolverMpSygvd = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSygvd')
         if __cusolverMpSygvd == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSygvd = dlsym(handle, 'cusolverMpSygvd')
+            __cusolverMpSygvd = _cyb_dlsym(handle, 'cusolverMpSygvd')
 
         global __cusolverMpLoggerSetFile
-        __cusolverMpLoggerSetFile = dlsym(RTLD_DEFAULT, 'cusolverMpLoggerSetFile')
+        __cusolverMpLoggerSetFile = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpLoggerSetFile')
         if __cusolverMpLoggerSetFile == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpLoggerSetFile = dlsym(handle, 'cusolverMpLoggerSetFile')
+            __cusolverMpLoggerSetFile = _cyb_dlsym(handle, 'cusolverMpLoggerSetFile')
 
         global __cusolverMpLoggerOpenFile
-        __cusolverMpLoggerOpenFile = dlsym(RTLD_DEFAULT, 'cusolverMpLoggerOpenFile')
+        __cusolverMpLoggerOpenFile = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpLoggerOpenFile')
         if __cusolverMpLoggerOpenFile == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpLoggerOpenFile = dlsym(handle, 'cusolverMpLoggerOpenFile')
+            __cusolverMpLoggerOpenFile = _cyb_dlsym(handle, 'cusolverMpLoggerOpenFile')
 
         global __cusolverMpLoggerSetLevel
-        __cusolverMpLoggerSetLevel = dlsym(RTLD_DEFAULT, 'cusolverMpLoggerSetLevel')
+        __cusolverMpLoggerSetLevel = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpLoggerSetLevel')
         if __cusolverMpLoggerSetLevel == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpLoggerSetLevel = dlsym(handle, 'cusolverMpLoggerSetLevel')
+            __cusolverMpLoggerSetLevel = _cyb_dlsym(handle, 'cusolverMpLoggerSetLevel')
 
         global __cusolverMpLoggerSetMask
-        __cusolverMpLoggerSetMask = dlsym(RTLD_DEFAULT, 'cusolverMpLoggerSetMask')
+        __cusolverMpLoggerSetMask = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpLoggerSetMask')
         if __cusolverMpLoggerSetMask == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpLoggerSetMask = dlsym(handle, 'cusolverMpLoggerSetMask')
+            __cusolverMpLoggerSetMask = _cyb_dlsym(handle, 'cusolverMpLoggerSetMask')
 
         global __cusolverMpLoggerForceDisable
-        __cusolverMpLoggerForceDisable = dlsym(RTLD_DEFAULT, 'cusolverMpLoggerForceDisable')
+        __cusolverMpLoggerForceDisable = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpLoggerForceDisable')
         if __cusolverMpLoggerForceDisable == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpLoggerForceDisable = dlsym(handle, 'cusolverMpLoggerForceDisable')
+            __cusolverMpLoggerForceDisable = _cyb_dlsym(handle, 'cusolverMpLoggerForceDisable')
 
         global __cusolverMpSetMathMode
-        __cusolverMpSetMathMode = dlsym(RTLD_DEFAULT, 'cusolverMpSetMathMode')
+        __cusolverMpSetMathMode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSetMathMode')
         if __cusolverMpSetMathMode == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSetMathMode = dlsym(handle, 'cusolverMpSetMathMode')
+            __cusolverMpSetMathMode = _cyb_dlsym(handle, 'cusolverMpSetMathMode')
 
         global __cusolverMpGetMathMode
-        __cusolverMpGetMathMode = dlsym(RTLD_DEFAULT, 'cusolverMpGetMathMode')
+        __cusolverMpGetMathMode = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetMathMode')
         if __cusolverMpGetMathMode == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetMathMode = dlsym(handle, 'cusolverMpGetMathMode')
+            __cusolverMpGetMathMode = _cyb_dlsym(handle, 'cusolverMpGetMathMode')
 
         global __cusolverMpSetEmulationStrategy
-        __cusolverMpSetEmulationStrategy = dlsym(RTLD_DEFAULT, 'cusolverMpSetEmulationStrategy')
+        __cusolverMpSetEmulationStrategy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSetEmulationStrategy')
         if __cusolverMpSetEmulationStrategy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSetEmulationStrategy = dlsym(handle, 'cusolverMpSetEmulationStrategy')
+            __cusolverMpSetEmulationStrategy = _cyb_dlsym(handle, 'cusolverMpSetEmulationStrategy')
 
         global __cusolverMpGetEmulationStrategy
-        __cusolverMpGetEmulationStrategy = dlsym(RTLD_DEFAULT, 'cusolverMpGetEmulationStrategy')
+        __cusolverMpGetEmulationStrategy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGetEmulationStrategy')
         if __cusolverMpGetEmulationStrategy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpGetEmulationStrategy = dlsym(handle, 'cusolverMpGetEmulationStrategy')
+            __cusolverMpGetEmulationStrategy = _cyb_dlsym(handle, 'cusolverMpGetEmulationStrategy')
 
         global __cusolverMpNewtonSchulzDescriptorCreate
-        __cusolverMpNewtonSchulzDescriptorCreate = dlsym(RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorCreate')
+        __cusolverMpNewtonSchulzDescriptorCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorCreate')
         if __cusolverMpNewtonSchulzDescriptorCreate == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNewtonSchulzDescriptorCreate = dlsym(handle, 'cusolverMpNewtonSchulzDescriptorCreate')
+            __cusolverMpNewtonSchulzDescriptorCreate = _cyb_dlsym(handle, 'cusolverMpNewtonSchulzDescriptorCreate')
 
         global __cusolverMpNewtonSchulzDescriptorDestroy
-        __cusolverMpNewtonSchulzDescriptorDestroy = dlsym(RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorDestroy')
+        __cusolverMpNewtonSchulzDescriptorDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorDestroy')
         if __cusolverMpNewtonSchulzDescriptorDestroy == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNewtonSchulzDescriptorDestroy = dlsym(handle, 'cusolverMpNewtonSchulzDescriptorDestroy')
+            __cusolverMpNewtonSchulzDescriptorDestroy = _cyb_dlsym(handle, 'cusolverMpNewtonSchulzDescriptorDestroy')
 
         global __cusolverMpNewtonSchulzDescriptorSetAttribute
-        __cusolverMpNewtonSchulzDescriptorSetAttribute = dlsym(RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorSetAttribute')
+        __cusolverMpNewtonSchulzDescriptorSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorSetAttribute')
         if __cusolverMpNewtonSchulzDescriptorSetAttribute == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNewtonSchulzDescriptorSetAttribute = dlsym(handle, 'cusolverMpNewtonSchulzDescriptorSetAttribute')
+            __cusolverMpNewtonSchulzDescriptorSetAttribute = _cyb_dlsym(handle, 'cusolverMpNewtonSchulzDescriptorSetAttribute')
 
         global __cusolverMpNewtonSchulzDescriptorGetAttribute
-        __cusolverMpNewtonSchulzDescriptorGetAttribute = dlsym(RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorGetAttribute')
+        __cusolverMpNewtonSchulzDescriptorGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNewtonSchulzDescriptorGetAttribute')
         if __cusolverMpNewtonSchulzDescriptorGetAttribute == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNewtonSchulzDescriptorGetAttribute = dlsym(handle, 'cusolverMpNewtonSchulzDescriptorGetAttribute')
+            __cusolverMpNewtonSchulzDescriptorGetAttribute = _cyb_dlsym(handle, 'cusolverMpNewtonSchulzDescriptorGetAttribute')
 
         global __cusolverMpSetStream
-        __cusolverMpSetStream = dlsym(RTLD_DEFAULT, 'cusolverMpSetStream')
+        __cusolverMpSetStream = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpSetStream')
         if __cusolverMpSetStream == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpSetStream = dlsym(handle, 'cusolverMpSetStream')
+            __cusolverMpSetStream = _cyb_dlsym(handle, 'cusolverMpSetStream')
 
         global __cusolverMpBufferRegister
-        __cusolverMpBufferRegister = dlsym(RTLD_DEFAULT, 'cusolverMpBufferRegister')
+        __cusolverMpBufferRegister = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpBufferRegister')
         if __cusolverMpBufferRegister == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpBufferRegister = dlsym(handle, 'cusolverMpBufferRegister')
+            __cusolverMpBufferRegister = _cyb_dlsym(handle, 'cusolverMpBufferRegister')
 
         global __cusolverMpBufferDeregister
-        __cusolverMpBufferDeregister = dlsym(RTLD_DEFAULT, 'cusolverMpBufferDeregister')
+        __cusolverMpBufferDeregister = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpBufferDeregister')
         if __cusolverMpBufferDeregister == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpBufferDeregister = dlsym(handle, 'cusolverMpBufferDeregister')
+            __cusolverMpBufferDeregister = _cyb_dlsym(handle, 'cusolverMpBufferDeregister')
 
         global __cusolverMpOrgqr_bufferSize
-        __cusolverMpOrgqr_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpOrgqr_bufferSize')
+        __cusolverMpOrgqr_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpOrgqr_bufferSize')
         if __cusolverMpOrgqr_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpOrgqr_bufferSize = dlsym(handle, 'cusolverMpOrgqr_bufferSize')
+            __cusolverMpOrgqr_bufferSize = _cyb_dlsym(handle, 'cusolverMpOrgqr_bufferSize')
 
         global __cusolverMpOrgqr
-        __cusolverMpOrgqr = dlsym(RTLD_DEFAULT, 'cusolverMpOrgqr')
+        __cusolverMpOrgqr = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpOrgqr')
         if __cusolverMpOrgqr == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpOrgqr = dlsym(handle, 'cusolverMpOrgqr')
+            __cusolverMpOrgqr = _cyb_dlsym(handle, 'cusolverMpOrgqr')
 
         global __cusolverMpLaset
-        __cusolverMpLaset = dlsym(RTLD_DEFAULT, 'cusolverMpLaset')
+        __cusolverMpLaset = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpLaset')
         if __cusolverMpLaset == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpLaset = dlsym(handle, 'cusolverMpLaset')
+            __cusolverMpLaset = _cyb_dlsym(handle, 'cusolverMpLaset')
 
         global __cusolverMpNewtonSchulz_bufferSize
-        __cusolverMpNewtonSchulz_bufferSize = dlsym(RTLD_DEFAULT, 'cusolverMpNewtonSchulz_bufferSize')
+        __cusolverMpNewtonSchulz_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNewtonSchulz_bufferSize')
         if __cusolverMpNewtonSchulz_bufferSize == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNewtonSchulz_bufferSize = dlsym(handle, 'cusolverMpNewtonSchulz_bufferSize')
+            __cusolverMpNewtonSchulz_bufferSize = _cyb_dlsym(handle, 'cusolverMpNewtonSchulz_bufferSize')
 
         global __cusolverMpNewtonSchulz
-        __cusolverMpNewtonSchulz = dlsym(RTLD_DEFAULT, 'cusolverMpNewtonSchulz')
+        __cusolverMpNewtonSchulz = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpNewtonSchulz')
         if __cusolverMpNewtonSchulz == NULL:
             if handle == NULL:
                 handle = load_library()
-            __cusolverMpNewtonSchulz = dlsym(handle, 'cusolverMpNewtonSchulz')
-        __py_cusolverMp_init = True
+            __cusolverMpNewtonSchulz = _cyb_dlsym(handle, 'cusolverMpNewtonSchulz')
+
+        global __cusolverMpPolarDescriptorCreate
+        __cusolverMpPolarDescriptorCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPolarDescriptorCreate')
+        if __cusolverMpPolarDescriptorCreate == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpPolarDescriptorCreate = _cyb_dlsym(handle, 'cusolverMpPolarDescriptorCreate')
+
+        global __cusolverMpPolarDescriptorDestroy
+        __cusolverMpPolarDescriptorDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPolarDescriptorDestroy')
+        if __cusolverMpPolarDescriptorDestroy == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpPolarDescriptorDestroy = _cyb_dlsym(handle, 'cusolverMpPolarDescriptorDestroy')
+
+        global __cusolverMpPolarDescriptorSetAttribute
+        __cusolverMpPolarDescriptorSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPolarDescriptorSetAttribute')
+        if __cusolverMpPolarDescriptorSetAttribute == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpPolarDescriptorSetAttribute = _cyb_dlsym(handle, 'cusolverMpPolarDescriptorSetAttribute')
+
+        global __cusolverMpPolarDescriptorGetAttribute
+        __cusolverMpPolarDescriptorGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPolarDescriptorGetAttribute')
+        if __cusolverMpPolarDescriptorGetAttribute == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpPolarDescriptorGetAttribute = _cyb_dlsym(handle, 'cusolverMpPolarDescriptorGetAttribute')
+
+        global __cusolverMpGesvdDescriptorCreate
+        __cusolverMpGesvdDescriptorCreate = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGesvdDescriptorCreate')
+        if __cusolverMpGesvdDescriptorCreate == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpGesvdDescriptorCreate = _cyb_dlsym(handle, 'cusolverMpGesvdDescriptorCreate')
+
+        global __cusolverMpGesvdDescriptorDestroy
+        __cusolverMpGesvdDescriptorDestroy = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGesvdDescriptorDestroy')
+        if __cusolverMpGesvdDescriptorDestroy == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpGesvdDescriptorDestroy = _cyb_dlsym(handle, 'cusolverMpGesvdDescriptorDestroy')
+
+        global __cusolverMpGesvdDescriptorSetAttribute
+        __cusolverMpGesvdDescriptorSetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGesvdDescriptorSetAttribute')
+        if __cusolverMpGesvdDescriptorSetAttribute == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpGesvdDescriptorSetAttribute = _cyb_dlsym(handle, 'cusolverMpGesvdDescriptorSetAttribute')
+
+        global __cusolverMpGesvdDescriptorGetAttribute
+        __cusolverMpGesvdDescriptorGetAttribute = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGesvdDescriptorGetAttribute')
+        if __cusolverMpGesvdDescriptorGetAttribute == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpGesvdDescriptorGetAttribute = _cyb_dlsym(handle, 'cusolverMpGesvdDescriptorGetAttribute')
+
+        global __cusolverMpPolar_bufferSize
+        __cusolverMpPolar_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPolar_bufferSize')
+        if __cusolverMpPolar_bufferSize == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpPolar_bufferSize = _cyb_dlsym(handle, 'cusolverMpPolar_bufferSize')
+
+        global __cusolverMpPolar
+        __cusolverMpPolar = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpPolar')
+        if __cusolverMpPolar == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpPolar = _cyb_dlsym(handle, 'cusolverMpPolar')
+
+        global __cusolverMpGesvd_bufferSize
+        __cusolverMpGesvd_bufferSize = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGesvd_bufferSize')
+        if __cusolverMpGesvd_bufferSize == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpGesvd_bufferSize = _cyb_dlsym(handle, 'cusolverMpGesvd_bufferSize')
+
+        global __cusolverMpGesvd
+        __cusolverMpGesvd = _cyb_dlsym(_cyb_RTLD_DEFAULT, 'cusolverMpGesvd')
+        if __cusolverMpGesvd == NULL:
+            if handle == NULL:
+                handle = load_library()
+            __cusolverMpGesvd = _cyb_dlsym(handle, 'cusolverMpGesvd')
+
+        _cyb_atomic_int_store(<int *>&_cyb___py_cusolverMp_init, 1)
         return 0
 
+cdef inline int _check_or_init_cusolverMp() except -1 nogil:
+    if _cyb_atomic_int_load(<int *>&_cyb___py_cusolverMp_init):
+        return 0
 
-cdef dict func_ptrs = None
+    return _init_cusolverMp()
 
 
 cpdef dict _inspect_function_pointers():
-    global func_ptrs
-    if func_ptrs is not None:
-        return func_ptrs
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is not None:
+        return _cyb_func_ptrs
 
     _check_or_init_cusolverMp()
     cdef dict data = {}
-
     global __cusolverMpCreate
     data["__cusolverMpCreate"] = <intptr_t>__cusolverMpCreate
 
@@ -732,15 +826,57 @@ cpdef dict _inspect_function_pointers():
     global __cusolverMpNewtonSchulz
     data["__cusolverMpNewtonSchulz"] = <intptr_t>__cusolverMpNewtonSchulz
 
-    func_ptrs = data
+    global __cusolverMpPolarDescriptorCreate
+    data["__cusolverMpPolarDescriptorCreate"] = <intptr_t>__cusolverMpPolarDescriptorCreate
+
+    global __cusolverMpPolarDescriptorDestroy
+    data["__cusolverMpPolarDescriptorDestroy"] = <intptr_t>__cusolverMpPolarDescriptorDestroy
+
+    global __cusolverMpPolarDescriptorSetAttribute
+    data["__cusolverMpPolarDescriptorSetAttribute"] = <intptr_t>__cusolverMpPolarDescriptorSetAttribute
+
+    global __cusolverMpPolarDescriptorGetAttribute
+    data["__cusolverMpPolarDescriptorGetAttribute"] = <intptr_t>__cusolverMpPolarDescriptorGetAttribute
+
+    global __cusolverMpGesvdDescriptorCreate
+    data["__cusolverMpGesvdDescriptorCreate"] = <intptr_t>__cusolverMpGesvdDescriptorCreate
+
+    global __cusolverMpGesvdDescriptorDestroy
+    data["__cusolverMpGesvdDescriptorDestroy"] = <intptr_t>__cusolverMpGesvdDescriptorDestroy
+
+    global __cusolverMpGesvdDescriptorSetAttribute
+    data["__cusolverMpGesvdDescriptorSetAttribute"] = <intptr_t>__cusolverMpGesvdDescriptorSetAttribute
+
+    global __cusolverMpGesvdDescriptorGetAttribute
+    data["__cusolverMpGesvdDescriptorGetAttribute"] = <intptr_t>__cusolverMpGesvdDescriptorGetAttribute
+
+    global __cusolverMpPolar_bufferSize
+    data["__cusolverMpPolar_bufferSize"] = <intptr_t>__cusolverMpPolar_bufferSize
+
+    global __cusolverMpPolar
+    data["__cusolverMpPolar"] = <intptr_t>__cusolverMpPolar
+
+    global __cusolverMpGesvd_bufferSize
+    data["__cusolverMpGesvd_bufferSize"] = <intptr_t>__cusolverMpGesvd_bufferSize
+
+    global __cusolverMpGesvd
+    data["__cusolverMpGesvd"] = <intptr_t>__cusolverMpGesvd
+    _cyb_func_ptrs = data
     return data
 
 
 cpdef _inspect_function_pointer(str name):
-    global func_ptrs
-    if func_ptrs is None:
-        func_ptrs = _inspect_function_pointers()
-    return func_ptrs[name]
+    global _cyb_func_ptrs
+    if _cyb_func_ptrs is None:
+        _cyb_func_ptrs = _inspect_function_pointers()
+    return _cyb_func_ptrs[name]
+
+
+
+
+cdef void* load_library() except* with gil:
+    cdef uintptr_t handle = load_nvidia_dynamic_lib("cusolverMp")._handle_uint
+    return <void*>handle
 
 
 ###############################################################################
@@ -1057,64 +1193,64 @@ cdef cusolverStatus_t _cusolverMpSytrd(cusolverMpHandle_t handle, cublasFillMode
         handle, uplo, N, d_A, IA, JA, descA, d_D, d_E, d_TAU, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, info)
 
 
-cdef cusolverStatus_t _cusolverMpSyevd_bufferSize(cusolverMpHandle_t handle, char* compz, cublasFillMode_t uplo, int64_t N, void* d_A, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, void* d_D, void* d_Q, int64_t IQ, int64_t JQ, cusolverMpMatrixDescriptor_t descQ, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpSyevd_bufferSize(cusolverMpHandle_t handle, char* jobz, cublasFillMode_t uplo, int64_t N, void* d_A, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, void* d_D, void* d_Q, int64_t IQ, int64_t JQ, cusolverMpMatrixDescriptor_t descQ, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpSyevd_bufferSize
     _check_or_init_cusolverMp()
     if __cusolverMpSyevd_bufferSize == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpSyevd_bufferSize is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, char*, cublasFillMode_t, int64_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, size_t*, size_t*) noexcept nogil>__cusolverMpSyevd_bufferSize)(
-        handle, compz, uplo, N, d_A, IA, JA, descA, d_D, d_Q, IQ, JQ, descQ, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+        handle, jobz, uplo, N, d_A, IA, JA, descA, d_D, d_Q, IQ, JQ, descQ, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
 
 
-cdef cusolverStatus_t _cusolverMpSyevd(cusolverMpHandle_t handle, char* compz, cublasFillMode_t uplo, int64_t N, void* d_A, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, void* d_D, void* d_Q, int64_t IQ, int64_t JQ, cusolverMpMatrixDescriptor_t descQ, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* d_info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpSyevd(cusolverMpHandle_t handle, char* jobz, cublasFillMode_t uplo, int64_t N, void* d_A, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, void* d_D, void* d_Q, int64_t IQ, int64_t JQ, cusolverMpMatrixDescriptor_t descQ, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* d_info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpSyevd
     _check_or_init_cusolverMp()
     if __cusolverMpSyevd == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpSyevd is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, char*, cublasFillMode_t, int64_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverMpSyevd)(
-        handle, compz, uplo, N, d_A, IA, JA, descA, d_D, d_Q, IQ, JQ, descQ, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, d_info)
+        handle, jobz, uplo, N, d_A, IA, JA, descA, d_D, d_Q, IQ, JQ, descQ, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, d_info)
 
 
-cdef cusolverStatus_t _cusolverMpSygst_bufferSize(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cublasFillMode_t uplo, int64_t m, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, int64_t ib, int64_t jb, cusolverMpMatrixDescriptor_t descB, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpSygst_bufferSize(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cublasFillMode_t uplo, int64_t N, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, int64_t IB, int64_t JB, cusolverMpMatrixDescriptor_t descB, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpSygst_bufferSize
     _check_or_init_cusolverMp()
     if __cusolverMpSygst_bufferSize == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpSygst_bufferSize is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverEigType_t, cublasFillMode_t, int64_t, int64_t, int64_t, cusolverMpMatrixDescriptor_t, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, size_t*, size_t*) noexcept nogil>__cusolverMpSygst_bufferSize)(
-        handle, ibtype, uplo, m, ia, ja, descA, ib, jb, descB, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+        handle, ibtype, uplo, N, IA, JA, descA, IB, JB, descB, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
 
 
-cdef cusolverStatus_t _cusolverMpSygst(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cublasFillMode_t uplo, int64_t m, void* a, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, const void* b, int64_t ib, int64_t jb, cusolverMpMatrixDescriptor_t descB, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpSygst(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cublasFillMode_t uplo, int64_t N, void* d_A, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, const void* d_B, int64_t IB, int64_t JB, cusolverMpMatrixDescriptor_t descB, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpSygst
     _check_or_init_cusolverMp()
     if __cusolverMpSygst == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpSygst is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverEigType_t, cublasFillMode_t, int64_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, const void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverMpSygst)(
-        handle, ibtype, uplo, m, a, ia, ja, descA, b, ib, jb, descB, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, info)
+        handle, ibtype, uplo, N, d_A, IA, JA, descA, d_B, IB, JB, descB, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, info)
 
 
-cdef cusolverStatus_t _cusolverMpSygvd_bufferSize(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t m, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, int64_t ib, int64_t jb, cusolverMpMatrixDescriptor_t descB, int64_t iz, int64_t jz, cusolverMpMatrixDescriptor_t descZ, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpSygvd_bufferSize(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t N, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, int64_t IB, int64_t JB, cusolverMpMatrixDescriptor_t descB, int64_t IZ, int64_t JZ, cusolverMpMatrixDescriptor_t descZ, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpSygvd_bufferSize
     _check_or_init_cusolverMp()
     if __cusolverMpSygvd_bufferSize == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpSygvd_bufferSize is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverEigType_t, cusolverEigMode_t, cublasFillMode_t, int64_t, int64_t, int64_t, cusolverMpMatrixDescriptor_t, int64_t, int64_t, cusolverMpMatrixDescriptor_t, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, size_t*, size_t*) noexcept nogil>__cusolverMpSygvd_bufferSize)(
-        handle, ibtype, jobz, uplo, m, ia, ja, descA, ib, jb, descB, iz, jz, descZ, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+        handle, ibtype, jobz, uplo, N, IA, JA, descA, IB, JB, descB, IZ, JZ, descZ, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
 
 
-cdef cusolverStatus_t _cusolverMpSygvd(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t m, void* a, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, void* b, int64_t ib, int64_t jb, cusolverMpMatrixDescriptor_t descB, void* w, void* z, int64_t iz, int64_t jz, cusolverMpMatrixDescriptor_t descZ, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpSygvd(cusolverMpHandle_t handle, cusolverEigType_t ibtype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t N, void* d_A, int64_t IA, int64_t JA, cusolverMpMatrixDescriptor_t descA, void* d_B, int64_t IB, int64_t JB, cusolverMpMatrixDescriptor_t descB, void* d_W, void* d_Z, int64_t IZ, int64_t JZ, cusolverMpMatrixDescriptor_t descZ, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpSygvd
     _check_or_init_cusolverMp()
     if __cusolverMpSygvd == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpSygvd is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverEigType_t, cusolverEigMode_t, cublasFillMode_t, int64_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverMpSygvd)(
-        handle, ibtype, jobz, uplo, m, a, ia, ja, descA, b, ib, jb, descB, w, z, iz, jz, descZ, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, info)
+        handle, ibtype, jobz, uplo, N, d_A, IA, JA, descA, d_B, IB, JB, descB, d_W, d_Z, IZ, JZ, descZ, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, info)
 
 
 cdef cusolverStatus_t _cusolverMpLoggerSetFile(FILE* file) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
@@ -1307,21 +1443,141 @@ cdef cusolverStatus_t _cusolverMpLaset(cusolverMpHandle_t handle, cublasFillMode
         handle, uplo, M, N, alpha, beta, d_A, IA, JA, descA, d_info)
 
 
-cdef cusolverStatus_t _cusolverMpNewtonSchulz_bufferSize(cusolverMpHandle_t handle, cusolverMpNewtonSchulzDescriptor_t nsDesc, const int64_t m, const int64_t n, void* d_x, const int64_t ix, const int64_t jx, const cusolverMpMatrixDescriptor_t descX, const int64_t numberOfNewtonSchulzIterations, const void* h_coeffs, const cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpNewtonSchulz_bufferSize(cusolverMpHandle_t handle, cusolverMpNewtonSchulzDescriptor_t nsDesc, const int64_t M, const int64_t N, void* d_X, const int64_t IX, const int64_t JX, const cusolverMpMatrixDescriptor_t descX, const int64_t numberOfNewtonSchulzIterations, const void* h_coeffs, const cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpNewtonSchulz_bufferSize
     _check_or_init_cusolverMp()
     if __cusolverMpNewtonSchulz_bufferSize == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpNewtonSchulz_bufferSize is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverMpNewtonSchulzDescriptor_t, const int64_t, const int64_t, void*, const int64_t, const int64_t, const cusolverMpMatrixDescriptor_t, const int64_t, const void*, const cudaDataType_t, size_t*, size_t*) noexcept nogil>__cusolverMpNewtonSchulz_bufferSize)(
-        handle, nsDesc, m, n, d_x, ix, jx, descX, numberOfNewtonSchulzIterations, h_coeffs, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+        handle, nsDesc, M, N, d_X, IX, JX, descX, numberOfNewtonSchulzIterations, h_coeffs, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
 
 
-cdef cusolverStatus_t _cusolverMpNewtonSchulz(cusolverMpHandle_t handle, cusolverMpNewtonSchulzDescriptor_t nsDesc, const int64_t m, const int64_t n, void* d_x, const int64_t ix, const int64_t jx, const cusolverMpMatrixDescriptor_t descX, const int64_t numberOfNewtonSchulzIterations, const void* h_coeffs, const cudaDataType_t computeType, void* d_work, const size_t workspaceInBytesOnDevice, void* h_work, const size_t workspaceInBytesOnHost, int* info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+cdef cusolverStatus_t _cusolverMpNewtonSchulz(cusolverMpHandle_t handle, cusolverMpNewtonSchulzDescriptor_t nsDesc, const int64_t M, const int64_t N, void* d_X, const int64_t IX, const int64_t JX, const cusolverMpMatrixDescriptor_t descX, const int64_t numberOfNewtonSchulzIterations, const void* h_coeffs, const cudaDataType_t computeType, void* d_work, const size_t workspaceInBytesOnDevice, void* h_work, const size_t workspaceInBytesOnHost, int* d_info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
     global __cusolverMpNewtonSchulz
     _check_or_init_cusolverMp()
     if __cusolverMpNewtonSchulz == NULL:
         with gil:
             raise FunctionNotFoundError("function cusolverMpNewtonSchulz is not found")
     return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverMpNewtonSchulzDescriptor_t, const int64_t, const int64_t, void*, const int64_t, const int64_t, const cusolverMpMatrixDescriptor_t, const int64_t, const void*, const cudaDataType_t, void*, const size_t, void*, const size_t, int*) noexcept nogil>__cusolverMpNewtonSchulz)(
-        handle, nsDesc, m, n, d_x, ix, jx, descX, numberOfNewtonSchulzIterations, h_coeffs, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, info)
+        handle, nsDesc, M, N, d_X, IX, JX, descX, numberOfNewtonSchulzIterations, h_coeffs, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, d_info)
+
+
+cdef cusolverStatus_t _cusolverMpPolarDescriptorCreate(cusolverMpPolarDescriptor_t* polarDesc) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpPolarDescriptorCreate
+    _check_or_init_cusolverMp()
+    if __cusolverMpPolarDescriptorCreate == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpPolarDescriptorCreate is not found")
+    return (<cusolverStatus_t (*)(cusolverMpPolarDescriptor_t*) noexcept nogil>__cusolverMpPolarDescriptorCreate)(
+        polarDesc)
+
+
+cdef cusolverStatus_t _cusolverMpPolarDescriptorDestroy(cusolverMpPolarDescriptor_t polarDesc) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpPolarDescriptorDestroy
+    _check_or_init_cusolverMp()
+    if __cusolverMpPolarDescriptorDestroy == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpPolarDescriptorDestroy is not found")
+    return (<cusolverStatus_t (*)(cusolverMpPolarDescriptor_t) noexcept nogil>__cusolverMpPolarDescriptorDestroy)(
+        polarDesc)
+
+
+cdef cusolverStatus_t _cusolverMpPolarDescriptorSetAttribute(cusolverMpPolarDescriptor_t polarDesc, cusolverMpPolarDescriptorAttribute_t attr, const void* buf, size_t sizeInBytes) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpPolarDescriptorSetAttribute
+    _check_or_init_cusolverMp()
+    if __cusolverMpPolarDescriptorSetAttribute == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpPolarDescriptorSetAttribute is not found")
+    return (<cusolverStatus_t (*)(cusolverMpPolarDescriptor_t, cusolverMpPolarDescriptorAttribute_t, const void*, size_t) noexcept nogil>__cusolverMpPolarDescriptorSetAttribute)(
+        polarDesc, attr, buf, sizeInBytes)
+
+
+cdef cusolverStatus_t _cusolverMpPolarDescriptorGetAttribute(cusolverMpPolarDescriptor_t polarDesc, cusolverMpPolarDescriptorAttribute_t attr, void* buf, size_t sizeInBytes, size_t* sizeInBytesWritten) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpPolarDescriptorGetAttribute
+    _check_or_init_cusolverMp()
+    if __cusolverMpPolarDescriptorGetAttribute == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpPolarDescriptorGetAttribute is not found")
+    return (<cusolverStatus_t (*)(cusolverMpPolarDescriptor_t, cusolverMpPolarDescriptorAttribute_t, void*, size_t, size_t*) noexcept nogil>__cusolverMpPolarDescriptorGetAttribute)(
+        polarDesc, attr, buf, sizeInBytes, sizeInBytesWritten)
+
+
+cdef cusolverStatus_t _cusolverMpGesvdDescriptorCreate(cusolverMpGesvdDescriptor_t* gesvdDesc) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpGesvdDescriptorCreate
+    _check_or_init_cusolverMp()
+    if __cusolverMpGesvdDescriptorCreate == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpGesvdDescriptorCreate is not found")
+    return (<cusolverStatus_t (*)(cusolverMpGesvdDescriptor_t*) noexcept nogil>__cusolverMpGesvdDescriptorCreate)(
+        gesvdDesc)
+
+
+cdef cusolverStatus_t _cusolverMpGesvdDescriptorDestroy(cusolverMpGesvdDescriptor_t gesvdDesc) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpGesvdDescriptorDestroy
+    _check_or_init_cusolverMp()
+    if __cusolverMpGesvdDescriptorDestroy == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpGesvdDescriptorDestroy is not found")
+    return (<cusolverStatus_t (*)(cusolverMpGesvdDescriptor_t) noexcept nogil>__cusolverMpGesvdDescriptorDestroy)(
+        gesvdDesc)
+
+
+cdef cusolverStatus_t _cusolverMpGesvdDescriptorSetAttribute(cusolverMpGesvdDescriptor_t gesvdDesc, cusolverMpGesvdDescriptorAttribute_t attr, const void* buf, size_t sizeInBytes) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpGesvdDescriptorSetAttribute
+    _check_or_init_cusolverMp()
+    if __cusolverMpGesvdDescriptorSetAttribute == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpGesvdDescriptorSetAttribute is not found")
+    return (<cusolverStatus_t (*)(cusolverMpGesvdDescriptor_t, cusolverMpGesvdDescriptorAttribute_t, const void*, size_t) noexcept nogil>__cusolverMpGesvdDescriptorSetAttribute)(
+        gesvdDesc, attr, buf, sizeInBytes)
+
+
+cdef cusolverStatus_t _cusolverMpGesvdDescriptorGetAttribute(cusolverMpGesvdDescriptor_t gesvdDesc, cusolverMpGesvdDescriptorAttribute_t attr, void* buf, size_t sizeInBytes, size_t* sizeInBytesWritten) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpGesvdDescriptorGetAttribute
+    _check_or_init_cusolverMp()
+    if __cusolverMpGesvdDescriptorGetAttribute == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpGesvdDescriptorGetAttribute is not found")
+    return (<cusolverStatus_t (*)(cusolverMpGesvdDescriptor_t, cusolverMpGesvdDescriptorAttribute_t, void*, size_t, size_t*) noexcept nogil>__cusolverMpGesvdDescriptorGetAttribute)(
+        gesvdDesc, attr, buf, sizeInBytes, sizeInBytesWritten)
+
+
+cdef cusolverStatus_t _cusolverMpPolar_bufferSize(cusolverMpHandle_t handle, cusolverMpPolarDescriptor_t polarDesc, cublasFillMode_t uplo, int64_t m, int64_t n, const void* d_A, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, const void* d_H, int64_t ih, int64_t jh, cusolverMpMatrixDescriptor_t descH, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpPolar_bufferSize
+    _check_or_init_cusolverMp()
+    if __cusolverMpPolar_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpPolar_bufferSize is not found")
+    return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverMpPolarDescriptor_t, cublasFillMode_t, int64_t, int64_t, const void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, const void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, size_t*, size_t*) noexcept nogil>__cusolverMpPolar_bufferSize)(
+        handle, polarDesc, uplo, m, n, d_A, ia, ja, descA, d_H, ih, jh, descH, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+
+
+cdef cusolverStatus_t _cusolverMpPolar(cusolverMpHandle_t handle, cusolverMpPolarDescriptor_t polarDesc, cublasFillMode_t uplo, int64_t m, int64_t n, void* d_A, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, void* d_H, int64_t ih, int64_t jh, cusolverMpMatrixDescriptor_t descH, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* d_info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpPolar
+    _check_or_init_cusolverMp()
+    if __cusolverMpPolar == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpPolar is not found")
+    return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverMpPolarDescriptor_t, cublasFillMode_t, int64_t, int64_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverMpPolar)(
+        handle, polarDesc, uplo, m, n, d_A, ia, ja, descA, d_H, ih, jh, descH, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, d_info)
+
+
+cdef cusolverStatus_t _cusolverMpGesvd_bufferSize(cusolverMpHandle_t handle, cusolverMpGesvdDescriptor_t gesvdDesc, cusolverEigMode_t jobu, cusolverEigMode_t jobvt, int64_t m, int64_t n, const void* d_A, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, const void* d_S, const void* d_U, int64_t iu, int64_t ju, cusolverMpMatrixDescriptor_t descU, const void* d_VT, int64_t ivt, int64_t jvt, cusolverMpMatrixDescriptor_t descVT, cudaDataType_t computeType, size_t* workspaceInBytesOnDevice, size_t* workspaceInBytesOnHost) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpGesvd_bufferSize
+    _check_or_init_cusolverMp()
+    if __cusolverMpGesvd_bufferSize == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpGesvd_bufferSize is not found")
+    return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverMpGesvdDescriptor_t, cusolverEigMode_t, cusolverEigMode_t, int64_t, int64_t, const void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, const void*, const void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, const void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, size_t*, size_t*) noexcept nogil>__cusolverMpGesvd_bufferSize)(
+        handle, gesvdDesc, jobu, jobvt, m, n, d_A, ia, ja, descA, d_S, d_U, iu, ju, descU, d_VT, ivt, jvt, descVT, computeType, workspaceInBytesOnDevice, workspaceInBytesOnHost)
+
+
+cdef cusolverStatus_t _cusolverMpGesvd(cusolverMpHandle_t handle, cusolverMpGesvdDescriptor_t gesvdDesc, cusolverEigMode_t jobu, cusolverEigMode_t jobvt, int64_t m, int64_t n, void* d_A, int64_t ia, int64_t ja, cusolverMpMatrixDescriptor_t descA, void* d_S, void* d_U, int64_t iu, int64_t ju, cusolverMpMatrixDescriptor_t descU, void* d_VT, int64_t ivt, int64_t jvt, cusolverMpMatrixDescriptor_t descVT, cudaDataType_t computeType, void* d_work, size_t workspaceInBytesOnDevice, void* h_work, size_t workspaceInBytesOnHost, int* d_info) except?_CUSOLVERSTATUS_T_INTERNAL_LOADING_ERROR nogil:
+    global __cusolverMpGesvd
+    _check_or_init_cusolverMp()
+    if __cusolverMpGesvd == NULL:
+        with gil:
+            raise FunctionNotFoundError("function cusolverMpGesvd is not found")
+    return (<cusolverStatus_t (*)(cusolverMpHandle_t, cusolverMpGesvdDescriptor_t, cusolverEigMode_t, cusolverEigMode_t, int64_t, int64_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, void*, int64_t, int64_t, cusolverMpMatrixDescriptor_t, cudaDataType_t, void*, size_t, void*, size_t, int*) noexcept nogil>__cusolverMpGesvd)(
+        handle, gesvdDesc, jobu, jobvt, m, n, d_A, ia, ja, descA, d_S, d_U, iu, ju, descU, d_VT, ivt, jvt, descVT, computeType, d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost, d_info)
